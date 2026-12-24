@@ -964,6 +964,415 @@ void guard_frameless_tail_and_esp() {
           "esp tail: direct target inherits ABI");
 }
 
+// 7b2) Entry-stack-intact StandardEbp/EhEbp tail thunks: fact, tail target
+// selection, stack-only merge keeping the caller's own register ABI, and the
+// fail-closed negative shapes.
+void guard_entry_stack_tail_inheritance() {
+    const auto append_jmp = [](std::vector<u8> code, guest_ea target) {
+        const guest_ea next =
+            kFunctionEa + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE9);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+        return code;
+    };
+    const auto make_target = [](bool ecx, CleanupOwner cleanup, u16 ret_imm) {
+        BodyAbiResolution target;
+        target.generated = true;
+        target.ecx = ecx;
+        target.ecx_source = ecx ? BodyRegSource::Body : BodyRegSource::None;
+        target.stack_offsets = {0};
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        arg0.read = true;
+        target.stack_params = {arg0};
+        target.cleanup = cleanup;
+        target.ret_imm_bytes = ret_imm;
+        target.ret_imm_unique = true;
+        target.return_kind = ReturnKind::U32;
+        target.return_source = ReturnSource::Inferred;
+        target.return_unconfirmed = false;
+        return target;
+    };
+    const std::vector<guest_ea> entries = {0x00401008u};
+    const std::vector<u8> atoi_bytes = append_jmp(
+        bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D}), 0x00401008u);
+    const BodyFunctionScan atoi = scan_bytes(atoi_bytes);
+
+    // 1) _atoi shape: mov edi,edi; push ebp; mov ebp,esp; pop ebp; jmp 0x401008.
+    check(atoi.abi.frame == BodyFrameKind::StandardEbp &&
+              atoi.abi.frame_recognized && atoi.abi.decoded_insns == 5 &&
+              atoi.abi.stack_args.empty() && atoi.abi.no_ret &&
+              atoi.abi.entry_stack_tail_ok &&
+              atoi.abi.entry_stack_tail_target == 0x00401008u,
+          "entry-stack tail: _atoi shape sets the intact-entry-stack fact");
+    {
+        const BodyTailTarget choice = choose_tail_target(
+            atoi.abi, std::span<const guest_ea>(entries.data(), entries.size()),
+            kFunctionEa);
+        check(choice.inherit && choice.entry_stack &&
+                  choice.target_ea == 0x00401008u,
+              "entry-stack tail: _atoi shape selects the entry-stack merge");
+        const BodyAbiResolution caller_own = resolve_auto(atoi.abi);
+        check(caller_own.generated && !caller_own.manual &&
+                  caller_own.stack_offsets.empty() && caller_own.no_ret &&
+                  !caller_own.ecx && !caller_own.edx &&
+                  caller_own.cleanup == CleanupOwner::Caller,
+              "entry-stack tail: caller own resolution has no stack args");
+        const BodyAbiResolution merged = complete_tail_stack_abi(
+            caller_own, make_target(false, CleanupOwner::Callee, 4),
+            0x00401008u, &atoi.abi);
+        check(merged.generated && merged.inherited &&
+                  merged.inherited_from == 0x00401008u &&
+                  merged.stack_offsets.size() == 1 &&
+                  merged.stack_offsets[0] == 0 &&
+                  merged.stack_params.size() == 1 &&
+                  merged.stack_params[0].width_bits == 32 &&
+                  merged.cleanup == CleanupOwner::Callee &&
+                  merged.ret_imm_bytes == 4 && merged.ret_imm_unique &&
+                  !merged.no_ret && !merged.ecx && !merged.edx &&
+                  merged.return_kind == ReturnKind::U32 &&
+                  merged.return_source == ReturnSource::Inferred &&
+                  !merged.return_unconfirmed,
+              "entry-stack tail: merge adopts target stack args/cleanup/return");
+        const BodyAbiResolution merged_caller_clean = complete_tail_stack_abi(
+            caller_own, make_target(false, CleanupOwner::Caller, 0),
+            0x00401008u, &atoi.abi);
+        check(merged_caller_clean.generated &&
+                  merged_caller_clean.cleanup == CleanupOwner::Caller &&
+                  merged_caller_clean.ret_imm_bytes == 0 &&
+                  merged_caller_clean.stack_offsets.size() == 1,
+              "entry-stack tail: merge keeps a Caller/0 target cleanup");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", merged, atoi.abi);
+        check(skeleton.find("arg0") != std::string::npos &&
+                  skeleton.find("ecx_arg") == std::string::npos,
+              "entry-stack tail: merged skeleton declares arg0 only");
+    }
+
+    // 2) Register inputs: an empty thunk must pass through target ECX (union),
+    // a caller that reads ECX already keeps its body source, and a caller body
+    // that fully defines ECX does not need the input.
+    {
+        const BodyAbiResolution caller_own = resolve_auto(atoi.abi);
+        const BodyAbiResolution merged = complete_tail_stack_abi(
+            caller_own, make_target(true, CleanupOwner::Caller, 0),
+            0x00401008u, &atoi.abi);
+        check(merged.generated && merged.ecx &&
+                  merged.ecx_source == BodyRegSource::Inherited &&
+                  merged.stack_offsets.size() == 1,
+              "entry-stack tail: empty thunk passes target ECX through (union)");
+        BodyAbiResolution other_target =
+            make_target(false, CleanupOwner::Caller, 0);
+        other_target.eax = true;
+        other_target.edx = true;
+        other_target.ebx = true;
+        other_target.esi = true;
+        other_target.edi = true;
+        const BodyAbiResolution other_merged = complete_tail_stack_abi(
+            caller_own, other_target, 0x00401008u, &atoi.abi);
+        check(other_merged.generated && other_merged.eax &&
+                  other_merged.edx && other_merged.edx_source ==
+                                         BodyRegSource::Inherited &&
+                  other_merged.ebx && other_merged.esi &&
+                  other_merged.edi && !other_merged.ecx,
+              "entry-stack tail: other target register inputs are unioned too");
+        const BodyFunctionScan ecx_scan = scan_bytes(append_jmp(
+            bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x41, 0x5D}),
+            0x00401008u));
+        check(ecx_scan.abi.frame == BodyFrameKind::StandardEbp &&
+                  ecx_scan.abi.ecx_param &&
+                  ecx_scan.abi.entry_stack_tail_ok &&
+                  ecx_scan.abi.entry_stack_tail_target == 0x00401008u,
+              "entry-stack tail: ECX-using frame keeps the fact");
+        const BodyAbiResolution ecx_own = resolve_auto(ecx_scan.abi);
+        check(ecx_own.generated && ecx_own.ecx &&
+                  ecx_own.ecx_source == BodyRegSource::Body,
+              "entry-stack tail: ECX-using caller resolves ECX from the body");
+        const BodyAbiResolution ecx_merged = complete_tail_stack_abi(
+            ecx_own, make_target(false, CleanupOwner::Caller, 0),
+            0x00401008u, &ecx_scan.abi);
+        check(ecx_merged.generated && ecx_merged.ecx &&
+                  ecx_merged.ecx_source == BodyRegSource::Body &&
+                  ecx_merged.stack_offsets.size() == 1,
+              "entry-stack tail: target ECX=false does not drop caller ECX");
+        // Pure full-32-bit body definition (`mov ecx, imm32`): caller ECX is
+        // not an input, and the target's ECX input must not be added back.
+        const BodyFunctionScan ecx_write_scan = scan_bytes(append_jmp(
+            bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0xB9, 0x34, 0x12, 0x00,
+                      0x00, 0x5D}),
+            0x00401008u));
+        check(ecx_write_scan.abi.entry_stack_tail_ok &&
+                  !ecx_write_scan.abi.ecx_param &&
+                  (ecx_write_scan.abi.entry_stack_tail_def_mask &
+                   (static_cast<u8>(1u) << 1)) != 0,
+              "entry-stack tail: body mov ecx,imm32 sets ECX def mask");
+        const BodyAbiResolution ecx_write_own =
+            resolve_auto(ecx_write_scan.abi);
+        check(ecx_write_own.generated && !ecx_write_own.ecx,
+              "entry-stack tail: body-defined ECX is not an input");
+        const BodyAbiResolution ecx_write_merged =
+            complete_tail_stack_abi(
+                ecx_write_own, make_target(true, CleanupOwner::Caller, 0),
+                0x00401008u, &ecx_write_scan.abi);
+        check(ecx_write_merged.generated && !ecx_write_merged.ecx &&
+                  ecx_write_merged.ecx_source == BodyRegSource::None,
+              "entry-stack tail: body-defined ECX is not added as target input");
+        const BodyAbiResolution ecx_write_unknown =
+            complete_tail_stack_abi(
+                ecx_write_own, make_target(true, CleanupOwner::Caller, 0),
+                0x00401008u, nullptr);
+        check(ecx_write_unknown.generated && ecx_write_unknown.ecx &&
+                  ecx_write_unknown.ecx_source == BodyRegSource::Inherited,
+              "entry-stack tail: unknown caller mask conservatively unions ECX");
+    }
+
+    // 3) A body that already reads its own stack arg does not take the empty
+    // stack-arg inheritance path; the merge preserves caller slot facts.
+    {
+        const BodyFunctionScan read_scan = scan_bytes(append_jmp(
+            bytes_of({0x55, 0x8B, 0xEC, 0x0F, 0xB6, 0x45, 0x08, 0x5D}),
+            0x00401008u));
+        check(read_scan.abi.frame == BodyFrameKind::StandardEbp &&
+                  read_scan.abi.stack_args.size() == 1 &&
+                  read_scan.abi.stack_args[0].width_bits == 8 &&
+                  !read_scan.abi.entry_stack_tail_ok,
+              "entry-stack tail: body [ebp+8] read is not an empty-frame thunk");
+        const BodyTailTarget choice = choose_tail_target(
+            read_scan.abi,
+            std::span<const guest_ea>(entries.data(), entries.size()),
+            kFunctionEa);
+        check(!choice.inherit,
+              "entry-stack tail: body [ebp+8] read does not inherit");
+        const BodyAbiResolution own = resolve_auto(read_scan.abi);
+        check(own.generated && own.stack_params.size() == 1 &&
+                  own.stack_params[0].width_bits == 8 &&
+                  own.stack_params[0].read,
+              "entry-stack tail: own [ebp+8] slot resolves read/8-bit");
+        const BodyAbiResolution merged = complete_tail_stack_abi(
+            own, make_target(false, CleanupOwner::Caller, 0), 0x00401008u,
+            &read_scan.abi);
+        check(merged.generated &&
+                  merged.stack_params.size() == 1 &&
+                  merged.stack_params[0].width_bits == 8 &&
+                  merged.stack_params[0].read &&
+                  !merged.stack_params[0].write &&
+                  !merged.stack_params[0].address_taken,
+              "entry-stack tail: merge preserves caller slot read/width facts");
+        const BodyFunctionScan lea_scan = scan_bytes(append_jmp(
+            bytes_of({0x55, 0x8B, 0xEC, 0x8D, 0x45, 0x08, 0x5D}),
+            0x00401008u));
+        check(lea_scan.abi.stack_args.size() == 1 &&
+                  lea_scan.abi.stack_args[0].address_taken &&
+                  !lea_scan.abi.entry_stack_tail_ok,
+              "entry-stack tail: lea [ebp+8] is address-taken and excluded");
+        const BodyAbiResolution lea_own = resolve_auto(lea_scan.abi);
+        const BodyAbiResolution lea_merged = complete_tail_stack_abi(
+            lea_own, make_target(false, CleanupOwner::Caller, 0),
+            0x00401008u, &lea_scan.abi);
+        check(lea_merged.generated && lea_merged.stack_params.size() == 1 &&
+                  lea_merged.stack_params[0].address_taken,
+              "entry-stack tail: merge preserves caller address_taken");
+    }
+
+    // 4) Fail-closed negative shapes: the fact must stay false.
+    {
+        const auto expect_no_fact = [&](const std::vector<u8>& code,
+                                        const char* label) {
+            const BodyFunctionScan scan = scan_bytes(code);
+            check(scan.abi.frame == BodyFrameKind::StandardEbp,
+                  std::string("entry-stack tail neg: StandardEbp frame ") +
+                      label);
+            check(!scan.abi.entry_stack_tail_ok &&
+                      scan.abi.entry_stack_tail_target == 0,
+                  std::string("entry-stack tail neg: ") + label);
+        };
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08,
+                          0x5D}),
+                0x00402000u),
+            "sub esp,8 not restored");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x50, 0x5D}),
+                0x00402000u),
+            "unpaired push eax");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x50, 0x83, 0xEC,
+                          0x04, 0x5D}),
+                0x00402000u),
+            "push eax; sub esp,4; pop ebp (ESP sign)");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8D, 0x45, 0x08,
+                          0x5D}),
+                0x00402000u),
+            "lea eax,[ebp+8] address-taken arg");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x83, 0x6C, 0x24,
+                          0x04, 0x18, 0x5D}),
+                0x00402000u),
+            "[esp+4] memory write in StandardEbp");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8D, 0x44, 0x24,
+                          0x04, 0x5D}),
+                0x00402000u),
+            "lea [esp+4] memory access in StandardEbp");
+        expect_no_fact(
+            bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D, 0xFF, 0xE0}),
+            "indirect jmp eax");
+        expect_no_fact(
+            append_jmp(
+                bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x6A, 0x2A, 0x5D}),
+                0x00402000u),
+            "push 0x2a; jmp (K>0)");
+        std::vector<u8> two_targets =
+            bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x85, 0xC0, 0x74, 0x05});
+        two_targets = append_jmp(two_targets, 0x00402000u);
+        two_targets = append_jmp(two_targets, 0x00402004u);
+        expect_no_fact(two_targets, "two external direct jmp targets");
+        BodyAbiFacts copied = atoi.abi;
+        copied.frame = BodyFrameKind::EhPartial;
+        check(!choose_tail_target(
+                   copied,
+                   std::span<const guest_ea>(entries.data(), entries.size()),
+                   kFunctionEa)
+                   .inherit,
+              "entry-stack tail neg: EhPartial frame does not inherit");
+        copied = atoi.abi;
+        copied.has_indirect_jump = true;
+        check(!choose_tail_target(
+                   copied,
+                   std::span<const guest_ea>(entries.data(), entries.size()),
+                   kFunctionEa)
+                   .inherit,
+              "entry-stack tail neg: has_indirect_jump does not inherit");
+        // ESP sign convention: `sub esp,N; add esp,N` returns to the entry
+        // ESP and keeps the fact; the old inverted `plain_sub_add_esp` sign
+        // would incorrectly accept the unbalanced push/sub/pop sequence above.
+        const BodyFunctionScan balanced = scan_bytes(append_jmp(
+            bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x83,
+                      0xC4, 0x08, 0x5D}),
+            0x00402000u));
+        check(balanced.abi.frame == BodyFrameKind::StandardEbp &&
+                  balanced.abi.entry_stack_tail_ok &&
+                  balanced.abi.entry_stack_tail_target == 0x00402000u,
+              "entry-stack tail: sub esp,N; add esp,N cancels to entry ESP");
+    }
+
+    // 5) Merge fail-closed negatives (target reliability, cleanup and return
+    // conflicts, mismatched caller slot lists).
+    {
+        const BodyAbiResolution caller_own = resolve_auto(atoi.abi);
+        const BodyAbiResolution good =
+            make_target(false, CleanupOwner::Caller, 0);
+        BodyAbiResolution target = good;
+        target.varargs_min_fixed_slots = 1;
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: target varargs rejects merge");
+        target = good;
+        target.width_unconfirmed = true;
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: target width_unconfirmed rejects merge");
+        target = good;
+        target.type_unconfirmed = true;
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: target type_unconfirmed rejects merge");
+        target = good;
+        target.unknown_reasons = "regs_unconfirmed";
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: blocking target unknown rejects merge");
+        target = good;
+        target.unknown_reasons = "caller_conflict_ecx";
+        check(complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                      &atoi.abi)
+                  .generated,
+              "entry-stack tail: allowlisted target unknown still merges");
+        target = good;
+        target.stack_offsets = {0, 8};
+        BodyStackArg sparse;
+        sparse.stack_off = 8;
+        sparse.width_bits = 32;
+        target.stack_params.push_back(sparse);
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: sparse target rejects merge");
+        target = good;
+        target.stack_params[0].width_unconfirmed = true;
+        check(!complete_tail_stack_abi(caller_own, target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: unconfirmed target slot rejects merge");
+
+        // A caller with its own ret must have matching cleanup/ret_imm.
+        // Replace the tail with a normal ret after the body read.
+        const BodyFunctionScan ret_body = scan_bytes(bytes_of(
+            {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x5D, 0xC3}));
+        const BodyAbiResolution ret_own = resolve_auto(ret_body.abi);
+        check(ret_own.generated && !ret_own.no_ret &&
+                  ret_own.cleanup == CleanupOwner::Caller &&
+                  ret_own.ret_imm_bytes == 0 &&
+                  ret_own.stack_offsets.size() == 1 &&
+                  ret_own.stack_offsets[0] == 0,
+              "entry-stack tail: caller with its own ret resolves Caller/0");
+        check(complete_tail_stack_abi(
+                  ret_own, make_target(false, CleanupOwner::Caller, 0),
+                  0x00401008u, &ret_body.abi)
+                  .generated,
+              "entry-stack tail: matching own-ret cleanup merges");
+        check(!complete_tail_stack_abi(
+                   ret_own, make_target(false, CleanupOwner::Callee, 4),
+                   0x00401008u, &ret_body.abi)
+                   .generated,
+              "entry-stack tail neg: own-ret cleanup conflict rejects merge");
+        BodyAbiResolution no_ret_target =
+            make_target(false, CleanupOwner::Callee, 4);
+        no_ret_target.no_ret = true;
+        check(!complete_tail_stack_abi(ret_own, no_ret_target,
+                                       0x00401008u, &ret_body.abi)
+                   .generated,
+              "entry-stack tail neg: target no_ret cleanup conflict rejects merge");
+        BodyAbiResolution count_target = good;
+        BodyStackArg second;
+        second.stack_off = 4;
+        second.width_bits = 32;
+        count_target.stack_offsets.push_back(4);
+        count_target.stack_params.push_back(second);
+        check(!complete_tail_stack_abi(ret_own, count_target, 0x00401008u,
+                                       &ret_body.abi)
+                   .generated,
+              "entry-stack tail neg: caller slot count mismatch rejects merge");
+        BodyAbiResolution kind_target = good;
+        kind_target.return_kind = ReturnKind::Double;
+        kind_target.return_source = ReturnSource::Manual;
+        BodyAbiResolution kind_own = caller_own;
+        kind_own.return_kind = ReturnKind::U32;
+        kind_own.return_source = ReturnSource::Inferred;
+        kind_own.return_unconfirmed = false;
+        check(!complete_tail_stack_abi(kind_own, kind_target, 0x00401008u,
+                                       &atoi.abi)
+                   .generated,
+              "entry-stack tail neg: return kind conflict rejects merge");
+    }
+}
+
 // 7c) A collapsed owner's entry range may be preceded by a lower chunk range;
 // the entry must still be decoded first and every owner range must contribute.
 void guard_multi_range_owner() {
@@ -2508,6 +2917,7 @@ int main() {
     guard_caller_sparse_stack_slots();
     guard_varargs_min_fixed();
     guard_frameless_tail_and_esp();
+    guard_entry_stack_tail_inheritance();
     guard_frameless_esp_entry_args();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();

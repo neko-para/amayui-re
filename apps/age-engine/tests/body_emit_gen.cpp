@@ -625,8 +625,13 @@ struct Prepared {
 struct Entry {
     BodyRegCompletion completion;
     BodyAbiResolution resolution;
+    // Tail candidates store their own resolved ABI so the entry-stack merge
+    // (complete_tail_stack_abi) can keep the caller register ABI/body facts.
+    BodyAbiResolution own_resolution;
+    const BodyAbiFacts* caller_facts = nullptr;
     guest_ea inherit_target = 0;
     bool pending = false;
+    bool entry_stack_tail = false;
     std::string deny_reason;
 };
 
@@ -1130,6 +1135,13 @@ int main(int argc, char** argv) {
                 choose_tail_target(p.scan.abi, tail_entries, p.input.ea);
             if (tail.inherit) {
                 entry.inherit_target = tail.target_ea;
+                entry.entry_stack_tail = tail.entry_stack;
+                if (tail.entry_stack) {
+                    entry.own_resolution = resolve_body_abi(
+                        body, entry.completion, nullptr, p.extent_ok,
+                        p.extent_complete);
+                    entry.caller_facts = &p.scan.abi;
+                }
                 entry.pending = true;
                 continue;
             }
@@ -1146,10 +1158,17 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < prepared.size(); ++i) {
         const Prepared& p = prepared[i];
         Entry& entry = entries[i];
-        if (!p.scan_ok || entry.pending ||
-            !entry.resolution.generated || entry.resolution.manual) {
+        if (!p.scan_ok) continue;
+        const bool infer_own = entry.pending && entry.entry_stack_tail &&
+                               entry.own_resolution.generated &&
+                               !entry.own_resolution.manual;
+        if (!infer_own &&
+            (entry.pending || !entry.resolution.generated ||
+             entry.resolution.manual)) {
             continue;
         }
+        BodyAbiResolution& resolution =
+            infer_own ? entry.own_resolution : entry.resolution;
         const auto use_it = caller_return_use.find(p.input.ea);
         const CallerReturnUse use =
             use_it == caller_return_use.end() ? CallerReturnUse{}
@@ -1170,11 +1189,11 @@ int main(int argc, char** argv) {
                 source = ReturnSource::Unconfirmed;
             }
         }
-        entry.resolution.return_kind = kind;
-        entry.resolution.return_source = source;
+        resolution.return_kind = kind;
+        resolution.return_source = source;
         if (kind != ReturnKind::Unknown &&
             source != ReturnSource::Unconfirmed) {
-            entry.resolution.return_unconfirmed = false;
+            resolution.return_unconfirmed = false;
         }
     }
 
@@ -1190,8 +1209,21 @@ int main(int argc, char** argv) {
             if (target_entry.pending || !target_entry.resolution.generated) {
                 continue;
             }
-            entry.resolution = inherit_tail_abi(target_entry.resolution,
-                                                entry.inherit_target);
+            if (entry.entry_stack_tail) {
+                BodyAbiResolution merged = complete_tail_stack_abi(
+                    entry.own_resolution, target_entry.resolution,
+                    entry.inherit_target, entry.caller_facts);
+                // Merge refusal means "do not inherit the target's stack ABI";
+                // the caller's own resolution stays in place and the emitter's
+                // gate keeps the tail jmp fail-closed.
+                if (!merged.generated && entry.own_resolution.generated) {
+                    merged = entry.own_resolution;
+                }
+                entry.resolution = merged;
+            } else {
+                entry.resolution = inherit_tail_abi(
+                    target_entry.resolution, entry.inherit_target);
+            }
             entry.pending = false;
             tail_changed = true;
         }

@@ -1985,6 +1985,10 @@ struct CallGate {
     Reason reason = Reason::CalleeAbiUnsupported;
     std::string detail;
     u32 slots = 0;
+    // Structured marker for the reliable typed callee, contiguous 32-bit
+    // slots, pending_count < slots branch (never set for sparse callees or
+    // for pending_count > slots). Only emit_tail_call may consume this.
+    bool missing_stack_only = false;
 };
 
 class Lowerer {
@@ -2044,6 +2048,7 @@ private:
                                      const std::string& value) const;
     TargetInfo resolve_target(guest_ea target) const;
     void analyze_esp_depth();
+    void analyze_gpr_definitions();
     bool classify_esp_stack_arg(const DecodedInsn& insn, const MemOperand& mem,
                                 u8 access_bits, u32* stack_off,
                                 u8* byte_offset) const;
@@ -2289,6 +2294,9 @@ private:
     std::vector<std::int64_t> esp_delta_before_;
     std::vector<bool> esp_delta_known_;
     bool esp_depth_active_ = false;
+    // Must-defined GPR mask (full 32-bit body definitions on all reachable
+    // paths) before each instruction; guards tail register-input forwarding.
+    std::vector<u8> gpr_def_before_;
     std::vector<std::vector<PendingRef>> pending_in_;
     std::vector<std::vector<PendingRef>> pending_out_;
     std::vector<bool> pending_join_conflict_;
@@ -6180,18 +6188,22 @@ bool Lowerer::check_instruction(std::size_t index) {
     }
 }
 
-// Frameless entry-ESP depth (D = current ESP - entry ESP). Only a frameless
-// function with a CFG-proven, consistent D at a program point can map an
-// [esp+disp] access back to a declared entry stack argument slot. Anything
-// unknown (join conflict, unmodelled stack write, call with unknown cleanup,
-// unreachable block, non-convergence) stays unknown and keeps the previous
-// fail-closed EspRelative classification.
+// Entry-ESP depth (D = current ESP - entry ESP). Only a function with a
+// CFG-proven, consistent D at a program point can map an [esp+disp] access
+// back to a declared entry stack argument slot (frameless only; see
+// classify_esp_stack_arg) or prove ESP == entry ESP at a tail `jmp`
+// (emit_tail_call entry-stack forwarding, also for StandardEbp/EhEbp).
+// Anything unknown (join conflict, unmodelled stack write, call with unknown
+// cleanup, unreachable block, non-convergence) stays unknown and keeps the
+// previous fail-closed classification.
 void Lowerer::analyze_esp_depth() {
     esp_depth_active_ = false;
     esp_delta_before_.assign(insns_.size(), 0);
     esp_delta_known_.assign(insns_.size(), false);
     if (in_.facts == nullptr ||
-        in_.facts->frame != abi::BodyFrameKind::Frameless) {
+        (in_.facts->frame != abi::BodyFrameKind::Frameless &&
+         in_.facts->frame != abi::BodyFrameKind::StandardEbp &&
+         in_.facts->frame != abi::BodyFrameKind::EhEbp)) {
         return;
     }
     esp_depth_active_ = true;
@@ -6382,6 +6394,115 @@ void Lowerer::analyze_esp_depth() {
             esp_delta_known_[i] = before_known;
             if (before_known) esp_delta_before_[i] = state.delta;
             state = transfer(i, state);
+        }
+    }
+}
+
+// Must-defined GPR analysis over the decoded CFG: gpr_def_before_[i] is the
+// mask of tracked GPRs (eax/ecx/edx/ebx/esi/edi) that every reachable path
+// from entry has written with a full 32-bit definition before instruction i
+// executes. Structural instructions are skipped (the emitter does not assign
+// their decoded destination), manual instructions define all their written
+// GPRs to zero, and calls do not count as register definitions (the generated
+// local for ECX/EDX is not rewritten by a call). Non-convergence leaves every
+// reachable block at mask 0 (fail-closed for register-input forwarding).
+void Lowerer::analyze_gpr_definitions() {
+    const std::size_t n = insns_.size();
+    const std::size_t nb = blocks_.size();
+    gpr_def_before_.assign(n, 0);
+    if (n == 0 || nb == 0) return;
+    const u8 kTracked = static_cast<u8>(
+        gpr_bit(0) | gpr_bit(1) | gpr_bit(2) | gpr_bit(3) | gpr_bit(6) |
+        gpr_bit(7));
+    std::vector<u8> defs(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i < states_.size() && states_[i].structural) continue;
+        const DecodedInsn& insn = insns_[i];
+        if (i < states_.size() && states_[i].manual_pre) {
+            defs[i] = static_cast<u8>(insn.gpr_write_mask & kTracked);
+            continue;
+        }
+        u8 def = 0;
+        for (u8 k = 0; k < insn.operand_count; ++k) {
+            const Operand& op = insn.operands[k];
+            if (op.kind == OperandKind::Reg && op.write &&
+                op.reg.cls == RegClass::Gpr32 && op.width_bits == 32 &&
+                op.reg.index < 8) {
+                def |= gpr_bit(op.reg.index);
+            }
+        }
+        if (insn.operand_width_bits == 32) {
+            switch (insn.op) {
+                case Op::Mul:
+                case Op::Div:
+                case Op::Idv:
+                    def |= static_cast<u8>(gpr_bit(0) | gpr_bit(2));
+                    break;
+                case Op::Imul:
+                    if (insn.operand_count <= 1) {
+                        def |= static_cast<u8>(gpr_bit(0) | gpr_bit(2));
+                    }
+                    break;
+                case Op::Cdq:
+                    def |= gpr_bit(2);
+                    break;
+                default:
+                    break;
+            }
+        }
+        defs[i] = static_cast<u8>(def & kTracked);
+    }
+    std::vector<u8> block_in(nb, 0);
+    std::vector<u8> block_out(nb, 0);
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (blocks_[b].reachable) block_in[b] = kTracked;
+    }
+    if (entry_block_ < nb && blocks_[entry_block_].reachable) {
+        block_in[entry_block_] = 0;
+    }
+    bool changed = true;
+    std::size_t iterations = 0;
+    while (changed && iterations++ < nb * 8u + 64u) {
+        changed = false;
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable) continue;
+            u8 in = 0;
+            if (b != entry_block_) {
+                in = kTracked;
+                bool any = false;
+                for (const std::size_t pred : block_preds_[b]) {
+                    if (pred >= nb || !blocks_[pred].reachable) continue;
+                    if (!any) {
+                        in = block_out[pred];
+                        any = true;
+                    } else {
+                        in &= block_out[pred];
+                    }
+                }
+                if (!any) in = kTracked;
+            }
+            if (in != block_in[b]) {
+                block_in[b] = in;
+                changed = true;
+            }
+            u8 out = in;
+            const std::size_t begin = blocks_[b].begin;
+            const std::size_t end = std::min(blocks_[b].end, n);
+            for (std::size_t i = begin; i < end; ++i) out |= defs[i];
+            if (out != block_out[b]) {
+                block_out[b] = out;
+                changed = true;
+            }
+        }
+    }
+    const bool converged = !changed;
+    for (std::size_t b = 0; b < nb; ++b) {
+        u8 state = (blocks_[b].reachable && converged) ? block_in[b] : 0;
+        const std::size_t begin = blocks_[b].begin;
+        const std::size_t end = std::min(blocks_[b].end, n);
+        for (std::size_t i = begin; i < end; ++i) {
+            gpr_def_before_[i] = state;
+            state |= defs[i];
         }
     }
 }
@@ -12241,6 +12362,10 @@ void Lowerer::analyze_indirect_calls() {
                 continue;
             }
             if (insn.op == Op::Jmp) {
+                // Record join-tainted pending state at the jmp site too: a
+                // tail entry-fill must not treat a truncated pending stack as
+                // absent. Internal jumps keep flowing through the block.
+                pending_lost_at_[i] = lost;
                 if (insn.branch == BranchKind::Direct && insn.branch_target &&
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;
@@ -12649,6 +12774,7 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
                               std::to_string(pending_count) +
                               " != declared slots " +
                               std::to_string(gate.slots);
+                gate.missing_stack_only = true;
                 return gate;
             }
         }
@@ -13543,7 +13669,104 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                            true);
         return;
     }
-    if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
+    // Entry-stack forwarding for a direct tail `jmp` only: the caller's own
+    // declared stack parameters are exactly the missing callee slots, ESP is
+    // provably back at its entry value at this jmp, and the cleanup/ret-imm
+    // contract matches the target. Normal calls never take this branch.
+    bool entry_fill = false;
+    if (gate.kind == CallGate::Kind::Gated &&
+        gate.reason == Reason::CallArgsMismatch && gate.missing_stack_only &&
+        gate.target.abi != nullptr) {
+        const abi::BodyAbiResolution& target_abi = *gate.target.abi;
+        if (insn.op == Op::Jmp && pending_.empty() && have_abi_ &&
+            abi_ != nullptr && call_gate_reliable(*abi_) &&
+            call_gate_reliable(target_abi) &&
+            !(in_.facts != nullptr &&
+              in_.facts->frame != abi::BodyFrameKind::Frameless &&
+              in_.facts->has_esp_memory_access) &&
+            abi_->varargs_min_fixed_slots == 0 &&
+            target_abi.varargs_min_fixed_slots == 0 &&
+            abi_->cleanup == target_abi.cleanup &&
+            abi_->ret_imm_bytes == target_abi.ret_imm_bytes &&
+            abi_->ret_imm_unique == target_abi.ret_imm_unique &&
+            index < esp_delta_known_.size() && esp_delta_known_[index] &&
+            esp_delta_before_[index] == 0 &&
+            index < pending_lost_at_.size() && !pending_lost_at_[index]) {
+            const std::size_t wanted = gate.slots - pending_.size();
+            std::vector<abi::BodyStackArg> params = abi_->stack_params;
+            if (params.empty()) {
+                for (const u32 offset : abi_->stack_offsets) {
+                    abi::BodyStackArg param;
+                    param.stack_off = offset;
+                    param.ebp_disp = 8u + offset;
+                    param.width_bits = 32;
+                    params.push_back(param);
+                }
+            }
+            std::sort(params.begin(), params.end(),
+                      [](const abi::BodyStackArg& a,
+                         const abi::BodyStackArg& b) {
+                          return a.stack_off < b.stack_off;
+                      });
+            bool ok = wanted > 0 && wanted <= 255u &&
+                      params.size() == wanted;
+            for (std::size_t k = 0; ok && k < params.size(); ++k) {
+                const abi::BodyStackArg& arg = params[k];
+                if (arg.stack_off != static_cast<u32>(k) * 4u ||
+                    arg.address_taken || arg.width_unconfirmed) {
+                    ok = false;
+                }
+                if (arg.width_bits != 0 && arg.width_bits != 8 &&
+                    arg.width_bits != 16 && arg.width_bits != 32) {
+                    ok = false;
+                }
+            }
+            std::vector<abi::BodyStackArg> target_params =
+                target_abi.stack_params;
+            if (target_params.empty()) {
+                for (u32 k = 0; k < gate.slots; ++k) {
+                    abi::BodyStackArg param;
+                    param.stack_off = k * 4u;
+                    param.width_bits = 32;
+                    target_params.push_back(param);
+                }
+            }
+            ok = ok && target_params.size() == gate.slots;
+            for (std::size_t k = 0; ok && k < target_params.size(); ++k) {
+                const abi::BodyStackArg& arg = target_params[k];
+                if (arg.stack_off != static_cast<u32>(k) * 4u ||
+                    arg.width_unconfirmed ||
+                    (arg.width_bits != 0 && arg.width_bits != 32)) {
+                    ok = false;
+                }
+            }
+            // Register inputs required by the callee must come from the
+            // caller's own signature or from a full 32-bit definition in the
+            // caller body before this jmp. Otherwise forwarding the generated
+            // local would silently pass its zero initialization.
+            if (ok) {
+                const u8 defined = index < gpr_def_before_.size()
+                                       ? gpr_def_before_[index]
+                                       : 0;
+                const auto reg_ok = [&](bool target_needs,
+                                        bool caller_declares,
+                                        u8 gpr_index) {
+                    if (!target_needs) return true;
+                    if (caller_declares) return true;
+                    return (defined & gpr_bit(gpr_index)) != 0;
+                };
+                ok = reg_ok(target_abi.eax, abi_->eax, 0) &&
+                     reg_ok(target_abi.ecx, abi_->ecx, 1) &&
+                     reg_ok(target_abi.edx, abi_->edx, 2) &&
+                     reg_ok(target_abi.ebx, abi_->ebx, 3) &&
+                     reg_ok(target_abi.esi, abi_->esi, 6) &&
+                     reg_ok(target_abi.edi, abi_->edi, 7);
+            }
+            entry_fill = ok;
+        }
+    }
+    if ((gate.kind == CallGate::Kind::LiveTyped || entry_fill) &&
+        gate.target.abi != nullptr) {
         const abi::ReturnKind callee_kind =
             effective_return_kind(gate.target.abi->return_kind);
         if (caller_kind != callee_kind) {
@@ -13581,8 +13804,21 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                                code, true);
             return;
         }
-        const std::vector<std::string> args =
-            live_typed_arguments(*gate.target.abi);
+        std::vector<std::string> args;
+        if (entry_fill) {
+            const abi::BodyAbiResolution& callee = *gate.target.abi;
+            if (callee.ecx) args.push_back("ecx");
+            if (callee.edx) args.push_back("edx");
+            if (callee.eax) args.push_back("eax");
+            if (callee.ebx) args.push_back("ebx");
+            if (callee.esi) args.push_back("esi");
+            if (callee.edi) args.push_back("edi");
+            for (u32 k = 0; k < gate.slots; ++k) {
+                args.push_back("arg" + std::to_string(k));
+            }
+        } else {
+            args = live_typed_arguments(*gate.target.abi);
+        }
         bool ready = true;
         for (const std::string& arg : args) {
             if (arg.empty()) ready = false;
@@ -15411,6 +15647,7 @@ EmitResult Lowerer::run() {
     analyze_x87_heights();
     analyze_iat_jumps();
     compute_push_usage();
+    analyze_gpr_definitions();
 
     std::string body;
     emit_body(&body);

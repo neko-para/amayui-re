@@ -14304,6 +14304,509 @@ void guard_frameless_esp_entry_args() {
     }
 }
 
+// Tail entry-stack forwarding: a direct tail `jmp` whose callee slots are
+// exactly the caller's own declared contiguous stack params may pass argN by
+// value only when the entry ESP is provably intact at the jmp and the
+// cleanup/ret-imm contract matches. Everything else stays fail-closed.
+void guard_tail_entry_stack_forward() {
+    const guest_ea kCallee = 0x00401100u;
+    const auto append_jmp = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE9);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto make_callee = [](std::initializer_list<u32> slots, bool ecx,
+                                CleanupOwner cleanup, u16 ret_imm,
+                                ReturnKind kind = ReturnKind::Unknown) {
+        BodyAbiResolution abi = make_stack_abi(slots);
+        abi.ecx = ecx;
+        abi.ecx_source = ecx ? BodyRegSource::Body : BodyRegSource::None;
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        abi.no_ret = false;
+        abi.return_kind = kind;
+        abi.return_source = kind == ReturnKind::Unknown
+                                ? ReturnSource::Unconfirmed
+                                : ReturnSource::Inferred;
+        abi.return_unconfirmed = kind == ReturnKind::Unknown;
+        return abi;
+    };
+    const auto emit_indexed = [&](const std::vector<u8>& code,
+                                  const BodyAbiFacts& facts,
+                                  const BodyAbiResolution& caller,
+                                  const BodyAbiResolution& callee) {
+        std::vector<EmitAbiEntry> entries = {
+            EmitAbiEntry{kCallee, &callee, false}};
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        return emit_bytes(code, facts, caller, &index);
+    };
+    const auto expect_auto_tail = [&](const EmitResult& r,
+                                      const std::string& label) {
+        require_no_manual(r, label);
+        check(r.definition.find("manual_trap") == std::string::npos,
+              label + ": no manual trap");
+        check(r.incompatible.empty(), label + ": no incompatible row");
+    };
+    const auto expect_gated = [&](const EmitResult& r, guest_ea site,
+                                  Reason reason, const std::string& label) {
+        check(r.definition.find("return guest_fn_") == std::string::npos,
+              label + ": no typed tail forward");
+        check(has_spot_at(r, site, reason),
+              label + ": manual spot at the site");
+        bool found = false;
+        for (const IncompatibleCall& rec : r.incompatible) {
+            if (rec.site_ea == site && rec.tail && rec.reason == reason) {
+                found = true;
+            }
+        }
+        check(found, label + ": incompatible tail record");
+    };
+    const BodyAbiFacts ebp = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    std::vector<u8> atoi_code =
+        bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D});
+    const guest_ea atoi_site =
+        kEntry + static_cast<guest_ea>(atoi_code.size());
+    append_jmp(atoi_code, kCallee);
+
+    // 1) _atoi exact shape with Caller/0 and Callee/4 contracts.
+    {
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_auto_tail(r, "tail entry _atoi Caller/0");
+        check(r.definition.find("return guest_fn_00401100(arg0);") !=
+                  std::string::npos,
+              "tail entry _atoi Caller/0: forwards arg0");
+        remember("tail entry _atoi Caller/0", r.definition);
+    }
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.cleanup = CleanupOwner::Callee;
+        caller.ret_imm_bytes = 4;
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Callee, 4);
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_auto_tail(r, "tail entry _atoi Callee/4");
+        check(r.definition.find("return guest_fn_00401100(arg0);") !=
+                  std::string::npos,
+              "tail entry _atoi Callee/4: forwards arg0");
+    }
+    // Return-kind compatibility: Unknown/Unknown and U32/U32 both forward.
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.return_kind = ReturnKind::U32;
+        caller.return_source = ReturnSource::Inferred;
+        caller.return_unconfirmed = false;
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0,
+                        ReturnKind::U32);
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_auto_tail(r, "tail entry return U32/U32");
+        check(r.definition.find("return guest_fn_00401100(arg0);") !=
+                  std::string::npos,
+              "tail entry return U32/U32: forwards arg0");
+    }
+
+    // 2) Arg-adjustor: sub dword [esp+4], 0x18; jmp target (Frameless).
+    {
+        std::vector<u8> code =
+            bytes_of({0x83, 0x6C, 0x24, 0x04, 0x18});
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(code, frameless, caller, callee);
+        expect_auto_tail(r, "tail entry arg-adjustor");
+        check(r.definition.find("arg0 = (arg0 - 0x00000018u);") !=
+                  std::string::npos,
+              "tail entry arg-adjustor: sub [esp+4] lowers to arg0");
+        check(r.definition.find("return guest_fn_00401100(arg0);") !=
+                  std::string::npos,
+              "tail entry arg-adjustor: forwards adjusted arg0");
+        remember("tail entry arg-adjustor", r.definition);
+    }
+
+    // 3) Three contiguous slots: argN order is offset ascending.
+    {
+        std::vector<u8> code =
+            bytes_of({0x83, 0x6C, 0x24, 0x04, 0x14});
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_stack_abi({0, 4, 8});
+        const BodyAbiResolution callee =
+            make_callee({0, 4, 8}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(code, frameless, caller, callee);
+        expect_auto_tail(r, "tail entry three slots");
+        check(r.definition.find(
+                  "return guest_fn_00401100(arg0, arg1, arg2);") !=
+                  std::string::npos,
+              "tail entry three slots: opts ascending");
+    }
+
+    // 4) This-adjustor with callee ECX: register args precede stack args.
+    {
+        std::vector<u8> code = bytes_of({0x83, 0xE9, 0x04});
+        append_jmp(code, kCallee);
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.ecx = true;
+        caller.ecx_source = BodyRegSource::Body;
+        const BodyAbiResolution callee =
+            make_callee({0}, true, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(code, frameless, caller, callee);
+        expect_auto_tail(r, "tail entry this-adjustor ecx");
+        check(r.definition.find(
+                  "return guest_fn_00401100(ecx, arg0);") !=
+                  std::string::npos,
+              "tail entry this-adjustor ecx: register then stack arg");
+    }
+
+    // 4b) 0x0050FD27 shape: caller ECX=false, callee ECX=true.
+    // The empty frame does not define ECX: it must stay gated (never forward
+    // the generated local's zero initialization). If the caller ABI declares
+    // ECX, or the body fully defines ECX before the jmp, forwarding is valid.
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        BodyAbiResolution callee =
+            make_callee({0}, true, CleanupOwner::Caller, 0);
+        EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry 0050FD27 shape missing ECX input");
+        check(r.definition.find("return guest_fn_00401100(ecx") ==
+                  std::string::npos,
+              "tail entry 0050FD27 shape: no ecx-to-callee forward");
+
+        caller = make_stack_abi({0});
+        caller.ecx = true;
+        caller.ecx_source = BodyRegSource::Body;
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_auto_tail(r, "tail entry 0050FD27 shape caller ECX input");
+        check(r.definition.find(
+                  "return guest_fn_00401100(ecx, arg0);") !=
+                  std::string::npos,
+              "tail entry 0050FD27 shape: declared ECX input is forwarded");
+
+        std::vector<u8> ecx_defined = bytes_of(
+            {0xB9, 0x34, 0x12, 0x00, 0x00});
+        append_jmp(ecx_defined, kCallee);
+        caller = make_stack_abi({0});
+        r = emit_indexed(ecx_defined, frameless, caller, callee);
+        expect_auto_tail(r, "tail entry caller body defines ECX");
+        check(r.definition.find("ecx = 0x00001234u;") != std::string::npos &&
+                  r.definition.find(
+                      "return guest_fn_00401100(ecx, arg0);") !=
+                      std::string::npos,
+              "tail entry caller body defines ECX: body value is forwarded");
+    }
+
+    // 5) K>0 is fail-closed in this version: push + jmp (pending 1, slots 2).
+    {
+        std::vector<u8> code = bytes_of({0x6A, 0x2A});
+        const guest_ea site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0, 4}, false, CleanupOwner::Caller, 0);
+        const EmitResult r =
+            emit_indexed(code, frameless, caller, callee);
+        expect_gated(r, site, Reason::CallArgsMismatch,
+                     "tail entry K>0 push imm");
+    }
+
+    // 7) Caller declares 0 slots (today's _atoi): the callee slot cannot be
+    // invented for it.
+    {
+        const BodyAbiResolution caller = make_abi();
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry zero-slot caller");
+        const ManualSpot* spot =
+            find_spot(r, atoi_site, Reason::CallArgsMismatch);
+        check(spot != nullptr &&
+                  spot->detail.find(
+                      "pending stack args 0 != declared slots 1") !=
+                      std::string::npos,
+              "tail entry zero-slot caller: mismatch detail preserved");
+    }
+
+    // 8/9) Caller/callee stack counts must match exactly.
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        BodyAbiResolution callee =
+            make_callee({0, 4}, false, CleanupOwner::Caller, 0);
+        EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry caller 1 callee 2");
+        caller = make_stack_abi({0, 4});
+        callee = make_callee({0}, false, CleanupOwner::Caller, 0);
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry caller 2 callee 1");
+        const BodyAbiResolution no_stack = make_abi();
+        callee = make_callee({0, 4, 8}, false, CleanupOwner::Caller, 0);
+        r = emit_indexed(atoi_code, ebp, no_stack, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry zero-slot caller callee 3");
+    }
+
+    // 10) address_taken / unconfirmed caller slots never forward by value.
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.stack_params[0].address_taken = true;
+        BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry caller address_taken");
+        caller = make_stack_abi({0});
+        caller.stack_params[0].width_unconfirmed = true;
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry caller slot width_unconfirmed");
+        caller = make_stack_abi({0});
+        caller.width_unconfirmed = true;
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry caller width_unconfirmed");
+    }
+    // A real lea [ebp+8] body with an address-taken caller slot: the lea lowers
+    // to an address helper, and the tail still refuses to forward by value.
+    {
+        std::vector<u8> code = bytes_of(
+            {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8D, 0x45, 0x08, 0x5D});
+        const guest_ea site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.stack_params[0].address_taken = true;
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(code, ebp, caller, callee);
+        check(r.definition.find("return guest_fn_") == std::string::npos,
+              "tail entry lea arg body: no by-value forward");
+        check(has_spot_at(r, site, Reason::CallArgsMismatch),
+              "tail entry lea arg body: tail stays call_args_mismatch");
+    }
+
+    // 11) Sparse target offsets keep the sparse diagnostic, never missing-fill.
+    {
+        BodyAbiResolution callee = make_abi();
+        for (const u32 off : {0u, 8u}) {
+            BodyStackArg arg;
+            arg.stack_off = off;
+            arg.width_bits = 32;
+            callee.stack_offsets.push_back(off);
+            callee.stack_params.push_back(arg);
+        }
+        const BodyAbiResolution caller = make_stack_abi({0, 4, 8});
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry sparse target");
+        const ManualSpot* spot =
+            find_spot(r, atoi_site, Reason::CallArgsMismatch);
+        check(spot != nullptr &&
+                  spot->detail.find("sparse stack offsets [0,8]") !=
+                      std::string::npos,
+              "tail entry sparse target: sparse detail preserved");
+    }
+
+    // 12) Varargs target: no missing fill and no zero-fill.
+    {
+        BodyAbiResolution callee =
+            make_callee({0, 4, 8}, false, CleanupOwner::Caller, 0);
+        callee.varargs_min_fixed_slots = 1;
+        const BodyAbiResolution caller = make_stack_abi({0, 4, 8});
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry varargs target");
+        const ManualSpot* spot =
+            find_spot(r, atoi_site, Reason::CallArgsMismatch);
+        check(spot != nullptr &&
+                  spot->detail.find(
+                      "pending stack args 0 != declared slots 3") !=
+                      std::string::npos,
+              "tail entry varargs target: mismatch detail preserved");
+    }
+
+    // 13) st0 and Double targets keep the existing CalleeAbiUnsupported gate.
+    {
+        BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        callee.st0 = true;
+        callee.st0_inputs = 1;
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CalleeAbiUnsupported,
+                     "tail entry st0 target");
+        BodyAbiResolution caller_u32 = make_stack_abi({0});
+        caller_u32.return_kind = ReturnKind::U32;
+        caller_u32.return_source = ReturnSource::Inferred;
+        caller_u32.return_unconfirmed = false;
+        const BodyAbiResolution double_callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0,
+                        ReturnKind::Double);
+        const EmitResult r2 =
+            emit_indexed(atoi_code, ebp, caller_u32, double_callee);
+        expect_gated(r2, atoi_site, Reason::CalleeAbiUnsupported,
+                     "tail entry Double target vs U32 caller");
+    }
+
+    // 14) Caller/callee cleanup or ret_imm disagreement is never forwarded.
+    {
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Callee, 4);
+        EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry cleanup mismatch caller Caller/0");
+        BodyAbiResolution caller_callee = make_stack_abi({0});
+        caller_callee.cleanup = CleanupOwner::Callee;
+        caller_callee.ret_imm_bytes = 4;
+        const BodyAbiResolution caller_cleanup =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        r = emit_indexed(atoi_code, ebp, caller_callee, caller_cleanup);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry cleanup mismatch caller Callee/4");
+    }
+
+    // 15) Join-tainted pending at the jmp must fail closed even when ESP is
+    // balanced and the caller ABI has the matching slot.
+    {
+        // test eax,eax; jz B; push 0x11; jmp J; B: sub esp,4; J: pop ecx; jmp.
+        std::vector<u8> code = bytes_of(
+            {0x85, 0xC0, 0x74, 0x04, 0x6A, 0x11, 0xEB, 0x03, 0x83, 0xEC,
+             0x04, 0x59});
+        const guest_ea site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r = emit_indexed(code, frameless, caller, callee);
+        expect_gated(r, site, Reason::CallArgsMismatch,
+                     "tail entry join-tainted pending");
+    }
+
+    // 16) ESP not back at its entry value at the jmp.
+    {
+        std::vector<u8> code = bytes_of(
+            {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x5D});
+        const guest_ea site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        EmitResult r = emit_indexed(code, ebp, caller, callee);
+        expect_gated(r, site, Reason::CallArgsMismatch,
+                     "tail entry unbalanced sub esp,8");
+        code = bytes_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0xC9});
+        const guest_ea leave_site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        r = emit_indexed(code, ebp, caller, callee);
+        expect_gated(r, leave_site, Reason::CallArgsMismatch,
+                     "tail entry leave; jmp");
+    }
+
+    // 17) StandardEbp with ESP memory access: has_esp_memory_access is not
+    // normalized to an entry arg, so no entry-fill.
+    {
+        std::vector<u8> code = bytes_of(
+            {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x83, 0x6C, 0x24, 0x04, 0x18,
+             0x5D});
+        const guest_ea site =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_jmp(code, kCallee);
+        BodyAbiFacts esp_facts = make_facts(BodyFrameKind::StandardEbp);
+        esp_facts.has_esp_memory_access = true;
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r =
+            emit_indexed(code, esp_facts, caller, callee);
+        check(r.definition.find("return guest_fn_") == std::string::npos,
+              "tail entry StandardEbp esp memory: no typed forward");
+        check(has_spot_at(r, site, Reason::CallArgsMismatch),
+              "tail entry StandardEbp esp memory: tail stays manual");
+    }
+
+    // 18) Unreliable target (0x50B605 shape): callee_abi_unsupported.
+    {
+        BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        callee.unknown_reasons = "regs_unconfirmed";
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CalleeAbiUnsupported,
+                     "tail entry unreliable target unknown");
+    }
+
+    // 19) Deterministic output for the same input.
+    {
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult a = emit_indexed(atoi_code, ebp, caller, callee);
+        const EmitResult b = emit_indexed(atoi_code, ebp, caller, callee);
+        check(a.definition == b.definition,
+              "tail entry fill: deterministic definition");
+    }
+
+    // 20) Old paths stay untouched: a normal call with pending < slots is
+    // still gated, and a pending-arg tail (pending == slots, no entry fill)
+    // still forwards using pending snapshots.
+    {
+        std::vector<u8> call_code = bytes_of({0xE8});
+        const u32 rel = static_cast<u32>(kCallee - (kEntry + 5));
+        call_code.push_back(static_cast<u8>(rel & 0xFFu));
+        call_code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        call_code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        call_code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+        call_code.push_back(0xC3);
+        const BodyAbiResolution caller = make_stack_abi({0});
+        const BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        const EmitResult r =
+            emit_indexed(call_code, frameless, caller, callee);
+        check(r.definition.find("= guest_fn_") == std::string::npos &&
+                  r.definition.find("return guest_fn_") == std::string::npos,
+              "normal call pending<slots: no entry-fill");
+        check(has_spot_at(r, kEntry, Reason::CallArgsMismatch),
+              "normal call pending<slots: call_args_mismatch spot");
+        check(r.incompatible.size() == 1 && !r.incompatible[0].tail &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch,
+              "normal call pending<slots: non-tail incompatible row");
+    }
+    {
+        std::vector<u8> code = bytes_of({0x6A, 0x02});
+        append_jmp(code, kCallee);
+        const BodyAbiResolution caller = make_abi();
+        const BodyAbiResolution callee =
+            make_callee({0}, true, CleanupOwner::Caller, 0);
+        const EmitResult r =
+            emit_indexed(code, frameless, caller, callee);
+        expect_auto_tail(r, "old pending tail path");
+        check(r.definition.find(
+                  "return guest_fn_00401100(ecx, p0);") !=
+                  std::string::npos,
+              "old pending tail path: pending snapshot forwarding preserved");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -14396,6 +14899,7 @@ int main() {
     guard_flag_phi_branch_target();
     guard_dominating_save_pops();
     guard_frameless_esp_entry_args();
+    guard_tail_entry_stack_forward();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

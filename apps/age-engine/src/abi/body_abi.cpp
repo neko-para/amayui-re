@@ -842,34 +842,51 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         }
     }
 
-    // ---- Frameless entry-ESP depth (D = ESP - entry ESP), body scan side ----
+    // ---- Entry-ESP depth (D = ESP - entry ESP), body scan side ----
     // A frameless function's [esp+disp] access can be an entry stack argument
     // when the CFG proves D at that program point and the normalized entry
     // slot (disp + D - 4) is a plain 32-bit base-ESP access. First cut: only
     // call-free bodies are inferred (this layer has no callee cleanup ABI);
     // any call in a frameless body with ESP access stays unresolved.
+    // The same CFG depth proof is also computed for StandardEbp/EhEbp bodies
+    // (call-free only): it proves ESP == entry ESP at a tail `jmp` for the
+    // entry-stack-intact thunk fact below. It does not enable the frameless
+    // [esp+disp] argument mapping for those frames.
     std::vector<std::int64_t> esp_delta_before(insns.size(), 0);
     std::vector<bool> esp_depth_known(insns.size(), false);
     bool esp_depth_usable = false;
-    if (frame.kind == BodyFrameKind::Frameless) {
-        bool has_call = false;
-        bool has_esp_access = false;
+    const bool frameless_frame = frame.kind == BodyFrameKind::Frameless;
+    const bool entry_stack_frame =
+        frame.kind == BodyFrameKind::StandardEbp ||
+        frame.kind == BodyFrameKind::EhEbp;
+    bool esp_scan_has_call = false;
+    if (frameless_frame || entry_stack_frame) {
         for (const DecodedInsn& insn : insns) {
-            if (insn.flow == FlowClass::Call) has_call = true;
-            for (u8 k = 0; k < insn.operand_count; ++k) {
-                const Operand& operand = insn.operands[k];
-                if (operand.kind != OperandKind::Mem) continue;
-                const MemOperand& mem = operand.mem;
-                if (mem.has_base && mem.base.cls == RegClass::Gpr32 &&
-                    mem.base.index == static_cast<u8>(Gpr32::Esp)) {
-                    has_esp_access = true;
+            if (insn.flow == FlowClass::Call) esp_scan_has_call = true;
+        }
+        if (frameless_frame) {
+            bool has_esp_access = false;
+            for (const DecodedInsn& insn : insns) {
+                for (u8 k = 0; k < insn.operand_count; ++k) {
+                    const Operand& operand = insn.operands[k];
+                    if (operand.kind != OperandKind::Mem) continue;
+                    const MemOperand& mem = operand.mem;
+                    if (mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                        mem.base.index == static_cast<u8>(Gpr32::Esp)) {
+                        has_esp_access = true;
+                    }
                 }
             }
-        }
-        if (has_call) {
-            if (has_esp_access) facts.esp_memory_unresolved = true;
-        } else {
+            if (esp_scan_has_call) {
+                if (has_esp_access) facts.esp_memory_unresolved = true;
+            } else {
+                esp_depth_usable = true;
+            }
+        } else if (!esp_scan_has_call) {
             esp_depth_usable = true;
+        }
+    }
+    if (esp_depth_usable) {
             // lattice: 0 = bottom (no value seen yet), 1 = known delta,
             // 2 = top (conflict / unknown). Bottom lets a loop header start
             // from its entry edge; top is absorbing and fail-closed.
@@ -954,7 +971,10 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                     std::int64_t bytes = static_cast<std::int64_t>(
                         static_cast<std::int32_t>(static_cast<u32>(
                             insn.operands[1].imm)));
-                    if (insn.op == Op::Add) bytes = -bytes;
+                    // D = ESP - entry ESP: `sub esp, imm` lowers D, `add esp,
+                    // imm` raises it (same sign convention as lower.cpp's
+                    // esp_imm_delta(), which is negated at the use site).
+                    if (insn.op == Op::Sub) bytes = -bytes;
                     *delta = bytes;
                     return true;
                 };
@@ -1076,7 +1096,6 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                 }
             }
         }
-    }
 
     std::array<std::size_t, 8> last_pop_index;
     last_pop_index.fill(static_cast<std::size_t>(-1));
@@ -1430,6 +1449,134 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         const u32 end = arg.stack_off + bytes;
         if (end > facts.stack_span_bytes) {
             facts.stack_span_bytes = end;
+        }
+    }
+
+    // ---- Entry-stack-intact StandardEbp/EhEbp tail thunk fact ----
+    // A call-free body with no body stack arguments, no ESP memory access and
+    // no indirect jump may tail-jump with ESP == entry ESP. Every reachable
+    // exit must be the single external direct jmp and its entry-ESP depth must
+    // be statically zero. complete_tail_stack_abi() then merges the target's
+    // stack ABI while preserving this caller's own register ABI.
+    if (entry_stack_frame && !esp_scan_has_call && esp_depth_usable &&
+        !facts.has_esp_memory_access && !facts.has_indirect_jump &&
+        facts.stack_args.empty() && !facts.width_unconfirmed &&
+        !facts.fp_stack_arg_unconfirmed && !facts.wide_stack_arg &&
+        !insns.empty()) {
+        std::vector<bool> reachable(insns.size(), false);
+        std::vector<std::size_t> work;
+        reachable[0] = true;
+        work.push_back(0);
+        while (!work.empty()) {
+            const std::size_t i = work.back();
+            work.pop_back();
+            for (const std::size_t succ : successors[i]) {
+                if (succ < insns.size() && !reachable[succ]) {
+                    reachable[succ] = true;
+                    work.push_back(succ);
+                }
+            }
+        }
+        std::size_t external = 0;
+        std::size_t tail_index = static_cast<std::size_t>(-1);
+        guest_ea tail_target = 0;
+        bool other_exit = false;
+        for (std::size_t i = 0; i < insns.size(); ++i) {
+            if (!reachable[i]) continue;
+            const DecodedInsn& insn = insns[i];
+            if (insn.flow == FlowClass::Return ||
+                insn.flow == FlowClass::Trap ||
+                insn.flow == FlowClass::Unsupported) {
+                other_exit = true;
+                continue;
+            }
+            if (insn.flow == FlowClass::Jump) {
+                if (insn.branch == BranchKind::Direct &&
+                    insn.branch_target.has_value()) {
+                    if (index_by_ea.find(*insn.branch_target) ==
+                        index_by_ea.end()) {
+                        ++external;
+                        tail_index = i;
+                        tail_target = *insn.branch_target;
+                    }
+                } else {
+                    other_exit = true;
+                }
+                continue;
+            }
+            if (insn.flow == FlowClass::Conditional) {
+                if (insn.branch == BranchKind::Direct &&
+                    insn.branch_target.has_value() &&
+                    index_by_ea.find(*insn.branch_target) ==
+                        index_by_ea.end()) {
+                    other_exit = true;
+                }
+                continue;
+            }
+            if (successors[i].empty()) other_exit = true;
+        }
+        if (!other_exit && external == 1 &&
+            tail_index < insns.size() && esp_depth_known[tail_index] &&
+            esp_delta_before[tail_index] == 0) {
+            // Must-defined GPR mask before the tail jmp: full 32-bit
+            // definitions on every reachable path from entry. Unknown /
+            // non-converged analysis leaves the mask 0 (the merge then
+            // conservatively adds the target's register inputs).
+            u8 def_mask = 0;
+            {
+                const std::size_t n = insns.size();
+                std::vector<std::vector<std::size_t>> preds(n);
+                for (std::size_t i = 0; i < n; ++i) {
+                    for (const std::size_t succ : successors[i]) {
+                        if (succ < n) preds[succ].push_back(i);
+                    }
+                }
+                const u8 kTop = kTrackMask;
+                std::vector<u8> def_in(n, kTop);
+                std::vector<u8> def_out(n, kTop);
+                if (reachable[0]) def_in[0] = 0;
+                bool changed = true;
+                std::size_t iterations = 0;
+                while (changed && iterations++ < n * 8u + 64u) {
+                    changed = false;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (!reachable[i]) continue;
+                        u8 in = 0;
+                        if (i != 0) {
+                            in = kTop;
+                            bool any = false;
+                            for (const std::size_t pred : preds[i]) {
+                                if (!reachable[pred]) continue;
+                                if (!any) {
+                                    in = def_out[pred];
+                                    any = true;
+                                } else {
+                                    in &= def_out[pred];
+                                }
+                            }
+                            if (!any) in = kTop;
+                        }
+                        if (in != def_in[i]) {
+                            def_in[i] = in;
+                            changed = true;
+                        }
+                        const u8 out = static_cast<u8>(
+                            in | (full32_def_masks[i] & kTrackMask));
+                        if (out != def_out[i]) {
+                            def_out[i] = out;
+                            changed = true;
+                        }
+                    }
+                }
+                const bool converged = !changed;
+                def_mask = converged
+                               ? static_cast<u8>(def_in[tail_index] &
+                                                 kTrackMask)
+                               : 0;
+            }
+            facts.entry_stack_tail_ok = true;
+            facts.entry_stack_tail_target = tail_target;
+            facts.entry_stack_tail_def_mask = def_mask;
         }
     }
 
@@ -2669,6 +2816,19 @@ BodyTailTarget choose_tail_target(const BodyAbiFacts& body,
             return target;
         }
     }
+    if ((body.frame == BodyFrameKind::StandardEbp ||
+         body.frame == BodyFrameKind::EhEbp) &&
+        body.entry_stack_tail_ok && body.stack_args.empty() &&
+        !body.has_esp_memory_access && !body.has_indirect_jump &&
+        body.entry_stack_tail_target != 0 &&
+        body.entry_stack_tail_target != self_ea &&
+        contains(body.entry_stack_tail_target)) {
+        BodyTailTarget target;
+        target.inherit = true;
+        target.entry_stack = true;
+        target.target_ea = body.entry_stack_tail_target;
+        return target;
+    }
     return {};
 }
 
@@ -2687,6 +2847,183 @@ BodyAbiResolution inherit_tail_abi(const BodyAbiResolution& target,
     // Keep the target's return_kind/return_source and return_unconfirmed:
     // a tail caller that inherits a confirmed return must not become
     // unconfirmed again merely because its body is a jump thunk.
+    return result;
+}
+
+BodyAbiResolution complete_tail_stack_abi(const BodyAbiResolution& caller_own,
+                                          const BodyAbiResolution& target,
+                                          guest_ea target_ea,
+                                          const BodyAbiFacts* caller_body) {
+    const auto fail_closed = [](const char* reason) {
+        BodyAbiResolution failed;
+        failed.generated = false;
+        failed.unsupported_reason = reason;
+        return failed;
+    };
+    if (target_ea == 0) return fail_closed("tail_abi_conflict");
+    if (!caller_own.generated || caller_own.manual) {
+        return fail_closed("tail_abi_caller_unsupported");
+    }
+    if (!target.generated) return fail_closed("tail_abi_target_unsupported");
+    if (target.width_unconfirmed || target.type_unconfirmed) {
+        return fail_closed("tail_abi_target_unconfirmed");
+    }
+    if (target.varargs_min_fixed_slots != 0) {
+        return fail_closed("tail_abi_target_varargs");
+    }
+    // Mirror call_gate_reliable(): only the two caller-evidence conflict
+    // markers are allowlisted; any other target unknown keeps this closed.
+    {
+        const std::string& reasons = target.unknown_reasons;
+        std::size_t begin = 0;
+        while (begin < reasons.size()) {
+            const std::size_t comma = reasons.find(',', begin);
+            const std::size_t end =
+                comma == std::string::npos ? reasons.size() : comma;
+            std::string token = reasons.substr(begin, end - begin);
+            std::size_t first = 0;
+            while (first < token.size() &&
+                   std::isspace(static_cast<unsigned char>(token[first]))) {
+                ++first;
+            }
+            std::size_t last = token.size();
+            while (last > first &&
+                   std::isspace(static_cast<unsigned char>(token[last - 1]))) {
+                --last;
+            }
+            token = token.substr(first, last - first);
+            if (!token.empty() && token != "caller_conflict_ecx" &&
+                token != "caller_conflict_edx") {
+                return fail_closed("tail_abi_target_unknown");
+            }
+            if (comma == std::string::npos) break;
+            begin = comma + 1;
+        }
+    }
+    if (target.cleanup == CleanupOwner::Unknown || !target.ret_imm_unique ||
+        target.ret_imm_bytes % 4u != 0) {
+        return fail_closed("tail_abi_target_cleanup");
+    }
+    // Target stack slots: contiguous dword slots from offset 0.
+    std::vector<u32> target_offsets;
+    if (!target.stack_params.empty()) {
+        for (const BodyStackArg& arg : target.stack_params) {
+            target_offsets.push_back(arg.stack_off);
+        }
+    } else {
+        target_offsets = target.stack_offsets;
+    }
+    std::sort(target_offsets.begin(), target_offsets.end());
+    target_offsets.erase(
+        std::unique(target_offsets.begin(), target_offsets.end()),
+        target_offsets.end());
+    for (std::size_t k = 0; k < target_offsets.size(); ++k) {
+        if (target_offsets[k] != static_cast<u32>(k) * 4u) {
+            return fail_closed("tail_abi_target_sparse");
+        }
+    }
+    for (const BodyStackArg& arg : target.stack_params) {
+        const u32 width = arg.width_bits == 0 ? 32u : arg.width_bits;
+        if (width != 32u || arg.width_unconfirmed) {
+            return fail_closed("tail_abi_target_slot_width");
+        }
+    }
+    BodyAbiResolution result = caller_own;
+    result.generated = true;
+    result.manual = false;
+    result.manual_group.clear();
+    result.unsupported_reason.clear();
+    result.unsupported_detail.clear();
+    // Register inputs: the caller keeps every register input it already had
+    // (union, never overwrite). A register input required by the target is
+    // added to the caller's signature only when the caller body does not
+    // define that register on every path to the jmp. An unknown/absent body
+    // mask is conservative: the target register is added rather than silently
+    // forwarding the generated local's zero initial value.
+    const u8 defined_mask =
+        (caller_body != nullptr && caller_body->entry_stack_tail_ok)
+            ? caller_body->entry_stack_tail_def_mask
+            : 0;
+    const auto add_register_input = [&](bool target_flag, bool caller_flag,
+                                        u8 gpr_index) {
+        return target_flag && !caller_flag &&
+               (defined_mask & static_cast<u8>(1u << gpr_index)) == 0;
+    };
+    if (add_register_input(target.eax, caller_own.eax, 0)) {
+        result.eax = true;
+    }
+    if (add_register_input(target.ecx, caller_own.ecx, 1)) {
+        result.ecx = true;
+        result.ecx_source = BodyRegSource::Inherited;
+    }
+    if (add_register_input(target.edx, caller_own.edx, 2)) {
+        result.edx = true;
+        result.edx_source = BodyRegSource::Inherited;
+    }
+    if (add_register_input(target.ebx, caller_own.ebx, 3)) {
+        result.ebx = true;
+    }
+    if (add_register_input(target.esi, caller_own.esi, 6)) {
+        result.esi = true;
+    }
+    if (add_register_input(target.edi, caller_own.edi, 7)) {
+        result.edi = true;
+    }
+    // Stack parameters: an empty caller stack list adopts the target's slots
+    // (including their observed width/read/write facts); a caller that already
+    // declares stack parameters must match the target slot set exactly and
+    // keeps its own body observations.
+    std::vector<u32> caller_offsets;
+    if (!caller_own.stack_params.empty()) {
+        for (const BodyStackArg& arg : caller_own.stack_params) {
+            caller_offsets.push_back(arg.stack_off);
+        }
+    } else {
+        caller_offsets = caller_own.stack_offsets;
+    }
+    std::sort(caller_offsets.begin(), caller_offsets.end());
+    caller_offsets.erase(
+        std::unique(caller_offsets.begin(), caller_offsets.end()),
+        caller_offsets.end());
+    if (caller_offsets.empty()) {
+        result.stack_offsets = target_offsets;
+        result.stack_params = target.stack_params;
+        if (result.stack_params.empty()) {
+            for (const u32 offset : target_offsets) {
+                BodyStackArg param;
+                param.stack_off = offset;
+                param.ebp_disp = 8u + offset;
+                param.width_bits = 32;
+                result.stack_params.push_back(param);
+            }
+        }
+    } else if (caller_offsets != target_offsets) {
+        return fail_closed("tail_abi_stack_conflict");
+    }
+    // Cleanup: a no-ret tail-only caller adopts the target's cleanup/ret_imm;
+    // a caller with its own rets must already agree with the target.
+    if (caller_own.no_ret) {
+        result.cleanup = target.cleanup;
+        result.ret_imm_bytes = target.ret_imm_bytes;
+        result.ret_imm_unique = target.ret_imm_unique;
+        result.no_ret = target.no_ret;
+    } else if (caller_own.cleanup != target.cleanup ||
+               caller_own.ret_imm_bytes != target.ret_imm_bytes ||
+               caller_own.ret_imm_unique != target.ret_imm_unique) {
+        return fail_closed("tail_abi_cleanup_conflict");
+    }
+    // Return kind: an unknown caller adopts the target's kind/source; two
+    // known kinds must agree or this stays unresolved.
+    if (caller_own.return_kind == ReturnKind::Unknown) {
+        result.return_kind = target.return_kind;
+        result.return_source = target.return_source;
+        result.return_unconfirmed = target.return_unconfirmed;
+    } else if (target.return_kind != ReturnKind::Unknown &&
+               target.return_kind != caller_own.return_kind) {
+        return fail_closed("tail_abi_return_kind_conflict");
+    }
+    result.inherited = true;
+    result.inherited_from = target_ea;
     return result;
 }
 

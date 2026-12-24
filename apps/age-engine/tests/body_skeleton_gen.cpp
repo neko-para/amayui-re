@@ -1346,8 +1346,11 @@ int main(int argc, char** argv) {
     struct Entry {
         BodyRegCompletion completion;
         BodyAbiResolution resolution;
+        BodyAbiResolution own_resolution;
+        const BodyAbiFacts* caller_facts = nullptr;
         guest_ea inherit_target = 0;
         bool pending = false;
+        bool entry_stack_tail = false;
         std::string deny_reason;
     };
     std::vector<Entry> entries(prepared.size());
@@ -1387,6 +1390,13 @@ int main(int argc, char** argv) {
                 choose_tail_target(p.scan.abi, tail_entries, p.input.ea);
             if (tail.inherit) {
                 entry.inherit_target = tail.target_ea;
+                entry.entry_stack_tail = tail.entry_stack;
+                if (tail.entry_stack) {
+                    entry.own_resolution = resolve_body_abi(
+                        body, entry.completion, nullptr, p.extent_ok,
+                        p.extent_complete);
+                    entry.caller_facts = &p.scan.abi;
+                }
                 entry.pending = true;
                 continue;
             }
@@ -1410,8 +1420,18 @@ int main(int argc, char** argv) {
             if (target_entry.pending || !target_entry.resolution.generated) {
                 continue;
             }
-            entry.resolution = inherit_tail_abi(target_entry.resolution,
-                                                entry.inherit_target);
+            if (entry.entry_stack_tail) {
+                BodyAbiResolution merged = complete_tail_stack_abi(
+                    entry.own_resolution, target_entry.resolution,
+                    entry.inherit_target, entry.caller_facts);
+                if (!merged.generated && entry.own_resolution.generated) {
+                    merged = entry.own_resolution;
+                }
+                entry.resolution = merged;
+            } else {
+                entry.resolution = inherit_tail_abi(
+                    target_entry.resolution, entry.inherit_target);
+            }
             entry.pending = false;
             tail_changed = true;
         }
