@@ -1648,16 +1648,41 @@ struct IndirectPlan {
     std::string target_detail;
 };
 
-// P1b: minimal safe lowering for an IAT import thunk tail-jump
-// (`FF 25 <disp32>`). Only an exact legacy 6-byte absolute memory form with a
-// known Usable import contract is eligible; every other case stays manual.
-struct IatJumpPlan {
+// P1b -> Task5: generalized indirect tail-jump plan. Covers the exact legacy
+// absolute `FF 25 <disp32>` IAT form as well as non-indexed `jmp r32` /
+// `jmp [base+disp]` targets. A dynamic target gets its signature from a
+// site-level IndirectOverride (9-column TSV); a statically resolvable target
+// (import contract / group ABI) keeps its own signature. Anything unproven
+// stays Reason::IndirectJump manual (never guesses the caller's registers).
+struct IndirectTailJumpPlan {
     bool recognized = false;
     bool live = false;
     bool consumes_pending = false;
-    guest_ea slot = 0;
+    bool uses_entry_stack = false;
+    bool has_override = false;
+    bool has_abs_slot = false;
+    guest_ea slot = 0;       // absolute memory target slot (has_abs_slot)
+    guest_ea target_ea = 0;  // resolved static target / absolute slot (audit)
+    std::string target_expr;
+    std::string target_kind;  // reg | mem | abs
+    bool ecx = false;
+    bool edx = false;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
     u8 stack_args = 0;
+    abi::ReturnKind return_kind = abi::ReturnKind::Unknown;
+    TargetResolution target_resolution = TargetResolution::NotAttempted;
+    bool target_abi_usable = false;
+    TargetAbiSource abi_source = TargetAbiSource::None;
+    guest_ea resolved_ea = 0;
+    std::string target_identity = "not_attempted";
+    std::string target_detail;
+    IndirectStatus status = IndirectStatus::ManualUnsupported;
+    Reason reason = Reason::IndirectJump;
     std::string detail;
+    std::string note;
 };
 
 struct Block {
@@ -2209,10 +2234,13 @@ private:
     std::string format_target_note(const IndirectPlan& plan,
                                    const std::string& old_detail) const;
     void analyze_indirect_calls();
-    bool iat_jump_shape(const DecodedInsn& insn, guest_ea* slot) const;
+    bool indirect_tail_jump_shape(const DecodedInsn& insn, std::string* expr,
+                                  std::string* target_kind, bool* has_abs,
+                                  guest_ea* abs_ea,
+                                  std::string* detail) const;
     bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
     u8 push_width_at(std::size_t push_index) const;
-    void analyze_iat_jumps();
+    void analyze_indirect_tail_jumps();
     void infer_indirect_call(std::size_t index, std::size_t block,
                              const std::vector<PendingRef>& pending,
                              bool pending_lost,
@@ -2321,7 +2349,7 @@ private:
     std::vector<TargetState> target_states_;  // per-block in-state
     std::vector<Interval> target_written_abs_;  // whole-function abs writes
     bool target_worklist_failed_ = false;
-    std::vector<IatJumpPlan> iat_jump_plans_;
+    std::vector<IndirectTailJumpPlan> tail_jump_plans_;
 
     std::vector<std::size_t> insn_push_temp_;
     std::size_t push_counter_ = 0;
@@ -10592,9 +10620,9 @@ void Lowerer::compute_push_usage() {
                 }
                 cleanup.clear();
                 if (insn.branch != BranchKind::Direct &&
-                    i < iat_jump_plans_.size() &&
-                    iat_jump_plans_[i].live) {
-                    IatJumpPlan& plan = iat_jump_plans_[i];
+                    i < tail_jump_plans_.size() &&
+                    tail_jump_plans_[i].live) {
+                    IndirectTailJumpPlan& plan = tail_jump_plans_[i];
                     if (plan.consumes_pending) {
                         bool ok = pending.size() == plan.stack_args;
                         if (ok) {
@@ -11518,7 +11546,10 @@ void Lowerer::analyze_indirect_targets() {
     target_resolutions_.assign(insns_.size(), TargetResolutionInfo{});
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         const DecodedInsn& insn = insns_[i];
-        if (insn.op != Op::Call || insn.branch == BranchKind::Direct) continue;
+        const bool indirect_branch =
+            insn.op == Op::Call ||
+            (insn.op == Op::Jmp && insn.branch != BranchKind::Direct);
+        if (!indirect_branch || insn.branch == BranchKind::Direct) continue;
         TargetResolutionInfo info;
         bool resolvable = false;
         if (insn.branch == BranchKind::IndirectReg &&
@@ -11614,7 +11645,8 @@ void Lowerer::analyze_indirect_targets() {
         if (!state.valid) continue;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             const DecodedInsn& insn = insns_[i];
-            if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
+            if ((insn.op == Op::Call || insn.op == Op::Jmp) &&
+                insn.branch != BranchKind::Direct) {
                 target_resolutions_[i] =
                     resolve_indirect_target_value(i, state);
             }
@@ -12384,31 +12416,71 @@ void Lowerer::analyze_indirect_calls() {
     }
 }
 
-bool Lowerer::iat_jump_shape(const DecodedInsn& insn, guest_ea* slot) const {
-    if (insn.op != Op::Jmp || insn.branch != BranchKind::IndirectMem) {
+// Task5: classify a non-direct jmp as an indirect tail jump. Only a plain
+// 32-bit legacy `jmp r32` (value GPR) or a non-indexed 32-bit memory target
+// is eligible. Indexed SIB forms (`FF 24 ...`, switch jump tables) and every
+// prefixed / segment-relative / non-32-bit form are rejected here and keep
+// the legacy "indirect jump not lowered" manual detail.
+bool Lowerer::indirect_tail_jump_shape(const DecodedInsn& insn,
+                                       std::string* expr,
+                                       std::string* target_kind, bool* has_abs,
+                                       guest_ea* abs_ea,
+                                       std::string* detail) const {
+    *has_abs = false;
+    *abs_ea = 0;
+    expr->clear();
+    *target_kind = "unknown";
+    const auto fail = [&](const std::string& text) {
+        if (detail != nullptr) *detail = text;
         return false;
+    };
+    if (insn.op != Op::Jmp || insn.branch == BranchKind::Direct) {
+        return fail("not an indirect jump");
     }
-    if (insn.operand_count != 1) return false;
-    const Operand& operand = insn.operands[0];
-    if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
-        return false;
-    }
-    const MemOperand& mem = operand.mem;
-    if (mem.has_base || mem.has_index) return false;
-    if (mem.address_width_bits != 32 || insn.address_width_bits != 32) {
-        return false;
+    if (insn.operand_count != 1) {
+        return fail("indirect tail jump operand count " +
+                    std::to_string(insn.operand_count));
     }
     if (insn.legacy_prefix_count != 0 || insn.rep != 0 || insn.lock ||
         insn.seg_override != SegOverride::None ||
         insn.operand_size_override || insn.address_size_override ||
         insn.has_other_prefix ||
-        insn.encoding != InstructionEncoding::Legacy) {
-        return false;
+        insn.encoding != InstructionEncoding::Legacy ||
+        insn.address_width_bits != 32) {
+        return fail("indirect tail jump prefix or encoding unsupported");
     }
-    if (insn.length != 6 || insn.raw[0] != 0xFF || insn.raw[1] != 0x25) {
-        return false;
+    const Operand& operand = insn.operands[0];
+    if (insn.branch == BranchKind::IndirectMem) {
+        if (operand.kind != OperandKind::Mem) {
+            return fail("indirect tail jump memory target operand");
+        }
+        const MemOperand& mem = operand.mem;
+        if (mem.has_index) {
+            return fail(
+                "indexed jump table (switch) not an indirect tail call");
+        }
+        if (mem.address_width_bits != 32) {
+            return fail("indirect tail jump address width " +
+                        std::to_string(mem.address_width_bits) + " != 32");
+        }
+        if (mem.has_base &&
+            (mem.base.cls != RegClass::Gpr32 ||
+             !is_value_gpr(mem.base.index))) {
+            return fail(
+                "indirect tail jump memory target base is not a value GPR");
+        }
+    } else if (insn.branch != BranchKind::IndirectReg) {
+        return fail("unsupported indirect branch kind");
     }
-    *slot = static_cast<guest_ea>(static_cast<u32>(mem.disp));
+    std::string inner_detail;
+    if (!indirect_target_ok(insn, expr, target_kind, &inner_detail, has_abs,
+                            abs_ea)) {
+        return fail(inner_detail);
+    }
+    if (*has_abs) {
+        // Keep the exact expression spelling used by the historical IAT path.
+        *expr = "rt::rd32(" + hex_u32(static_cast<u32>(*abs_ea)) + ")";
+    }
     return true;
 }
 
@@ -12469,8 +12541,14 @@ u8 Lowerer::push_width_at(std::size_t push_index) const {
     return pi.stack_width_bits;
 }
 
-void Lowerer::analyze_iat_jumps() {
-    iat_jump_plans_.assign(insns_.size(), IatJumpPlan{});
+// Task5: generalized indirect tail-jump analysis. Runs after
+// analyze_indirect_calls() and before compute_push_usage() (the pending
+// materialization accounting for live plans lives there). The pending/lost
+// block simulation below is the historical IAT-tail-jump simulation with the
+// candidate test generalized from `FF 25 abs` to every recognized indirect
+// jmp form.
+void Lowerer::analyze_indirect_tail_jumps() {
+    tail_jump_plans_.assign(insns_.size(), IndirectTailJumpPlan{});
     if (pending_in_.size() != blocks_.size()) return;
     // A tail jump after a stack-pointer adjustment is semantically unsafe for
     // direct typed resolve_fn lowering unless the adjustment is a verified
@@ -12525,7 +12603,7 @@ void Lowerer::analyze_iat_jumps() {
             }
             if (insn.op == Op::Call) {
                 if (insn.branch != BranchKind::Direct) {
-                    const IndirectPlan plan =
+                    const IndirectPlan call_plan =
                         i < indirect_plans_.size() ? indirect_plans_[i]
                                                    : IndirectPlan{};
                     const IndirectOverride* ov =
@@ -12535,9 +12613,9 @@ void Lowerer::analyze_iat_jumps() {
                              ++k) {
                             pending.pop_back();
                         }
-                    } else if (plan.live) {
+                    } else if (call_plan.live) {
                         const std::size_t take = std::min<std::size_t>(
-                            plan.stack_args, pending.size());
+                            call_plan.stack_args, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
                         }
@@ -12569,110 +12647,421 @@ void Lowerer::analyze_iat_jumps() {
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;
                 }
-                guest_ea slot = 0;
-                if (!iat_jump_shape(insn, &slot)) continue;
-                IatJumpPlan plan;
+                std::string target_expr;
+                std::string target_kind;
+                std::string shape_detail;
+                bool has_abs = false;
+                guest_ea abs_ea = 0;
+                if (!indirect_tail_jump_shape(insn, &target_expr, &target_kind,
+                                              &has_abs, &abs_ea,
+                                              &shape_detail)) {
+                    // Not a recognized form (indexed switch table, prefixed,
+                    // non-32-bit, ...): keep the legacy manual detail.
+                    if (insn.branch != BranchKind::Direct &&
+                        shape_detail.find("indexed") != std::string::npos) {
+                        IndirectTailJumpPlan rejected;
+                        rejected.detail = shape_detail;
+                        tail_jump_plans_[i] = rejected;
+                    }
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                IndirectTailJumpPlan plan;
                 plan.recognized = true;
-                plan.slot = slot;
-                const auto fail = [&](const std::string& text) {
+                plan.target_expr = target_expr;
+                plan.target_kind = target_kind;
+                plan.has_abs_slot = has_abs;
+                plan.slot = abs_ea;
+                plan.target_ea = has_abs ? abs_ea : 0;
+                plan.reason = Reason::IndirectJump;
+                plan.status = IndirectStatus::ManualUnsupported;
+                TargetResolutionInfo target_info;
+                if (i < target_resolutions_.size()) {
+                    target_info = target_resolutions_[i];
+                }
+                plan.target_resolution = target_info.resolution;
+                plan.resolved_ea = target_info.resolved_ea;
+                plan.target_identity = target_info.token;
+                plan.target_detail = target_info.detail;
+                if (!has_abs && target_info.resolved_ea != 0) {
+                    plan.target_ea = target_info.resolved_ea;
+                }
+                const bool target_is_reg = target_kind == "reg";
+                u8 target_reg = 255;
+                if (target_is_reg) {
+                    target_reg = insn.operands[0].reg.index;
+                }
+                const auto finish_manual = [&](const std::string& text) {
                     plan.live = false;
                     plan.consumes_pending = false;
+                    plan.uses_entry_stack = false;
                     plan.detail = text;
-                    iat_jump_plans_[i] = plan;
+                    if (plan.note.empty()) plan.note = text;
+                    tail_jump_plans_[i] = plan;
                 };
-                if (in_.target_index == nullptr) {
-                    fail("import contracts not provided");
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                const EmitImportContract* contract =
-                    find_import_contract(slot);
-                if (contract == nullptr) {
-                    fail("import contract not provided for slot " +
-                         hex_ea(slot));
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                if (contract->is_cdecl_varargs) {
-                    fail("cdecl varargs tail jmp not supported");
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                u32 slots = 0;
-                std::string abi_detail;
-                if (!target_import_abi_usable(*contract, &slots,
-                                              &abi_detail)) {
-                    fail(abi_detail.empty()
-                             ? std::string("target ABI unavailable")
-                             : "target ABI unavailable: " + abi_detail);
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                if (target_abs_slot_written(slot)) {
-                    fail("absolute slot written in function");
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                if (unverified_sp_before[i]) {
-                    fail("stack pointer adjusted before iat jmp");
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                plan.stack_args = static_cast<u8>(slots);
-                if (lost) {
-                    fail("pending lost after join");
-                    pending.clear();
-                    lost = false;
-                    continue;
-                }
-                if (!pending.empty()) {
-                    if (pending.size() != slots) {
-                        fail("pending stack args " +
-                             std::to_string(pending.size()) +
-                             " != contract stack slots " +
-                             std::to_string(slots));
-                    } else {
-                        bool widths_ok = true;
-                        std::string width_detail;
+                const auto caller_declares = [&](u8 reg) -> bool {
+                    if (!have_abi_ || abi_ == nullptr) return false;
+                    switch (reg) {
+                        case 0: return abi_->eax;
+                        case 1: return abi_->ecx;
+                        case 2: return abi_->edx;
+                        case 3: return abi_->ebx;
+                        case 6: return abi_->esi;
+                        case 7: return abi_->edi;
+                        default: return false;
+                    }
+                };
+                // A register parameter is usable only when the caller ABI
+                // declares it (the wrapper has that parameter) or a visible
+                // full 32-bit definition precedes the jmp in this block. The
+                // jmp r32 target register is never an argument by itself.
+                const auto reg_available = [&](u8 reg) -> bool {
+                    if (!is_value_gpr(reg)) return false;
+                    if (target_is_reg && reg == target_reg) return false;
+                    if (caller_declares(reg)) return true;
+                    return register_defined_in_block(i, reg);
+                };
+                const auto override_selects = [&](const IndirectOverride& ov,
+                                                  u8 reg) -> bool {
+                    switch (reg) {
+                        case 0: return ov.eax;
+                        case 1: return ov.ecx;
+                        case 2: return ov.edx;
+                        case 3: return ov.ebx;
+                        case 6: return ov.esi;
+                        case 7: return ov.edi;
+                        default: return false;
+                    }
+                };
+                // Shared stack-argument window validation: exact pending
+                // count/width, or the entry-stack window after an ESP-return
+                // proof. Returns false after recording the manual detail.
+                const auto prepare_stack = [&]() -> bool {
+                    if (lost) {
+                        finish_manual("pending lost after join");
+                        return false;
+                    }
+                    if (!pending.empty()) {
+                        if (pending.size() != plan.stack_args) {
+                            finish_manual(
+                                "pending stack args " +
+                                std::to_string(pending.size()) +
+                                " != tail jmp stack args " +
+                                std::to_string(plan.stack_args));
+                            return false;
+                        }
                         for (const PendingRef& p : pending) {
                             const u8 w = pending_width(p);
                             if (w != 32) {
-                                widths_ok = false;
-                                width_detail =
-                                    "pending push @" +
-                                    hex_ea(pending_origin_ea(p)) + " width " +
-                                    std::to_string(w) + " != 32";
+                                finish_manual("pending push @" +
+                                              hex_ea(pending_origin_ea(p)) +
+                                              " width " +
+                                              std::to_string(w) + " != 32");
+                                return false;
+                            }
+                        }
+                        plan.consumes_pending = plan.stack_args > 0;
+                        return true;
+                    }
+                    if (plan.stack_args == 0) return true;
+                    if (i != entry_index_) {
+                        finish_manual(
+                            "no pending stack args for tail jmp stack args " +
+                            std::to_string(plan.stack_args));
+                        return false;
+                    }
+                    if (!(i < esp_delta_known_.size() &&
+                          esp_delta_known_[i] &&
+                          esp_delta_before_[i] == 0)) {
+                        finish_manual(
+                            "entry stack args require esp at entry value");
+                        return false;
+                    }
+                    std::string stack_detail;
+                    if (!entry_iat_stack_args_ok(plan.stack_args,
+                                                 &stack_detail)) {
+                        finish_manual(stack_detail);
+                        return false;
+                    }
+                    plan.uses_entry_stack = true;
+                    return true;
+                };
+
+                const IndirectOverride* ov = find_indirect_override(insn.ea);
+                if (ov != nullptr) {
+                    plan.has_override = true;
+                    plan.ecx = ov->ecx;
+                    plan.edx = ov->edx;
+                    plan.eax = ov->eax;
+                    plan.ebx = ov->ebx;
+                    plan.esi = ov->esi;
+                    plan.edi = ov->edi;
+                    plan.stack_args = ov->stack_args;
+                    plan.note = ov->note;
+                    plan.abi_source = TargetAbiSource::Override;
+                    std::string err;
+                    if (target_is_reg && override_selects(*ov, target_reg)) {
+                        err = "override selects target register " +
+                              std::string(reg_name(target_reg)) +
+                              " as argument";
+                    }
+                    // A static Import site's slot holds the real imported
+                    // function pointer, not a materialized resolve_fn handle
+                    // (dynamic shim / COM token / guest entry). An override
+                    // there would emit a resolve_fn call that must abort at
+                    // runtime, so the override is rejected fail-closed.
+                    if (err.empty() &&
+                        plan.target_resolution == TargetResolution::Import) {
+                        err =
+                            "override on static import tail jmp site is not supported";
+                    }
+                    if (err.empty() && ov->stack_args > 16) {
+                        err = "override stack_args " +
+                              std::to_string(ov->stack_args) + " > 16";
+                    }
+                    if (err.empty()) {
+                        int regs = (ov->ecx ? 1 : 0) + (ov->edx ? 1 : 0) +
+                                   (ov->eax ? 1 : 0) + (ov->ebx ? 1 : 0) +
+                                   (ov->esi ? 1 : 0) + (ov->edi ? 1 : 0);
+                        if (regs + static_cast<int>(ov->stack_args) > 28) {
+                            err = "override signature has more than 28 arguments";
+                        }
+                    }
+                    if (err.empty()) {
+                        static constexpr std::array<u8, 6> kRegs = {
+                            1, 2, 0, 3, 6, 7};
+                        for (const u8 reg : kRegs) {
+                            if (!override_selects(*ov, reg)) continue;
+                            if (!reg_available(reg)) {
+                                err = std::string(
+                                          "override selects unavailable register ") +
+                                      reg_name(reg);
                                 break;
                             }
                         }
-                        if (!widths_ok) {
-                            fail(width_detail);
+                    }
+                    if (err.empty()) {
+                        const abi::ReturnKind caller_kind =
+                            effective_return_kind(caller_return_kind());
+                        if (caller_kind != abi::ReturnKind::U32) {
+                            finish_manual(
+                                "override tail jmp requires u32 caller return kind");
+                        } else if (unverified_sp_before[i]) {
+                            finish_manual(
+                                "stack pointer adjusted before tail jmp");
+                        } else if (!prepare_stack()) {
+                            // prepare_stack already recorded the manual plan.
                         } else {
-                            plan.consumes_pending = true;
+                            plan.return_kind = abi::ReturnKind::U32;
                             plan.live = true;
-                            iat_jump_plans_[i] = plan;
+                            plan.status = IndirectStatus::AutoOverride;
+                            plan.reason = Reason::OpUnsupported;
+                            plan.detail.clear();
+                            tail_jump_plans_[i] = plan;
+                        }
+                    } else {
+                        finish_manual(err);
+                        plan.note =
+                            ov->note.empty() ? err : ov->note + "; " + err;
+                        tail_jump_plans_[i] = plan;
+                        result_.override_errors.push_back(
+                            "override @" + hex_ea(insn.ea) + ": " + err);
+                    }
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+
+                // Priority 2: statically resolvable target (import contract
+                // or generated group ABI).
+                if (in_.target_index == nullptr) {
+                    // contracts='-' compatibility: an absolute FF 25 target
+                    // keeps the historical missing-contract detail; other
+                    // jmp forms have no static resolution at all.
+                    finish_manual(
+                        plan.has_abs_slot
+                            ? std::string("import contracts not provided")
+                            : std::string("target unresolved and no signature "
+                                          "override for indirect tail jmp"));
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (plan.target_resolution ==
+                    TargetResolution::MultipleCandidates) {
+                    finish_manual("target value has multiple candidates");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (plan.target_resolution == TargetResolution::Import) {
+                    const guest_ea import_slot = target_info.resolved_ea;
+                    const EmitImportContract* contract =
+                        find_import_contract(import_slot);
+                    if (contract == nullptr) {
+                        finish_manual(
+                            "import contract not provided for slot " +
+                            hex_ea(import_slot));
+                    } else if (contract->is_cdecl_varargs) {
+                        finish_manual("cdecl varargs tail jmp not supported");
+                    } else {
+                        u32 slots = 0;
+                        std::string abi_detail;
+                        if (!target_import_abi_usable(*contract, &slots,
+                                                      &abi_detail)) {
+                            finish_manual(
+                                abi_detail.empty()
+                                    ? std::string("target ABI unavailable")
+                                    : "target ABI unavailable: " + abi_detail);
+                        } else if (target_abs_slot_written(import_slot)) {
+                            finish_manual("absolute slot written in function");
+                        } else if (unverified_sp_before[i]) {
+                            finish_manual(
+                                "stack pointer adjusted before tail jmp");
+                        } else {
+                            plan.stack_args = static_cast<u8>(slots);
+                            plan.return_kind = abi::ReturnKind::U32;
+                            plan.target_abi_usable = true;
+                            plan.abi_source = TargetAbiSource::ImportContract;
+                            if (!prepare_stack()) {
+                                // prepare_stack recorded the manual plan.
+                            } else if (effective_return_kind(
+                                           caller_return_kind()) !=
+                                       abi::ReturnKind::U32) {
+                                finish_manual(
+                                    "tail call return kind mismatch: caller=" +
+                                    std::string(abi::return_kind_name(
+                                        effective_return_kind(
+                                            caller_return_kind()))) +
+                                    " callee=u32");
+                            } else {
+                                plan.live = true;
+                                plan.status = IndirectStatus::AutoInferred;
+                                plan.reason = Reason::OpUnsupported;
+                                plan.detail.clear();
+                                if (plan.note.empty()) {
+                                    plan.note = plan.target_identity;
+                                }
+                                tail_jump_plans_[i] = plan;
+                            }
                         }
                     }
-                } else if (slots == 0) {
-                    plan.live = true;
-                    iat_jump_plans_[i] = plan;
-                } else if (i == entry_index_) {
-                    std::string stack_detail;
-                    if (!entry_iat_stack_args_ok(slots, &stack_detail)) {
-                        fail(stack_detail);
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (plan.target_resolution ==
+                    TargetResolution::GroupFunction) {
+                    u32 slots = 0;
+                    bool required[6] = {false, false, false,
+                                        false, false, false};
+                    std::string abi_detail;
+                    if (!target_group_abi_usable(target_info.resolved_ea,
+                                                 &slots, required,
+                                                 &abi_detail)) {
+                        finish_manual(abi_detail.empty()
+                                          ? std::string("target ABI unavailable")
+                                          : abi_detail);
+                    } else if (unverified_sp_before[i]) {
+                        finish_manual(
+                            "stack pointer adjusted before tail jmp");
+                    } else if (group_abi_st0(target_info.resolved_ea)) {
+                        finish_manual(
+                            "target requires a hidden st0 argument; indirect st0 tail jmps are unsupported");
+                    } else if (abi_ != nullptr &&
+                               resolution_st0_inputs(*abi_) != 0) {
+                        finish_manual(
+                            "caller has a hidden st0 argument; indirect st0 tail jmps are unsupported");
                     } else {
-                        plan.live = true;
-                        iat_jump_plans_[i] = plan;
+                        const TargetInfo target =
+                            resolve_target(target_info.resolved_ea);
+                        if (target.abi == nullptr) {
+                            finish_manual(
+                                "target ABI unavailable: no ABI resolution");
+                        } else {
+                            plan.eax = required[0];
+                            plan.ecx = required[1];
+                            plan.edx = required[2];
+                            plan.ebx = required[3];
+                            plan.esi = required[4];
+                            plan.edi = required[5];
+                            plan.stack_args = static_cast<u8>(slots);
+                            plan.target_abi_usable = true;
+                            plan.abi_source = TargetAbiSource::GroupAbi;
+                            static constexpr std::array<u8, 6> kRegs = {
+                                1, 2, 0, 3, 6, 7};
+                            std::string reg_err;
+                            for (const u8 reg : kRegs) {
+                                bool needs = false;
+                                switch (reg) {
+                                    case 0: needs = required[0]; break;
+                                    case 1: needs = required[1]; break;
+                                    case 2: needs = required[2]; break;
+                                    case 3: needs = required[3]; break;
+                                    case 6: needs = required[4]; break;
+                                    case 7: needs = required[5]; break;
+                                    default: break;
+                                }
+                                if (!needs) continue;
+                                if (reg_available(reg)) continue;
+                                reg_err =
+                                    std::string("target requires ") +
+                                    reg_name(reg) +
+                                    (target_is_reg && reg == target_reg
+                                         ? " (target register)"
+                                         : " (unavailable)");
+                                break;
+                            }
+                            const abi::ReturnKind callee_kind =
+                                effective_return_kind(
+                                    target.abi->return_kind);
+                            const abi::ReturnKind caller_kind =
+                                effective_return_kind(caller_return_kind());
+                            if (!reg_err.empty()) {
+                                finish_manual(reg_err);
+                            } else if (callee_kind != caller_kind) {
+                                finish_manual(
+                                    "tail call return kind mismatch: caller=" +
+                                    std::string(abi::return_kind_name(
+                                        caller_kind)) +
+                                    " callee=" +
+                                    std::string(abi::return_kind_name(
+                                        callee_kind)));
+                            } else if (!prepare_stack()) {
+                                // prepare_stack recorded the manual plan.
+                            } else {
+                                plan.return_kind = callee_kind;
+                                plan.live = true;
+                                plan.status = IndirectStatus::AutoInferred;
+                                plan.reason = Reason::OpUnsupported;
+                                plan.detail.clear();
+                                if (plan.note.empty()) {
+                                    plan.note = plan.target_identity;
+                                }
+                                tail_jump_plans_[i] = plan;
+                            }
+                        }
                     }
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                // Unresolved / NotAttempted / CodeOutsideGroups: no reliable
+                // static signature. Preserve the historical IAT diagnostics
+                // where they are still the precise reason.
+                if (plan.has_abs_slot &&
+                    find_import_contract(plan.slot) == nullptr &&
+                    target_info.detail.find("written") == std::string::npos) {
+                    finish_manual("import contract not provided for slot " +
+                                  hex_ea(plan.slot));
+                } else if (!target_info.detail.empty()) {
+                    finish_manual(
+                        "target unresolved (" + target_info.detail +
+                        "); no signature override for indirect tail jmp");
                 } else {
-                    fail("no pending stack args for contract stack slots " +
-                         std::to_string(slots));
+                    finish_manual(
+                        "target unresolved and no signature override for indirect tail jmp");
                 }
                 pending.clear();
                 lost = false;
@@ -13963,16 +14352,17 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         if (insn.branch != BranchKind::Direct || !insn.branch_target) {
             const Reason reason = Reason::IndirectJump;
             std::string detail = "indirect jump not lowered";
-            const IatJumpPlan plan =
-                index < iat_jump_plans_.size() ? iat_jump_plans_[index]
-                                               : IatJumpPlan{};
-            if (insn.branch == BranchKind::IndirectMem && plan.recognized) {
-                detail = plan.detail.empty() ? "iat jmp lowering failed"
-                                             : plan.detail;
-                if (plan.live) {
+            const IndirectTailJumpPlan plan =
+                index < tail_jump_plans_.size() ? tail_jump_plans_[index]
+                                                : IndirectTailJumpPlan{};
+            if (plan.recognized || !plan.detail.empty()) {
+                detail = plan.detail.empty()
+                             ? "indirect tail jmp lowering failed"
+                             : plan.detail;
+                if (plan.recognized && plan.live) {
                     bool ready = true;
                     std::string fail_detail;
-                    std::vector<std::string> args;
+                    std::vector<std::string> stack_exprs;
                     if (plan.consumes_pending) {
                         const std::size_t n = pending_.size();
                         if (n != plan.stack_args) {
@@ -13980,7 +14370,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                             fail_detail =
                                 "pending stack args " +
                                 std::to_string(n) +
-                                " != contract stack slots " +
+                                " != tail jmp stack args " +
                                 std::to_string(plan.stack_args);
                         } else {
                             for (std::size_t k = 0; k < plan.stack_args; ++k) {
@@ -14001,10 +14391,10 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                                         "pending snapshot not materialized";
                                     break;
                                 }
-                                args.push_back(entry.value);
+                                stack_exprs.push_back(entry.value);
                             }
                         }
-                    } else if (plan.stack_args > 0) {
+                    } else if (plan.uses_entry_stack) {
                         if (index != entry_index_ || !pending_.empty()) {
                             ready = false;
                             fail_detail =
@@ -14018,8 +14408,8 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                             } else {
                                 for (std::size_t k = 0; k < plan.stack_args;
                                      ++k) {
-                                    args.push_back("arg" +
-                                                   std::to_string(k));
+                                    stack_exprs.push_back(
+                                        "arg" + std::to_string(k));
                                 }
                             }
                         }
@@ -14027,60 +14417,131 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                         ready = false;
                         fail_detail = "unexpected pending stack args";
                     }
-                    if (ready) {
-                        const abi::ReturnKind caller_kind =
-                            effective_return_kind(caller_return_kind());
-                        if (caller_kind != abi::ReturnKind::U32) {
-                            ready = false;
-                            fail_detail =
-                                "tail call return kind mismatch: caller=" +
-                                std::string(
-                                    abi::return_kind_name(caller_kind)) +
-                                " callee=u32";
-                        }
+                    const abi::ReturnKind caller_kind =
+                        effective_return_kind(caller_return_kind());
+                    const abi::ReturnKind fn_kind =
+                        effective_return_kind(plan.return_kind);
+                    if (ready && caller_kind != fn_kind) {
+                        ready = false;
+                        fail_detail =
+                            "tail call return kind mismatch: caller=" +
+                            std::string(abi::return_kind_name(caller_kind)) +
+                            " callee=" +
+                            std::string(abi::return_kind_name(fn_kind));
                     }
                     if (ready) {
-                        const EmitImportContract* contract =
-                            find_import_contract(plan.slot);
-                        if (contract != nullptr &&
-                            !contract->shim_name.empty() &&
-                            !contract->is_cdecl_varargs &&
-                            contract->state == ImportContractState::Usable &&
-                            !target_abs_slot_written(contract->slot_ea)) {
-                            std::string arg_text;
-                            for (const std::string& arg : args) {
-                                if (!arg_text.empty()) arg_text += ", ";
-                                arg_text += arg;
+                        const bool import_target =
+                            plan.target_resolution ==
+                            TargetResolution::Import;
+                        // The direct shim call is only valid for the static
+                        // import-contract signature; an explicit site override
+                        // goes through resolve_fn<Fn> so its signature is
+                        // checked at runtime.
+                        if (import_target && !plan.has_override) {
+                            const EmitImportContract* contract =
+                                find_import_contract(plan.resolved_ea);
+                            if (contract != nullptr &&
+                                !contract->shim_name.empty() &&
+                                !contract->is_cdecl_varargs &&
+                                contract->state ==
+                                    ImportContractState::Usable &&
+                                !target_abs_slot_written(
+                                    contract->slot_ea)) {
+                                std::string arg_text;
+                                for (const std::string& arg : stack_exprs) {
+                                    if (!arg_text.empty()) arg_text += ", ";
+                                    arg_text += arg;
+                                }
+                                code += kIndent + "return rt::shim_" +
+                                        contract->shim_name + "(" + arg_text +
+                                        ");\n";
+                                ImportUse use;
+                                use.slot_ea = contract->slot_ea;
+                                use.arity = plan.stack_args;
+                                use.shim_name = contract->shim_name;
+                                result_.imports.push_back(use);
+                                if (plan.consumes_pending) pending_.clear();
+                                return;
                             }
-                            code += kIndent + "return rt::shim_" +
-                                    contract->shim_name + "(" + arg_text +
-                                    ");\n";
-                            ImportUse use;
-                            use.slot_ea = contract->slot_ea;
-                            use.arity = plan.stack_args;
-                            use.shim_name = contract->shim_name;
-                            result_.imports.push_back(use);
-                            if (plan.consumes_pending) pending_.clear();
-                            return;
                         }
-                        std::string fn_type = "std::uint32_t(";
+                        const char* return_type = "std::uint32_t";
+                        switch (fn_kind) {
+                            case abi::ReturnKind::U64:
+                                return_type = "std::uint64_t";
+                                break;
+                            case abi::ReturnKind::Double:
+                                return_type = "double";
+                                break;
+                            case abi::ReturnKind::Void:
+                                return_type = "void";
+                                break;
+                            case abi::ReturnKind::U32:
+                            case abi::ReturnKind::Unknown:
+                            default:
+                                return_type = "std::uint32_t";
+                                break;
+                        }
+                        std::string fn_type = std::string(return_type) + "(";
+                        bool first_param = true;
+                        const auto add_param =
+                            [&](bool present, const char* name) {
+                                if (!present) return;
+                                if (!first_param) fn_type += ", ";
+                                first_param = false;
+                                fn_type += std::string("std::uint32_t /*") +
+                                           name + "*/";
+                            };
+                        add_param(plan.ecx, "ecx");
+                        add_param(plan.edx, "edx");
+                        add_param(plan.eax, "eax");
+                        add_param(plan.ebx, "ebx");
+                        add_param(plan.esi, "esi");
+                        add_param(plan.edi, "edi");
                         for (std::size_t k = 0; k < plan.stack_args; ++k) {
-                            if (k != 0) fn_type += ", ";
+                            if (!first_param) fn_type += ", ";
+                            first_param = false;
                             fn_type +=
                                 "std::uint32_t /*arg" +
                                 std::to_string(k) + "*/";
                         }
                         fn_type += ")";
+                        std::vector<std::string> arg_exprs;
+                        if (plan.ecx) arg_exprs.push_back("ecx");
+                        if (plan.edx) arg_exprs.push_back("edx");
+                        if (plan.eax) arg_exprs.push_back("eax");
+                        if (plan.ebx) arg_exprs.push_back("ebx");
+                        if (plan.esi) arg_exprs.push_back("esi");
+                        if (plan.edi) arg_exprs.push_back("edi");
+                        for (const std::string& expr : stack_exprs) {
+                            arg_exprs.push_back(expr);
+                        }
+                        std::string target_expr = plan.target_expr;
+                        if (import_target && plan.resolved_ea != 0) {
+                            // The import slot is the single source of the
+                            // runtime handle (a reg target may hold the
+                            // import-thunk EA, which resolve_fn cannot
+                            // dispatch).
+                            target_expr = "rt::rd32(" +
+                                          hex_u32(static_cast<u32>(
+                                              plan.resolved_ea)) +
+                                          ")";
+                        }
                         std::string call =
-                            "rt::resolve_fn<" + fn_type +
-                            ">(rt::rd32(" +
-                            hex_u32(static_cast<u32>(plan.slot)) + "))(";
-                        for (std::size_t k = 0; k < args.size(); ++k) {
+                            "rt::resolve_fn<" + fn_type + ">(" +
+                            target_expr + ")(";
+                        for (std::size_t k = 0; k < arg_exprs.size(); ++k) {
                             if (k != 0) call += ", ";
-                            call += args[k];
+                            call += arg_exprs[k];
                         }
                         call += ")";
-                        code += kIndent + "return " + call + ";\n";
+                        if (fn_kind == abi::ReturnKind::Void) {
+                            code += kIndent + call + ";\n";
+                            // A void tail jump must not fall through into the
+                            // next block emitted in address order.
+                            code += kIndent + "return;\n";
+                        } else {
+                            code += kIndent + "return " + call + ";\n";
+                        }
                         if (plan.consumes_pending) pending_.clear();
                         return;
                     }
@@ -15645,7 +16106,7 @@ EmitResult Lowerer::run() {
     // Static x87 height depends on the resolved return kind of every call
     // (direct and indirect plans), so it runs after analyze_indirect_calls().
     analyze_x87_heights();
-    analyze_iat_jumps();
+    analyze_indirect_tail_jumps();
     compute_push_usage();
     analyze_gpr_definitions();
 
@@ -15707,6 +16168,41 @@ EmitResult Lowerer::run() {
         result_.indirect.push_back(rec);
     }
 
+    // Task5: one record per recognized indirect tail-jump site (EA order).
+    // Unrecognized forms (indexed switch tables, prefixed, non-32-bit) have
+    // no record, so an override cannot name them as a branch site.
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op != Op::Jmp || insn.branch == BranchKind::Direct) {
+            continue;
+        }
+        const IndirectTailJumpPlan plan =
+            i < tail_jump_plans_.size() ? tail_jump_plans_[i]
+                                        : IndirectTailJumpPlan{};
+        if (!plan.recognized) continue;
+        IndirectCallRecord rec;
+        rec.call_ea = insn.ea;
+        rec.target_ea = plan.target_ea;
+        rec.has_abs_target = plan.has_abs_slot;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.target_kind = plan.target_kind;
+        rec.ecx = plan.ecx;
+        rec.edx = plan.edx;
+        rec.eax = plan.eax;
+        rec.ebx = plan.ebx;
+        rec.esi = plan.esi;
+        rec.edi = plan.edi;
+        rec.stack_args = plan.stack_args;
+        rec.status = plan.status;
+        rec.reason = plan.reason;
+        rec.note = plan.note.empty() ? plan.detail : plan.note;
+        rec.target_resolution = plan.target_resolution;
+        rec.abi_source = plan.abi_source;
+        rec.resolved_ea = plan.resolved_ea;
+        result_.indirect_jumps.push_back(rec);
+    }
+
     EmitResult result;
     result.spots = std::move(result_.spots);
     result.status = result.spots.empty() ? EmitStatus::EmittedAuto
@@ -15744,6 +16240,7 @@ EmitResult Lowerer::run() {
     result.imports = std::move(result_.imports);
     result.incompatible = std::move(result_.incompatible);
     result.indirect = std::move(result_.indirect);
+    result.indirect_jumps = std::move(result_.indirect_jumps);
     result.override_errors = std::move(result_.override_errors);
     result.target_worklist_failed = target_worklist_failed_;
     return result;

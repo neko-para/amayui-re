@@ -1,0 +1,9 @@
+# age-engine indirect-overrides v1
+# Site-level signature overrides for indirect branches (call sites and
+# indirect tail-jump sites: jmp r32 / jmp [mem]). Exactly 9 tab-separated
+# fields: call_ea ecx edx eax ebx esi edi stack_args note.
+# The six register flags name the target Fn's register parameters (never the
+# jmp target register); stack_args is the number of 32-bit stack parameters
+# (top of stack is arg0). Return kind follows the caller (u32 only for jmp).
+call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
+0x0048E62C	0	0	0	0	0	0	0	AGERC.DLL!_GetInstance@0 stdcall u32() via [ecx+8]

@@ -8,6 +8,7 @@
 | `group-ranges.tsv` | 组对应的 `RANGE`/`INSN` 字节与指令 sidecar；同上。 |
 | `manual-overrides.tsv` | 人工 ABI 签名覆盖（handler 组与少量人工函数）；body ABI driver 的签名来源。 |
 | `import-contracts.tsv` | S2c-r2 间接调用的 import 签名契约（310 个 PE import slot，10 列，表头含 PE/`.lst` sha256）；body emitter driver 的第 8 个位置参数。 |
+| `indirect-overrides.tsv` | 间接分支站点（调用 / 间接尾跳 `jmp r32`·`jmp [mem]`）的显式签名覆盖（9 列 `call_ea ecx edx eax ebx esi edi stack_args note`）；`regenerate.sh` 的第 1 个位置参数，缺省即读本文件。 |
 
 生成/来源：
 

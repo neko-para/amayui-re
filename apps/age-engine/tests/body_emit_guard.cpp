@@ -8034,7 +8034,7 @@ void guard_iat_jump_lowering() {
         check(has_spot_at(r, kEntry + 4, Reason::IndirectJump),
               "iat jmp pending mismatch: manual indirect_jump");
         check(fail_detail(r, kEntry + 4, "pending stack args 2 != "
-                                       "contract stack slots 1"),
+                                       "tail jmp stack args 1"),
               "iat jmp pending mismatch: detail names mismatch");
         remember("iat jmp pending mismatch", r.definition);
     }
@@ -8207,6 +8207,595 @@ void guard_iat_jump_lowering() {
         check(fail_detail(r, kEntry, "indirect jump not lowered"),
               "iat jmp prefixed: original fail-closed detail");
         remember("iat jmp prefixed", r.definition);
+    }
+}
+
+// 32f) Task5: generalized indirect tail-jump lowering (`jmp r32` /
+// `jmp [mem]` sharing the `rt::resolve_fn<Fn>` path with the FF 25 IAT form).
+// Signature priority: site override -> statically resolved import / group ABI
+// -> fail-closed Reason::IndirectJump manual. Caller registers are never
+// guessed. Switch jump tables and every unproven form stay manual.
+void guard_indirect_tail_jump_lowering() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            code.push_back(static_cast<u8>((value >> shift) & 0xFFu));
+        }
+    };
+    const auto fail_detail = [](const EmitResult& result, guest_ea ea,
+                                const char* token) {
+        const ManualSpot* spot =
+            find_spot(result, ea, Reason::IndirectJump);
+        return spot != nullptr &&
+               spot->detail.find(token) != std::string::npos;
+    };
+    const auto jmp_record = [](const EmitResult& result,
+                               guest_ea site) -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect_jumps) {
+            if (rec.call_ea == site) return &rec;
+        }
+        return nullptr;
+    };
+    const auto zero_override = [](guest_ea site) {
+        IndirectOverride ov;
+        ov.call_ea = site;
+        return ov;
+    };
+
+    // 1) jmp eax + explicit zero-argument u32() override (0x0048E62C shape).
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xE0}), frameless, make_abi(), nullptr, false,
+            true, std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp eax override");
+        check(r.override_errors.empty(),
+              "indirect tail jmp eax override: no override errors");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>(eax)();"),
+              "indirect tail jmp eax override: u32() resolve_fn shape");
+        check(r.indirect_jumps.size() == 1, "indirect tail jmp eax override: one record");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoOverride &&
+                  rec->target_kind == "reg" && !rec->ecx && !rec->eax &&
+                  rec->stack_args == 0,
+              "indirect tail jmp eax override: auto_override reg record");
+        remember("indirect tail jmp eax override", r.definition);
+    }
+
+    // 2) jmp eax override that selects the target register is rejected.
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        ov.eax = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xE0}), frameless, make_abi(), nullptr, false,
+            true, std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<"),
+              "indirect tail jmp target register override: no live call");
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "indirect tail jmp target register override: manual indirect_jump");
+        bool found = false;
+        for (const std::string& err : r.override_errors) {
+            if (err.find("target register eax") != std::string::npos) found = true;
+        }
+        check(found, "indirect tail jmp target register override: error names eax");
+        remember("indirect tail jmp target register override", r.definition);
+    }
+
+    // 3) Full 0x0048E620 shape: cmp [ecx+4],0; jnz; xor eax,eax; ret;
+    //    mov eax,[ecx+8]; jmp eax -- override at the jmp site (kEntry + 12).
+    {
+        const std::vector<u8> body = bytes_of({
+            0x83, 0x79, 0x04, 0x00,  // cmp dword ptr [ecx+4], 0
+            0x75, 0x03,              // jnz +3
+            0x33, 0xC0,              // xor eax, eax
+            0xC3,                    // ret
+            0x8B, 0x41, 0x08,        // mov eax, [ecx+8]
+            0xFF, 0xE0,              // jmp eax  (kEntry + 12)
+        });
+        const guest_ea site = kEntry + 12;
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        abi.cleanup = CleanupOwner::Caller;
+        abi.return_unconfirmed = true;
+        IndirectOverride ov = zero_override(site);
+        ov.note = "AGERC.DLL!_GetInstance@0 stdcall u32() via [ecx+8]";
+        const EmitResult r = emit_bytes(
+            body, frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "0048E620 indirect tail jmp override");
+        check(!has(r, "MANUAL @0x0040100C"),
+              "0048E620: jmp site is no longer manual");
+        check(has(r, "eax = rt::rd32(ecx + 0x00000008u);"),
+              "0048E620: mov eax,[ecx+8] lowered");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>(eax)();"),
+              "0048E620: zero-arg u32 resolve_fn tail");
+        check(definition_signature_line(r.definition).find(
+                  "std::uint32_t guest_fn_00401000(std::uint32_t ecx)") !=
+              std::string::npos,
+              "0048E620: caller signature keeps its ecx parameter");
+        const IndirectCallRecord* rec = jmp_record(r, site);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoOverride &&
+                  rec->ecx == false && rec->stack_args == 0 &&
+                  rec->note.find("_GetInstance@0") != std::string::npos,
+              "0048E620: override note and record status");
+        remember("0048E620 indirect tail jmp override", r.definition);
+    }
+
+    // 4) Same shape without an override: no caller-register guessing.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0x79, 0x04, 0x00, 0x75, 0x03, 0x33, 0xC0, 0xC3,
+                      0x8B, 0x41, 0x08, 0xFF, 0xE0}),
+            frameless, abi);
+        check(has_spot_at(r, kEntry + 12, Reason::IndirectJump),
+              "0048E620 no override: manual indirect_jump");
+        check(fail_detail(r, kEntry + 12, "target unresolved"),
+              "0048E620 no override: detail names unresolved target");
+        check(!has(r, "rt::resolve_fn<"),
+              "0048E620 no override: no resolve_fn emitted");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 12);
+        check(rec != nullptr && rec->status == IndirectStatus::ManualUnsupported &&
+                  !rec->ecx && !rec->eax && rec->stack_args == 0,
+              "0048E620 no override: manual record never forwards caller ecx");
+        remember("0048E620 no override", r.definition);
+    }
+
+    // 5) jmp edx with two pending 32-bit pushes (top push is arg0).
+    {
+        IndirectOverride ov = zero_override(kEntry + 4);
+        ov.stack_args = 2;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x6A, 0x01, 0x6A, 0x02, 0xFF, 0xE2}), frameless,
+            make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp pending args");
+        check(has(r, "std::uint32_t p0 = 0x00000001u;") &&
+                  has(r, "std::uint32_t p1 = 0x00000002u;"),
+              "indirect tail jmp pending args: both snapshots materialized");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/, std::uint32_t /*arg1*/)>(edx)(p1, p0);"),
+              "indirect tail jmp pending args: top push is arg0");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 4);
+        check(rec != nullptr && rec->stack_args == 2 &&
+                  rec->status == IndirectStatus::AutoOverride,
+              "indirect tail jmp pending args: record arity 2");
+        remember("indirect tail jmp pending args", r.definition);
+    }
+
+    // 6) 16-bit pending push is refused.
+    {
+        IndirectOverride ov = zero_override(kEntry + 3);
+        ov.stack_args = 1;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x6A, 0x01, 0xFF, 0xE2}), frameless, make_abi(),
+            nullptr, false, true, std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 3, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 3, "width 16 != 32"),
+              "indirect tail jmp 16-bit push: fail closed on width");
+        remember("indirect tail jmp 16-bit push", r.definition);
+    }
+
+    // 7) More pending pushes than declared stack args is refused (no garbage
+    //    stack left for the callee's ret).
+    {
+        IndirectOverride ov = zero_override(kEntry + 6);
+        ov.stack_args = 2;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x6A, 0x01, 0x6A, 0x02, 0x6A, 0x03, 0xFF, 0xE2}),
+            frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 6, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 6,
+                              "pending stack args 3 != tail jmp stack args 2"),
+              "indirect tail jmp surplus pending: fail closed");
+        remember("indirect tail jmp surplus pending", r.definition);
+    }
+
+    // 8) jmp [eax+28h] with entry-stack arg0 forwarding (frameless entry).
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        ov.stack_args = 1;
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x60, 0x28}), frameless, abi, nullptr, false,
+            true, std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp entry stack");
+        check(has(r, "rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(eax + 0x00000028u))(arg0);"),
+              "indirect tail jmp entry stack: arg0 forwarded");
+        remember("indirect tail jmp entry stack", r.definition);
+    }
+
+    // 9) jmp [eax+28h] with one pending push and a declared arity mismatch
+    //    (pending mode uses the pushed snapshot p0).
+    {
+        IndirectOverride ov = zero_override(kEntry + 2);
+        ov.stack_args = 1;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x6A, 0x01, 0xFF, 0x60, 0x28}), frameless, make_abi(),
+            nullptr, false, true, std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp mem pending arg");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(eax + 0x00000028u))(p0);"),
+              "indirect tail jmp mem pending arg: p0 forwarded");
+        remember("indirect tail jmp mem pending arg", r.definition);
+    }
+
+    // 10) jmp [eax] / jmp [edx] / jmp [ebx] with a zero-arg override.
+    {
+        const struct {
+            std::vector<u8> code;
+            const char* read;
+            const char* label;
+        } cases[] = {
+            {bytes_of({0xFF, 0x20}), "rt::rd32(eax)", "jmp [eax]"},
+            {bytes_of({0xFF, 0x22}), "rt::rd32(edx)", "jmp [edx]"},
+            {bytes_of({0xFF, 0x23}), "rt::rd32(ebx)", "jmp [ebx]"},
+        };
+        for (const auto& c : cases) {
+            IndirectOverride ov = zero_override(kEntry);
+            const EmitResult r = emit_bytes(
+                c.code, frameless, make_abi(), nullptr, false, true,
+                std::span<const IndirectOverride>(&ov, 1));
+            require_no_manual(r, std::string(c.label) + " override");
+            const std::string call = std::string("return rt::resolve_fn<"
+                                                 "std::uint32_t()>(") +
+                                     c.read + ")();";
+            check(has(r, call), std::string(c.label) + ": resolve_fn read shape");
+            remember(c.label, r.definition);
+        }
+    }
+
+    // 11) jmp [eax*4+table] is a switch jump table: always manual, even when
+    //     an override names the site (no record => driver rejects the site).
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        std::vector<u8> code = {0xFF, 0x24, 0x85};
+        append32(code, 0x00500000u);
+        const EmitResult r = emit_bytes(
+            code, frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "indexed jump table") &&
+                  !has(r, "rt::resolve_fn<"),
+              "indirect tail jmp switch table: always manual");
+        check(r.indirect_jumps.empty(),
+              "indirect tail jmp switch table: no indirect jump record");
+        check(r.override_errors.empty(),
+              "indirect tail jmp switch table: override ignored in analysis");
+        remember("indirect tail jmp switch table", r.definition);
+    }
+
+    // 12) Plain jmp eax without an override stays manual.
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xFF, 0xE0}), frameless,
+                                        make_abi());
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "target unresolved") &&
+                  !has(r, "rt::resolve_fn<"),
+              "indirect tail jmp no override: fail closed");
+        remember("indirect tail jmp no override", r.definition);
+    }
+
+    // 13) Non-zero ESP delta before the jmp fails closed even with override.
+    {
+        IndirectOverride ov = zero_override(kEntry + 3);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xC4, 0x04, 0xFF, 0xE0}), frameless, make_abi(),
+            nullptr, false, true, std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 3, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 3, "stack pointer adjusted"),
+              "indirect tail jmp add esp: fail closed");
+        remember("indirect tail jmp add esp", r.definition);
+    }
+
+    // 14) Entry-stack mode without declared contiguous stack params is refused.
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        ov.stack_args = 1;
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x60, 0x28}), frameless, make_abi(), nullptr,
+            false, true, std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "entry stack"),
+              "indirect tail jmp entry stack without ABI: fail closed");
+        remember("indirect tail jmp entry stack without ABI", r.definition);
+    }
+
+    // 15) Override selecting an undeclared/undefined register is an error.
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        ov.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xE0}), frameless, make_abi(), nullptr, false,
+            true, std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry, Reason::IndirectJump),
+              "indirect tail jmp unavailable register: fail closed");
+        bool found = false;
+        for (const std::string& err : r.override_errors) {
+            if (err.find("unavailable register ecx") != std::string::npos) {
+                found = true;
+            }
+        }
+        check(found,
+              "indirect tail jmp unavailable register: override error names ecx");
+        remember("indirect tail jmp unavailable register", r.definition);
+    }
+
+    // 16) Declared caller register parameter is forwarded by name.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        IndirectOverride ov = zero_override(kEntry);
+        ov.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xE0}), frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp declared reg arg");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*ecx*/)>(eax)(ecx);"),
+              "indirect tail jmp declared reg arg: ecx forwarded");
+        remember("indirect tail jmp declared reg arg", r.definition);
+    }
+
+    // 17) Static group-function target via mov eax,<ea>; jmp eax (no override).
+    {
+        constexpr guest_ea callee_ea = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.ecx = true;
+        BodyAbiResolution caller = make_abi();
+        caller.ecx = true;
+        GuardTargets t;
+        t.abis.push_back(EmitAbiEntry{callee_ea, &callee, false});
+        EmitIndex index = t.index();
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code = {0xB8};
+        append32(code, callee_ea);
+        code.push_back(0xFF);
+        code.push_back(0xE0);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "indirect tail jmp static group target");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*ecx*/)>(eax)(ecx);"),
+              "indirect tail jmp static group target: group ABI resolve_fn");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 5);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_resolution == TargetResolution::GroupFunction &&
+                  rec->ecx,
+              "indirect tail jmp static group target: auto record");
+        remember("indirect tail jmp static group target", r.definition);
+
+        // Return-kind mismatch fails closed.
+        callee.return_kind = abi::ReturnKind::Void;
+        const EmitResult bad = emit_bytes(code, frameless, caller, &index,
+                                          false, true, {}, {}, &target);
+        check(!has(bad, "rt::resolve_fn<") &&
+                  has_spot_at(bad, kEntry + 5, Reason::IndirectJump) &&
+                  fail_detail(bad, kEntry + 5, "return kind mismatch"),
+              "indirect tail jmp static group target: return kind mismatch");
+        remember("indirect tail jmp static group return mismatch", bad.definition);
+    }
+
+    // 18) Static absolute slot whose initial value is an import thunk pointer
+    //     (FF 25 abs data slot) resolves to the import contract slot.
+    {
+        constexpr u32 iat_slot = 0x00500010u;
+        constexpr u32 data_slot = 0x00500020u;
+        constexpr u32 thunk_ea = 0x00402000u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(iat_slot, "KERNEL32.dll", "FnAbs",
+                                          ImportContractState::Usable, 0));
+        t.thunks.push_back(EmitImportThunk{thunk_ea, iat_slot});
+        t.abs_slots.push_back(EmitAbsSlot{data_slot, thunk_ea});
+        EmitIndex index = t.index();
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, data_slot);
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index,
+                                        false, true, {}, {}, &target);
+        require_no_manual(r, "indirect tail jmp static abs import slot");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500010u))();"),
+              "indirect tail jmp static abs import slot: resolved IAT read");
+        remember("indirect tail jmp static abs import slot", r.definition);
+    }
+
+    // 19) Static abs slot with an override (unresolved slot) reads the slot at
+    //     runtime and checks the tag through resolve_fn.
+    {
+        constexpr u32 abs_slot = 0x00500060u;
+        GuardTargets t;
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, abs_slot);
+        IndirectOverride ov = zero_override(kEntry);
+        const EmitResult r = emit_bytes(
+            code, frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1), {}, &target);
+        require_no_manual(r, "indirect tail jmp unresolved abs slot override");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500060u))();"),
+              "indirect tail jmp unresolved abs slot override: runtime read");
+        remember("indirect tail jmp unresolved abs slot override", r.definition);
+    }
+
+    // 20) A dynamic target (vtable-like load) without an override stays manual:
+    //     never reuse the call-site ecx heuristic for a tail jump.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x01, 0xFF, 0xE0}), frameless, abi);
+        check(has_spot_at(r, kEntry + 2, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 2, "target unresolved") &&
+                  !has(r, "rt::resolve_fn<") && !has(r, "/*ecx*/"),
+              "indirect tail jmp vtable without override: manual, no ecx guess");
+        remember("indirect tail jmp vtable without override", r.definition);
+    }
+
+    // 21) ebp-based memory target stays manual.
+    {
+        IndirectOverride ov = zero_override(kEntry);
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x65, 0x08}), frameless, make_abi(), nullptr,
+            false, true, std::span<const IndirectOverride>(&ov, 1));
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  !has(r, "rt::resolve_fn<"),
+              "indirect tail jmp [ebp+8]: manual");
+        check(r.indirect_jumps.empty() && r.override_errors.empty(),
+              "indirect tail jmp [ebp+8]: not a recognized branch record");
+        remember("indirect tail jmp [ebp+8]", r.definition);
+    }
+
+    // 22) Void caller with a dynamic override cannot pick the u32 tag: manual.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.return_kind = abi::ReturnKind::Void;
+        IndirectOverride ov = zero_override(kEntry);
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xE0}), frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "u32 caller return kind"),
+              "indirect tail jmp void caller override: fail closed");
+        remember("indirect tail jmp void caller override", r.definition);
+    }
+
+    // 23) Verified standard EBP epilogue restore before jmp eax is safe.
+    {
+        const BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+        IndirectOverride ov = zero_override(kEntry + 4);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0xC9, 0xFF, 0xE0}), std_facts,
+            make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp standard epilogue");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>(eax)();"),
+              "indirect tail jmp standard epilogue: resolve_fn shape");
+        remember("indirect tail jmp standard epilogue", r.definition);
+    }
+
+    // 24) Intact IAT tail jump regression also produces an auto record.
+    {
+        constexpr u32 slot = 0x00500030u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnReg",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), nullptr,
+                                        false, true, {}, {}, &target);
+        require_no_manual(r, "iat tail jmp regression record");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500030u))();"),
+              "iat tail jmp regression record: resolve_fn shape");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_kind == "abs" && rec->target_resolution ==
+                  TargetResolution::Import,
+              "iat tail jmp regression record: auto import record");
+        remember("iat tail jmp regression record", r.definition);
+    }
+
+    // 25) Void->Void static group tail jump: the emitted call must return
+    //     explicitly; otherwise execution falls through into the next block
+    //     emitted in address order (here L_0040100B).
+    {
+        constexpr guest_ea callee_ea = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = abi::ReturnKind::Void;
+        BodyAbiResolution caller = make_abi();
+        caller.return_kind = abi::ReturnKind::Void;
+        GuardTargets t;
+        t.abis.push_back(EmitAbiEntry{callee_ea, &callee, false});
+        EmitIndex index = t.index();
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code = bytes_of({
+            0x85, 0xC9,        // test ecx, ecx
+            0x74, 0x07,        // jz +7 -> kEntry+0x0B
+        });
+        code.push_back(0xB8);
+        append32(code, callee_ea);  // mov eax, callee_ea
+        code.push_back(0xFF);
+        code.push_back(0xE0);       // jmp eax @ kEntry+0x09
+        code.push_back(0xB8);
+        append32(code, 1u);         // mov eax, 1 (block kEntry+0x0B)
+        code.push_back(0xC3);       // ret
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "indirect tail jmp void group tail");
+        const std::string call = "rt::resolve_fn<void()>(eax)();";
+        const std::size_t call_pos = r.definition.find(call);
+        check(call_pos != std::string::npos,
+              "indirect tail jmp void group tail: void resolve_fn emitted");
+        const std::size_t ret_pos =
+            call_pos == std::string::npos
+                ? std::string::npos
+                : r.definition.find("return;", call_pos);
+        const std::size_t next_label =
+            call_pos == std::string::npos
+                ? std::string::npos
+                : r.definition.find("L_0040100B:", call_pos);
+        check(ret_pos != std::string::npos &&
+                  (next_label == std::string::npos || ret_pos < next_label),
+              "indirect tail jmp void group tail: return; before next block");
+        check(has(r, "return rt::resolve_fn<void()>(eax)();") == false &&
+                  has(r, call),
+              "indirect tail jmp void group tail: statement form retention");
+        remember("indirect tail jmp void group tail", r.definition);
+    }
+
+    // 26) An override on a static Import tail-jump site is rejected: the
+    //     static IAT slot holds a real import pointer, not a resolve_fn
+    //     handle, so resolve_fn(rt::rd32(slot)) would abort at runtime.
+    {
+        constexpr u32 slot = 0x00500034u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnOvr",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, slot);
+        IndirectOverride ov = zero_override(kEntry);
+        const EmitResult r = emit_bytes(
+            code, frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1), {}, &target);
+        check(!has(r, "rt::resolve_fn<"),
+              "indirect tail jmp static import override: no resolve_fn");
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "indirect tail jmp static import override: fail closed manual");
+        bool found = false;
+        for (const std::string& err : r.override_errors) {
+            if (err.find("static import") != std::string::npos) found = true;
+        }
+        check(found,
+              "indirect tail jmp static import override: override_errors names static import");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry);
+        check(rec != nullptr && rec->status ==
+                                    IndirectStatus::ManualUnsupported,
+              "indirect tail jmp static import override: manual record");
+        remember("indirect tail jmp static import override", r.definition);
     }
 }
 
@@ -14864,6 +15453,7 @@ int main() {
     guard_s2c_driver_support();
     guard_host_overrides();
     guard_iat_jump_lowering();
+    guard_indirect_tail_jump_lowering();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
     guard_seh_prolog4_frame();

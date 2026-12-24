@@ -3,7 +3,8 @@
 #
 # Usage: regenerate.sh [indirect-overrides|-] [import-contracts|-] [outdir]
 #
-#   indirect-overrides  optional strict 9-column override TSV ('-' = none)
+#   indirect-overrides  strict 9-column override TSV; default = frozen
+#                       apps/age-engine/abi/indirect-overrides.tsv; '-' = none
 #   import-contracts    S2c-r2 import contract TSV; default = frozen
 #                       apps/age-engine/abi/import-contracts.tsv; '-' = S2c
 #                       compatibility mode (target_index = nullptr)
@@ -19,7 +20,7 @@
 set -euo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$repo"
-indirect_overrides="${1:--}"
+indirect_overrides="${1:-apps/age-engine/abi/indirect-overrides.tsv}"
 import_contracts="${2:-apps/age-engine/abi/import-contracts.tsv}"
 outdir="${3:-apps/age-engine/generated}"
 

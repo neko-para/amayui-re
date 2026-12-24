@@ -336,6 +336,11 @@ struct EmitResult {
     std::vector<IncompatibleCall> incompatible;
     // S2c: one row per emitted indirect call site (sorted by call EA).
     std::vector<IndirectCallRecord> indirect;
+    // Task5: one row per recognized indirect tail-jump site (sorted by site
+    // EA). Kept separate from `indirect` so call-site conflict grouping and
+    // call statistics are unchanged; the driver also accepts overrides at
+    // these sites.
+    std::vector<IndirectCallRecord> indirect_jumps;
     // S2c: invalid override definitions (driver must fail closed).
     std::vector<std::string> override_errors;
     // Manifest notes (no_ret, fallthrough_return, ret_imm_conflict, ...).

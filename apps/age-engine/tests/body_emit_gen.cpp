@@ -1437,11 +1437,15 @@ int main(int argc, char** argv) {
     run_emit({});
     if (!check_override_errors()) return 2;
 
-    // S2c: every override call_ea must name an emitted indirect call site.
+    // S2c/Task5: every override call_ea must name an emitted indirect call or
+    // indirect tail-jump site.
     {
         std::set<guest_ea> indirect_sites;
         for (const EmitResult& result : results) {
             for (const IndirectCallRecord& rec : result.indirect) {
+                indirect_sites.insert(rec.call_ea);
+            }
+            for (const IndirectCallRecord& rec : result.indirect_jumps) {
                 indirect_sites.insert(rec.call_ea);
             }
         }
@@ -1450,7 +1454,7 @@ int main(int argc, char** argv) {
             if (indirect_sites.count(ov.call_ea) != 0) continue;
             std::cerr << "[body-emit-gen] indirect override call_ea "
                       << hex_ea(ov.call_ea)
-                      << " is not an emitted indirect call site\n";
+                      << " is not an emitted indirect branch site\n";
             ok = false;
         }
         if (!ok) return 2;
@@ -1594,7 +1598,7 @@ int main(int argc, char** argv) {
     std::vector<IndirectRow> indirect_rows;
     for (std::size_t i = 0; i < results.size(); ++i) {
         const Prepared& p = prepared[i];
-        for (const IndirectCallRecord& rec : results[i].indirect) {
+        const auto add_row = [&](const IndirectCallRecord& rec) {
             IndirectRow row;
             row.func_ea = p.input.ea;
             row.symbol = p.input.symbol;
@@ -1615,6 +1619,15 @@ int main(int argc, char** argv) {
                              : std::string(reason_name(rec.reason));
             row.note = rec.note;
             indirect_rows.push_back(std::move(row));
+        };
+        for (const IndirectCallRecord& rec : results[i].indirect) {
+            add_row(rec);
+        }
+        // Task5: indirect tail-jump sites share the indirect_calls.tsv row
+        // shape (form=jmp(...)); call conflict grouping still uses only
+        // result.indirect.
+        for (const IndirectCallRecord& rec : results[i].indirect_jumps) {
+            add_row(rec);
         }
     }
     std::sort(indirect_rows.begin(), indirect_rows.end(),
