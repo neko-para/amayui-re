@@ -19,7 +19,8 @@
 //   * Events are HandleTable HandleTag::Event objects.  CreateEventA honours
 //     manual-reset, initial-state and process-local named-object identity
 //     (Local\/Global\ prefixes stripped; existing name returns a new handle to
-//     the same object and sets ERROR_ALREADY_EXISTS 183).  SetEvent/ResetEvent
+//     the same object and sets ERROR_ALREADY_EXISTS 183, while a newly created
+//     object clears the caller's last error).  SetEvent/ResetEvent
 //     are tagged lookups; WaitForSingleObject/WaitForMultipleObjects block on
 //     condition variables with real timeouts, never hold the wait lock across
 //     a guest-visible lock, and consume auto-reset events like Win32.
@@ -680,9 +681,9 @@ std::uint32_t CreateEventA(ThreadCtx& thread, std::uint32_t arg0,
         thread.last_error = kErrorNotEnoughMemory;
         return 0u;
     }
-    if (already_exists) {
-        thread.last_error = kErrorAlreadyExists;
-    }
+    // Win32: a named object that already existed reports ERROR_ALREADY_EXISTS;
+    // a newly created (or unnamed) object clears the caller's error value.
+    thread.last_error = already_exists ? kErrorAlreadyExists : 0u;
     return handle;
 }
 

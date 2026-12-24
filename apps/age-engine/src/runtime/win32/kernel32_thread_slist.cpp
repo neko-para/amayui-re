@@ -18,7 +18,8 @@
 //     objects, so the tag identifies the synchronization object without
 //     changing the shared handle-table layout.  Named semaphores have a
 //     process-local registry, honour Local\/Global\ prefixes, and return a new
-//     handle to the existing object with ERROR_ALREADY_EXISTS (183).
+//     handle to the existing object with ERROR_ALREADY_EXISTS (183); a newly
+//     created object clears the caller's last error.
 //     ReleaseSemaphore validates count/limit and writes the previous count.
 //   * CreateEventW converts its UTF-16 name through the existing CP932
 //     WideCharToMultiByte shim and delegates to CreateEventA with a temporary
@@ -400,9 +401,10 @@ std::uint32_t create_semaphore_impl(ThreadCtx& thread,
         thread.last_error = kErrorNotEnoughMemory;
         return 0u;
     }
-    if (already_exists) {
-        thread.last_error = kErrorAlreadyExists;
-    }
+    // Win32: a named semaphore that already existed reports
+    // ERROR_ALREADY_EXISTS; a newly created (or unnamed) one clears the
+    // caller's error value.
+    thread.last_error = already_exists ? kErrorAlreadyExists : 0u;
     return handle;
 }
 

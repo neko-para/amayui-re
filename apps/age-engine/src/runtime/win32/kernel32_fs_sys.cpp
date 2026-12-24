@@ -28,6 +28,10 @@
 //     reported for all three FILETIME fields and cAlternateFileName stays 0.
 //     Timestamps are host facts; no directory-entry ordering depends on the
 //     host iterator.
+//   * GetFileType reports FILE_TYPE_DISK (1) for live file handles and
+//     FILE_TYPE_CHAR (2) for the three fixed standard console pseudo handles
+//     returned by GetStdHandle; both successful paths clear the thread's last
+//     error.
 //   * GetLocalTime uses the host local timezone/DST via the C runtime; the
 //     rest of the system/locale answers are fixed deterministic values (ACP
 //     932 / OEMCP 932 / CPINFO CP932 lead bytes, Windows XP 5.1.2600 version,
@@ -122,6 +126,14 @@ constexpr std::uint32_t kFileEnd = 2u;
 
 constexpr std::uint32_t kFileTypeUnknown = 0u;
 constexpr std::uint32_t kFileTypeDisk = 1u;
+constexpr std::uint32_t kFileTypeChar = 2u;
+
+// Fixed pseudo handles returned by GetStdHandle for the std input/output/error
+// selectors (STD_INPUT/OUTPUT/ERROR = -10/-11/-12).  Keep these in sync with
+// kernel32_sync_mem.cpp.
+constexpr std::uint32_t kStdInputHandle = 0xFFFFF00Cu;
+constexpr std::uint32_t kStdOutputHandle = 0xFFFFF010u;
+constexpr std::uint32_t kStdErrorHandle = 0xFFFFF014u;
 
 constexpr std::uint32_t kAttrReadOnly = 0x00000001u;
 constexpr std::uint32_t kAttrDirectory = 0x00000010u;
@@ -1456,8 +1468,14 @@ std::uint32_t get_file_type(ThreadCtx& thread, std::uint32_t hFile) {
         thread.last_error = kErrorInvalidHandle;
         return kFileTypeUnknown;
     }
+    if (hFile == kStdInputHandle || hFile == kStdOutputHandle ||
+        hFile == kStdErrorHandle) {
+        thread.last_error = 0u;
+        return kFileTypeChar;
+    }
     if (thread.process->handles()
             .lookup<FileState>(hFile, HandleTag::File)) {
+        thread.last_error = 0u;
         return kFileTypeDisk;
     }
     if (thread.process->handles().lookup<void>(hFile, HandleTag::Find)) {
