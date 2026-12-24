@@ -8904,10 +8904,6 @@ bool Lowerer::scan_flag_sources(std::size_t consumer_index, u8 required,
             break;
         }
         --j;
-        if (j < entry_index_) {
-            block_bits(remaining, Reason::FlagPrevNotAdjacent);
-            break;
-        }
         if (insns_[j].ea + insns_[j].length != insns_[j + 1].ea) {
             block_bits(remaining, Reason::FlagPrevNotAdjacent);
             break;
@@ -8943,6 +8939,11 @@ bool Lowerer::scan_flag_sources(std::size_t consumer_index, u8 required,
             block_bits(remaining, Reason::FlagLabelBetween);
             break;
         }
+        // The entry instruction may not be the lowest index: insns_ is sorted
+        // by EA and a shared out-of-line chunk can live below the entry. Stop
+        // only when the backward scan actually reaches the entry instruction
+        // (flags there come from the caller); scans inside a lower chunk stop
+        // at the chunk start (gap, unreachable block or index 0) instead.
         if (j == entry_index_) {
             block_bits(remaining, Reason::FlagPrevNotAdjacent);
             break;

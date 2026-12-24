@@ -163,6 +163,36 @@ EmitResult emit_bytes_disjoint_ranges(
                             facts, abi);
 }
 
+// Same as emit_bytes_disjoint_ranges, but the function entry can sit above a
+// lower-EA out-of-line chunk (mirrors a shared tail owned by a higher-EA
+// parent). Intervals are byte offsets from kEntry; hull_base is kEntry.
+EmitResult emit_bytes_disjoint_ranges_entry(
+    const std::vector<u8>& bytes,
+    const std::vector<std::pair<u32, u32>>& intervals, u32 entry_off,
+    const BodyAbiFacts& facts, const BodyAbiResolution& abi) {
+    std::vector<CodeRange> ranges;
+    ranges.reserve(intervals.size());
+    for (const auto& interval : intervals) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry + interval.first;
+        range.end = kEntry + interval.second;
+        ranges.push_back(range);
+    }
+    EmitInput input;
+    input.entry_ea = kEntry + entry_off;
+    input.hull_base_ea = kEntry;
+    input.hull = std::span<const u8>(bytes.data(), bytes.size());
+    input.ranges = std::span<const CodeRange>(ranges.data(), ranges.size());
+    input.facts = &facts;
+    input.abi = &abi;
+    input.symbol = "sub_401000";
+    input.kind = "proc";
+    input.extent_complete = true;
+    return emit_function(input, EmitOptions{});
+}
+
 bool has_spot(const EmitResult& result, Reason reason) {
     for (const ManualSpot& spot : result.spots) {
         if (spot.reason == reason) return true;
@@ -899,6 +929,26 @@ void guard_flag_scan() {
         check(has_spot_at(r, 0x00401000u, Reason::FlagPrevNotAdjacent),
               "flag entry: jcc at the function entry is not_adjacent");
         remember("flag entry", r.definition);
+    }
+    {
+        // Shared out-of-line chunk below the entry EA. insns_ is sorted by EA,
+        // so the chunk (entry 0x401010 jumps down to 0x401000) appears before
+        // the entry instruction in the instruction list. test/jz are adjacent
+        // inside the chunk and must still source ZF from that test.
+        std::vector<u8> bytes =
+            bytes_of({0x85, 0xC0, 0x74, 0x01, 0xC3, 0xC3});
+        bytes.resize(0x10, 0);
+        // 0x401010: jmp 0x401000  (E9 rel32, rel = 0x401000 - 0x401015)
+        bytes.insert(bytes.end(), {0xE9, 0xEB, 0xFF, 0xFF, 0xFF});
+        const EmitResult r = emit_bytes_disjoint_ranges_entry(
+            bytes, {{0, 6}, {0x10, 0x15}}, 0x10, frameless, abi);
+        check(!has_spot_at(r, 0x00401002u, Reason::FlagPrevNotAdjacent),
+              "flag below-entry chunk: test is the ZF producer for jz");
+        require_no_manual(r, "flag below-entry chunk");
+        check(r.definition.find("if (t0 == 0x00000000u) {") !=
+                  std::string::npos,
+              "flag below-entry chunk: jz uses the test result");
+        remember("flag below-entry chunk", r.definition);
     }
     {
         // A branch target between the producer and consumer blocks the scan.
