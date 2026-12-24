@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -25,6 +26,8 @@ struct SDL_Renderer;
 struct SDL_Texture;
 
 namespace age::runtime {
+
+class GpuRaster;
 
 // Win32-shaped message produced by the SDL event pump.  The user32 shim
 // drains these into the per-thread MessageQueue.
@@ -89,6 +92,11 @@ public:
     bool present_argb32(const std::uint8_t* bgra_pixels, int width,
                         int height, int pitch);
 
+    // Lazily creates the SDL_GPU raster backend.  Returns null when the host
+    // platform cannot create a GPU device; no window is required for offscreen
+    // rendering.  The pointer stays owned by this SdlHost.
+    GpuRaster* gpuRaster();
+
     const std::string& last_error() const noexcept { return last_error_; }
 
 private:
@@ -112,6 +120,8 @@ private:
     std::array<std::uint8_t, 256> key_pressed_{};
     std::array<std::uint8_t, 8> mouse_down_{};
     std::string last_error_;
+    std::unique_ptr<GpuRaster> gpu_raster_;
+    bool gpu_raster_attempted_ = false;
 };
 
 }  // namespace age::runtime

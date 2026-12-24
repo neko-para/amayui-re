@@ -12,8 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
+
+#include "host/gpu_raster.h"
 
 namespace age::runtime {
 namespace {
@@ -211,6 +214,7 @@ std::vector<std::uint32_t> decode_utf8(const char* text) {
 SdlHost::SdlHost() = default;
 
 SdlHost::~SdlHost() {
+    gpu_raster_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
     destroy_renderer_locked();
     for (auto& entry : windows_) {
@@ -225,6 +229,19 @@ SdlHost::~SdlHost() {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         video_inited_ = false;
     }
+}
+
+GpuRaster* SdlHost::gpuRaster() {
+    if (gpu_raster_ == nullptr && !gpu_raster_attempted_) {
+        gpu_raster_attempted_ = true;
+        std::string err;
+        gpu_raster_ = createSdlGpuRaster(&err);
+        if (gpu_raster_ == nullptr && !err.empty()) {
+            std::fprintf(stderr, "[age-engine] gpu raster unavailable: %s\n",
+                         err.c_str());
+        }
+    }
+    return gpu_raster_.get();
 }
 
 void SdlHost::destroy_renderer_locked() {

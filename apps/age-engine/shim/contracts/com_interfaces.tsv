@@ -10,6 +10,8 @@ IUnknown	3	IUnknown: QueryInterface/AddRef/Release
 IDirect3D9	17	IDirect3D9 SDK vtable order (0x00..0x40)
 IDirect3DSwapChain9	10	IDirect3DSwapChain9 SDK vtable order (0x00..0x24)
 IDirect3DDevice9	119	IDirect3DDevice9 SDK vtable order (0x00..0x1D8)
+IDirect3DStateBlock9	7	IDirect3DStateBlock9 SDK vtable order (0x00..0x18; +0x18 unlisted loud trap)
+IDirect3DVertexDeclaration9	5	IDirect3DVertexDeclaration9 SDK vtable order (0x00..0x10)
 IDirect3DTexture9	22	IDirect3DTexture9 SDK vtable order (0x00..0x54)
 IDirect3DSurface9	17	IDirect3DSurface9 SDK vtable order (0x00..0x40)
 IDirect3DVertexBuffer9	14	IDirect3DVertexBuffer9 SDK vtable order (0x00..0x34)

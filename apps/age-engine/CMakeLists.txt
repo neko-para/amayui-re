@@ -265,6 +265,7 @@ add_library(age_engine_runtime STATIC
     src/runtime/com.cpp
     src/runtime/pe_resource.cpp
     src/runtime/sdl_host.cpp
+    src/runtime/sdl_gpu_raster.cpp
     src/runtime/critical_sections.cpp
     src/runtime/audio.cpp
 )
@@ -273,6 +274,9 @@ target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 target_link_libraries(age_engine_runtime PUBLIC Threads::Threads PRIVATE SDL3::SDL3)
+if(WIN32)
+    target_link_libraries(age_engine_runtime PRIVATE d3dcompiler)
+endif()
 
 # Win32 shim semantic implementations and the checked-in generated dispatch
 # tables.  These do not depend on the local generated body partitions, so the
@@ -305,6 +309,8 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/d3dx9_mesh.cpp
     src/runtime/win32/d3d9.cpp
     src/runtime/win32/d3d9_com.cpp
+    src/runtime/win32/d3d9_pipeline.cpp
+    src/runtime/win32/d3dx9_sprite.cpp
     src/runtime/win32/dsound.cpp
     src/runtime/d3dx9_x.cpp
     src/runtime/dynamic_dispatch.cpp

@@ -95,6 +95,25 @@ IDirect3DDevice9	0x190	SetStreamSource	4	u32	d3d9::com_IDirect3DDevice9_SetStrea
 IDirect3DDevice9	0x194	GetStreamSource	4	u32	d3d9::com_IDirect3DDevice9_GetStreamSource	return stream source state with AddRef
 IDirect3DDevice9	0x1A0	SetIndices	1	u32	d3d9::com_IDirect3DDevice9_SetIndices	bind index buffer with AddRef
 IDirect3DDevice9	0x1A4	GetIndices	1	u32	d3d9::com_IDirect3DDevice9_GetIndices	return index buffer with AddRef
+IDirect3DDevice9	0xEC	CreateStateBlock	2	u32	d3d9::com_IDirect3DDevice9_CreateStateBlock	create IDirect3DStateBlock9 snapshot object
+IDirect3DDevice9	0x144	DrawPrimitive	3	u32	d3d9::com_IDirect3DDevice9_DrawPrimitive	draw fixed-function primitive from bound streams
+IDirect3DDevice9	0x148	DrawIndexedPrimitive	6	u32	d3d9::com_IDirect3DDevice9_DrawIndexedPrimitive	draw indexed primitive (BaseVertexIndex signed)
+IDirect3DDevice9	0x14C	DrawPrimitiveUP	4	u32	d3d9::com_IDirect3DDevice9_DrawPrimitiveUP	draw user-pointer primitive
+IDirect3DDevice9	0x150	DrawIndexedPrimitiveUP	8	u32	d3d9::com_IDirect3DDevice9_DrawIndexedPrimitiveUP	draw indexed user-pointer primitive
+IDirect3DDevice9	0x158	CreateVertexDeclaration	2	u32	d3d9::com_IDirect3DDevice9_CreateVertexDeclaration	create IDirect3DVertexDeclaration9 element table
+IDirect3DDevice9	0x15C	SetVertexDeclaration	1	u32	d3d9::com_IDirect3DDevice9_SetVertexDeclaration	bind vertex declaration with AddRef
+IDirect3DDevice9	0x160	GetVertexDeclaration	1	u32	d3d9::com_IDirect3DDevice9_GetVertexDeclaration	return bound declaration with AddRef
+IDirect3DStateBlock9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DStateBlock9_QueryInterface	accepts IID_IUnknown
+IDirect3DStateBlock9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DStateBlock9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys snapshot at zero
+IDirect3DStateBlock9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DStateBlock9_GetDevice	returns device state object
+IDirect3DStateBlock9	0x10	Capture	0	u32	d3d9::com_IDirect3DStateBlock9_Capture	recapture device state into snapshot
+IDirect3DStateBlock9	0x14	Apply	0	u32	d3d9::com_IDirect3DStateBlock9_Apply	write captured snapshot back into device
+IDirect3DVertexDeclaration9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DVertexDeclaration9_QueryInterface	accepts IID_IUnknown
+IDirect3DVertexDeclaration9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DVertexDeclaration9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys declaration state at zero
+IDirect3DVertexDeclaration9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DVertexDeclaration9_GetDevice	returns creating device with AddRef
+IDirect3DVertexDeclaration9	0x10	GetDeclaration	1	u32	d3d9::com_IDirect3DVertexDeclaration9_GetDeclaration	copies element table to guest memory
 IDirect3DTexture9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DTexture9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DTexture9
 IDirect3DTexture9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
 IDirect3DTexture9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys texture at zero

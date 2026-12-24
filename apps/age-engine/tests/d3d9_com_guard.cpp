@@ -3108,8 +3108,317 @@ int main(int argc, char** argv) {
     check(release_any(reset_bb) > 0u,
           "Reset back buffer reference released");
 
+    // ------------------------------------------------------------------
+    // D3D9 consumer layer smoke: defaults, DrawPrimitiveUP, Sprite::Draw,
+    // StateBlock capture/apply (SDL_GPU offscreen backend, no window needed).
+    // ------------------------------------------------------------------
+    {
+        const std::uint32_t sbase = scratch + 0x3000u;
+        auto wf = [&](std::uint32_t ea, float value) {
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            (void)memory.wr32(ea, bits);
+        };
+        auto near_u32 = [](std::uint32_t got, std::uint32_t want, int tol) {
+            for (int shift = 0; shift <= 24; shift += 8) {
+                const int a = static_cast<int>((got >> shift) & 0xFFu);
+                const int b = static_cast<int>((want >> shift) & 0xFFu);
+                if (std::abs(a - b) > tol) return false;
+            }
+            return true;
+        };
+        check(call_v(process, device, 0xE8u, 137u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u,
+              "D3D9 defaults: D3DRS_LIGHTING(137)=1");
+        check(call_v(process, device, 0xE8u, 8u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 3u,
+              "D3D9 defaults: D3DRS_FILLMODE(8)=3 SOLID");
+        check(call_v(process, device, 0x110u, 0u, 7u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 0u,
+              "D3D9 defaults: sampler MIPFILTER(7)=0 NONE");
+        check(call_v(process, device, 0xE8u, 138u, sbase) == kInvalidCall,
+              "D3D9 defaults: invalid render state 138 rejected");
+
+        const std::uint32_t tex_out = sbase + 0x100u;
+        const std::uint32_t lock_ea = sbase + 0x120u;
+        check(call_v(process, device, 0x5Cu, 4u, 4u, 1u, 0u, 21u, 0u,
+                     tex_out, 0u) == kSOk,
+              "D3D9 smoke: CreateTexture(4x4 A8R8G8B8): S_OK");
+        const std::uint32_t smoke_tex = guest_u32(process, tex_out);
+        check(smoke_tex != 0u &&
+                  com.iface_of(smoke_tex) == "IDirect3DTexture9",
+              "D3D9 smoke: texture object live");
+        check(call_v(process, smoke_tex, 0x4Cu, 0u, lock_ea, 0u, 0u) ==
+                  kSOk,
+              "D3D9 smoke: texture LockRect: S_OK");
+        const std::uint32_t tex_pitch = guest_u32(process, lock_ea);
+        const std::uint32_t tex_bits = guest_u32(process, lock_ea + 4u);
+        for (std::uint32_t y = 0; y < 4u; ++y) {
+            for (std::uint32_t x = 0; x < 4u; ++x) {
+                const std::uint32_t r = 0x20u + x * 0x40u;
+                const std::uint32_t g = 0x30u + y * 0x40u;
+                const std::uint32_t pixel =
+                    0x80000080u | (r << 16) | (g << 8);
+                (void)memory.wr32(tex_bits + y * tex_pitch + x * 4u,
+                                  pixel);
+            }
+        }
+        check(call_v(process, smoke_tex, 0x50u, 0u) == kSOk,
+              "D3D9 smoke: texture UnlockRect: S_OK");
+
+        check(call_v(process, device, 0x164u, 0x144u) == kSOk,
+              "D3D9 smoke: SetFVF(XYZRHW|DIFFUSE|TEX1)");
+        check(call_v(process, device, 0x10Cu, 0u, 1u, 4u) == kSOk &&
+                  call_v(process, device, 0x10Cu, 0u, 2u, 2u) == kSOk &&
+                  call_v(process, device, 0x10Cu, 0u, 3u, 1u) == kSOk &&
+                  call_v(process, device, 0x10Cu, 0u, 4u, 4u) == kSOk &&
+                  call_v(process, device, 0x10Cu, 0u, 5u, 2u) == kSOk &&
+                  call_v(process, device, 0x10Cu, 0u, 6u, 1u) == kSOk,
+              "D3D9 smoke: restore stage-0 MODULATE(TEXTURE,CURRENT)");
+        check(call_v(process, device, 0x104u, 0u, smoke_tex) == kSOk &&
+                  call_v(process, device, 0xE4u, 27u, 0u) == kSOk &&
+                  call_v(process, device, 0xE4u, 19u, 2u) == kSOk &&
+                  call_v(process, device, 0xE4u, 20u, 1u) == kSOk,
+              "D3D9 smoke: bind texture, disable alpha blend");
+        check(call_v(process, device, 0xACu, 0u, 0u, 1u, 0xFF000000u,
+                     0x3F800000u, 0u) == kSOk,
+              "D3D9 smoke: Clear target black");
+
+        const std::uint32_t vbase = sbase + 0x200u;
+        auto write_vert = [&](std::uint32_t i, float x, float y,
+                              float u, float v) {
+            const std::uint32_t ea = vbase + i * 28u;
+            wf(ea + 0u, x); wf(ea + 4u, y); wf(ea + 8u, 0.0f);
+            wf(ea + 12u, 0.5f);
+            (void)memory.wr32(ea + 16u, 0xFFFFFFFFu);
+            wf(ea + 20u, u); wf(ea + 24u, v);
+        };
+        write_vert(0u, 0.0f, 0.0f, 0.0f, 0.0f);
+        write_vert(1u, 4.0f, 0.0f, 1.0f, 0.0f);
+        write_vert(2u, 0.0f, 4.0f, 0.0f, 1.0f);
+        write_vert(3u, 4.0f, 0.0f, 1.0f, 0.0f);
+        write_vert(4u, 4.0f, 4.0f, 1.0f, 1.0f);
+        write_vert(5u, 0.0f, 4.0f, 0.0f, 1.0f);
+        check(call_v(process, device, 0xA4u) == kSOk &&
+                  call_v(process, device, 0x14Cu, 4u, 2u, vbase, 28u) == kSOk,
+              "DrawPrimitiveUP(TRIANGLELIST, 2, 6 vertices): S_OK");
+        check(call_v(process, device, 0x14Cu, 4u, 2u, vbase, 24u) ==
+                  kInvalidCall,
+              "DrawPrimitiveUP stride < FVF minimum: INVALIDCALL");
+        check(call_v(process, device, 0xA8u) == kSOk,
+              "EndScene after DrawPrimitiveUP: S_OK");
+
+        const std::uint32_t bb_out = sbase + 0x180u;
+        const std::uint32_t bb_lock = sbase + 0x1A0u;
+        check(call_v(process, device, 0x48u, 0u, 0u, 0u, bb_out) == kSOk,
+              "D3D9 smoke: GetBackBuffer: S_OK");
+        const std::uint32_t smoke_bb = guest_u32(process, bb_out);
+        check(call_v(process, smoke_bb, 0x34u, bb_lock, 0u, 0u) == kSOk,
+              "D3D9 smoke: backbuffer LockRect: S_OK");
+        const std::uint32_t bb_pitch = guest_u32(process, bb_lock);
+        const std::uint32_t bb_bits = guest_u32(process, bb_lock + 4u);
+        bool up_pixels_ok = true;
+        for (std::uint32_t y = 0; y < 4u; ++y) {
+            for (std::uint32_t x = 0; x < 4u; ++x) {
+                const std::uint32_t r = 0x20u + x * 0x40u;
+                const std::uint32_t g = 0x30u + y * 0x40u;
+                const std::uint32_t want =
+                    0x80000080u | (r << 16) | (g << 8);
+                const std::uint32_t got = guest_u32(
+                    process, bb_bits + y * bb_pitch + x * 4u);
+                if (!near_u32(got, want, 1)) {
+                    up_pixels_ok = false;
+                }
+            }
+        }
+        check(up_pixels_ok,
+              "DrawPrimitiveUP modulated textured quad pixels match 4x4 texture");
+        check(call_v(process, smoke_bb, 0x38u) == kSOk,
+              "D3D9 smoke: backbuffer UnlockRect: S_OK");
+        (void)release_any(smoke_bb);
+
+        // Sprite::Begin(ALPHABLEND) saves/writes/restores device state and
+        // End composites 4x4 texture quads through the SDL_GPU backend.
+        check(call_v(process, device, 0xE4u, 27u, 0u) == kSOk &&
+                  call_v(process, device, 0xE4u, 19u, 2u) == kSOk &&
+                  call_v(process, device, 0xE4u, 20u, 1u) == kSOk &&
+                  call_v(process, device, 0xACu, 0u, 0u, 1u, 0xFF0000FFu,
+                         0x3F800000u, 0u) == kSOk,
+              "D3D9 smoke: Clear target blue before sprite");
+        const std::uint32_t smoke_sprite =
+            win32::d3d9::create_sprite_object(*thread, device);
+        check(smoke_sprite != 0u &&
+                  com.iface_of(smoke_sprite) == "ID3DXSprite",
+              "D3D9 smoke: create ID3DXSprite");
+        const std::uint32_t rect_ea = sbase + 0x300u;
+        (void)memory.wr32(rect_ea + 0u, 0u);
+        (void)memory.wr32(rect_ea + 4u, 0u);
+        (void)memory.wr32(rect_ea + 8u, 4u);
+        (void)memory.wr32(rect_ea + 12u, 4u);
+        const std::uint32_t pos_ea = sbase + 0x310u;
+        wf(pos_ea + 0u, 0.0f); wf(pos_ea + 4u, 0.0f);
+        wf(pos_ea + 8u, 0.0f);
+        check(call_v(process, device, 0xA4u) == kSOk &&
+                  call_v(process, smoke_sprite, 0x20u, 0x10u) == kSOk,
+              "Sprite Begin(ALPHABLEND): S_OK");
+        check(call_v(process, smoke_sprite, 0x20u, 0x10u) == kInvalidCall,
+              "Sprite nested Begin: INVALIDCALL");
+        check(call_v(process, device, 0xE8u, 27u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u &&
+                  call_v(process, device, 0xE8u, 19u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 5u &&
+                  call_v(process, device, 0xE8u, 20u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 6u &&
+                  call_v(process, device, 0x110u, 0u, 7u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 2u &&
+                  call_v(process, device, 0x110u, 0u, 1u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 3u,
+              "Sprite Begin(ALPHABLEND): writes 27=1/19=5/20=6 and sampler");
+        check(call_v(process, smoke_sprite, 0x24u, smoke_tex, rect_ea, 0u,
+                     pos_ea, 0xFFFFFFFFu) == kSOk,
+              "Sprite Draw(texture, rect, position): S_OK");
+        check(call_v(process, smoke_sprite, 0x28u) == kSOk,
+              "Sprite Flush: S_OK");
+        check(call_v(process, device, 0xE8u, 27u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u,
+              "Sprite Flush keeps Begin state");
+        check(call_v(process, smoke_sprite, 0x2Cu) == kSOk,
+              "Sprite End: S_OK");
+        check(call_v(process, device, 0xA8u) == kSOk,
+              "EndScene after sprite: S_OK");
+        check(call_v(process, device, 0xE8u, 27u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 0u &&
+                  call_v(process, device, 0xE8u, 19u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 2u &&
+                  call_v(process, device, 0xE8u, 20u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u &&
+                  call_v(process, device, 0x110u, 0u, 7u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 0u &&
+                  call_v(process, device, 0x110u, 0u, 1u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u,
+              "Sprite End restores Begin state and stage-0 sampler");
+        check(call_v(process, smoke_sprite, 0x2Cu) == kSOk,
+              "Sprite End on empty closed batch: idempotent S_OK");
+        check(call_v(process, device, 0x48u, 0u, 0u, 0u, bb_out) == kSOk,
+              "D3D9 smoke: GetBackBuffer after sprite: S_OK");
+        const std::uint32_t smoke_bb2 = guest_u32(process, bb_out);
+        check(call_v(process, smoke_bb2, 0x34u, bb_lock, 0u, 0u) == kSOk,
+              "D3D9 smoke: backbuffer LockRect after sprite: S_OK");
+        const std::uint32_t bb_pitch2 = guest_u32(process, bb_lock);
+        const std::uint32_t bb_bits2 = guest_u32(process, bb_lock + 4u);
+        {
+            const std::uint32_t got =
+                guest_u32(process, bb_bits2 + 0u * bb_pitch2 + 0u * 4u);
+            const std::uint32_t want =
+                (16u << 16) | (24u << 8) | 191u |
+                (191u << 24);
+            check(near_u32(got, want, 3),
+                  "Sprite Draw alpha-blended texture pixel matches source x color + dst");
+        }
+        check(call_v(process, smoke_bb2, 0x38u) == kSOk,
+              "D3D9 smoke: backbuffer UnlockRect after sprite: S_OK");
+        (void)release_any(smoke_bb2);
+        check(release_any(smoke_sprite) == 0u &&
+                  !com.find(smoke_sprite),
+              "D3D9 smoke: sprite released at zero");
+
+        // State block: CreateStateBlock captures on construction; Apply
+        // writes back bindings/scalars; Capture re-arms the snapshot.
+        const std::uint32_t sb_out = sbase + 0x180u;
+        check(call_v(process, device, 0xECu, 1u, sb_out) == kSOk,
+              "CreateStateBlock(D3DSBT_ALL): S_OK");
+        const std::uint32_t smoke_sb = guest_u32(process, sb_out);
+        check(smoke_sb != 0u &&
+                  com.iface_of(smoke_sb) == "IDirect3DStateBlock9",
+              "CreateStateBlock returns IDirect3DStateBlock9");
+        check(call_v(process, device, 0xE4u, 19u, 4u) == kSOk &&
+                  call_v(process, device, 0xE4u, 20u, 4u) == kSOk &&
+                  call_v(process, device, 0x164u, 0x112u) == kSOk &&
+                  call_v(process, device, 0x104u, 0u, 0u) == kSOk,
+              "D3D9 smoke: mutate render state/FVF/texture after capture");
+        check(call_v(process, smoke_sb, 0x14u) == kSOk,
+              "StateBlock Apply: S_OK");
+        check(call_v(process, device, 0xE8u, 19u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 2u &&
+                  call_v(process, device, 0xE8u, 20u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 1u &&
+                  call_v(process, device, 0x168u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 0x144u &&
+                  call_v(process, device, 0x100u, 0u, sbase + 0x10u) == kSOk &&
+                  guest_u32(process, sbase + 0x10u) == smoke_tex,
+              "StateBlock Apply restores render states, FVF and texture binding");
+        (void)release_any(guest_u32(process, sbase + 0x10u));
+        check(call_v(process, device, 0xE4u, 19u, 7u) == kSOk &&
+                  call_v(process, smoke_sb, 0x10u) == kSOk &&
+                  call_v(process, device, 0xE4u, 19u, 3u) == kSOk &&
+                  call_v(process, smoke_sb, 0x14u) == kSOk &&
+                  call_v(process, device, 0xE8u, 19u, sbase) == kSOk &&
+                  guest_u32(process, sbase) == 7u,
+              "StateBlock Capture/Apply roundtrip after recapture");
+        check(call_v(process, smoke_sb, 0x0Cu, sbase + 0x10u) == kSOk &&
+                  guest_u32(process, sbase + 0x10u) == device,
+              "StateBlock GetDevice returns the device object");
+        check(release_any(smoke_sb) == 0u && !com.find(smoke_sb),
+              "D3D9 smoke: state block released at zero");
+
+        // VertexDeclaration roundtrip (element table + bind + GetDeclaration).
+        const std::uint32_t elem_ea = sbase + 0x340u;
+        const std::uint32_t decl_out = sbase + 0x380u;
+        auto write_elem = [&](std::uint32_t i, std::uint16_t stream,
+                              std::uint16_t offset, std::uint8_t type,
+                              std::uint8_t usage, std::uint8_t usage_index) {
+            const std::uint32_t ea = elem_ea + i * 8u;
+            (void)memory.wr16(ea + 0u, stream);
+            (void)memory.wr16(ea + 2u, offset);
+            (void)memory.wr8(ea + 4u, type);
+            (void)memory.wr8(ea + 5u, 0u);
+            (void)memory.wr8(ea + 6u, usage);
+            (void)memory.wr8(ea + 7u, usage_index);
+        };
+        write_elem(0u, 0u, 0u, 2u, 0u, 0u);  // stream0 POSITION FLOAT3
+        write_elem(1u, 1u, 0u, 1u, 5u, 0u);  // stream1 TEXCOORD0 FLOAT2
+        write_elem(2u, 0x00FFu, 0u, 0u, 0u, 0u);  // D3DDECL_END
+        check(call_v(process, device, 0x158u, elem_ea, decl_out) == kSOk,
+              "CreateVertexDeclaration: S_OK");
+        const std::uint32_t smoke_decl = guest_u32(process, decl_out);
+        check(smoke_decl != 0u &&
+                  com.iface_of(smoke_decl) == "IDirect3DVertexDeclaration9",
+              "CreateVertexDeclaration returns IDirect3DVertexDeclaration9");
+        const std::uint32_t decl_copy = sbase + 0x3A0u;
+        for (std::uint32_t i = 0; i < 24u; ++i) {
+            (void)memory.wr8(decl_copy + i, 0u);
+        }
+        check(call_v(process, smoke_decl, 0x10u, decl_copy) == kSOk &&
+                  guest_u32(process, decl_copy + 0u) == 0u &&
+                  memory.rd8(decl_copy + 8u).has_value() &&
+                  *memory.rd8(decl_copy + 8u) == 1u &&
+                  memory.rd8(decl_copy + 12u).has_value() &&
+                  *memory.rd8(decl_copy + 12u) == 1u &&
+                  memory.rd8(decl_copy + 14u).has_value() &&
+                  *memory.rd8(decl_copy + 14u) == 5u &&
+                  memory.rd8(decl_copy + 16u).has_value() &&
+                  *memory.rd8(decl_copy + 16u) == 0xFFu,
+              "VertexDeclaration GetDeclaration copies the 24-byte element table");
+        check(call_v(process, device, 0x15Cu, smoke_decl) == kSOk &&
+                  call_v(process, device, 0x160u, decl_out) == kSOk &&
+                  guest_u32(process, decl_out) == smoke_decl,
+              "Set/GetVertexDeclaration roundtrip");
+        (void)release_any(guest_u32(process, decl_out));
+        check(call_v(process, device, 0x15Cu, 0u) == kSOk &&
+                  call_v(process, device, 0x160u, decl_out) == kSOk &&
+                  guest_u32(process, decl_out) == 0u,
+              "SetVertexDeclaration(NULL) clears binding");
+        check(release_any(smoke_decl) == 0u && !com.find(smoke_decl),
+              "D3D9 smoke: vertex declaration released at zero");
+
+        check(call_v(process, device, 0x104u, 0u, 0u) == kSOk,
+              "D3D9 smoke: unbind texture before release");
+        check(release_any(smoke_tex) == 0u && !com.find(smoke_tex),
+              "D3D9 smoke: texture released at zero");
+    }
+
     const std::uint32_t draw_primitive_token =
-        vtable_token(process, device, 0x144u);
+        vtable_token(process, device, 0x1D8u);
     check(call_v(process, device, 0xE4u, 19u, 2u) == kSOk,
           "Device SetRenderState before release: S_OK");
     check(release_any(device) == 0u && !com.find(device),
@@ -3176,8 +3485,8 @@ int main(int argc, char** argv) {
     check_death_case(argv[0], "trap_slot", draw_primitive_token,
                      {"age-engine COM vtable trap",
                       "iface=IDirect3DDevice9",
-                      "method=unsupported+0x144",
-                      "offset=0x144"});
+                      "method=unsupported+0x1D8",
+                      "offset=0x1D8"});
     check_death_case(argv[0], "frame_null_root", 0u,
                      {"d3dx9_43!D3DXFrameFind", "pFrameRoot is NULL"});
     check_death_case(argv[0], "frame_bad_root", 0u,

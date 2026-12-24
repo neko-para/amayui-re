@@ -32,6 +32,10 @@
 #include "runtime/guest_heap.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "runtime/win32/d3d9_internal.h"
+#include "runtime/win32/d3d9_pipeline.h"
+#include "runtime/win32/d3dx9_sprite.h"
+#include "host/gpu_raster.h"
 #include "win32_com_thunks.hpp"
 
 namespace age::runtime::win32::d3d9 {
@@ -39,13 +43,7 @@ namespace {
 
 using ::age::generated::com::find_com_vtable;
 
-constexpr std::uint32_t kSOk = 0x00000000u;
-constexpr std::uint32_t kNoInterface = 0x80004002u;
-constexpr std::uint32_t kInvalidArg = 0x80070057u;
-constexpr std::uint32_t kFail = 0x80004005u;
-constexpr std::uint32_t kOutOfMemory = 0x8007000Eu;
 constexpr std::uint32_t kNotAvailable = 0x8876086Au;
-constexpr std::uint32_t kInvalidCall = 0x8876086Cu;
 constexpr std::uint32_t kInvalidDevice = 0x88760868u;
 
 constexpr std::uint32_t kDevTypeHal = 1u;
@@ -67,10 +65,6 @@ constexpr std::uint32_t kRTypeTexture = 3u;
 constexpr std::uint32_t kRTypeVertexBuffer = 6u;
 constexpr std::uint32_t kRTypeIndexBuffer = 7u;
 
-constexpr std::uint32_t kFmtVertexData = 100u;
-constexpr std::uint32_t kFmtIndex16 = 101u;
-constexpr std::uint32_t kFmtIndex32 = 102u;
-
 constexpr std::uint32_t kDisplayWidth = 1280u;
 constexpr std::uint32_t kDisplayHeight = 720u;
 constexpr std::uint32_t kDisplayRefreshRate = 60u;
@@ -79,21 +73,6 @@ constexpr std::uint32_t kCapsBytes = 0x130u;
 constexpr std::uint32_t kPresentParamsBytes = 56u;
 constexpr std::uint32_t kDisplayModeBytes = 16u;
 constexpr std::uint32_t kSurfaceDescBytes = 32u;
-
-constexpr std::uint32_t kMaxRenderTargets = 4u;
-constexpr std::uint32_t kMaxTextures = 8u;
-constexpr std::uint32_t kMaxStreams = 16u;
-constexpr std::uint32_t kMaxLights = 8u;
-constexpr std::uint32_t kMaxTransformStates = 260u;
-constexpr std::uint32_t kRenderStateCount = 256u;
-constexpr std::uint32_t kTextureStageStateCount = 33u;
-constexpr std::uint32_t kSamplerStateCount = 16u;
-
-constexpr std::uint32_t kDevMagic = 0x31443944u;    // 'D9D1'
-constexpr std::uint32_t kSurfaceMagic = 0x31584554u;  // 'TEX1'
-constexpr std::uint32_t kBufferMagic = 0x31465542u;  // 'BUF1'
-constexpr std::uint32_t kSpriteMagic = 0x31525053u;  // 'SPR1'
-constexpr std::uint32_t kSwapMagic = 0x31505753u;    // 'SWP1'
 
 constexpr std::uint32_t kPresentIntervalImmediate = 0x80000000u;
 
@@ -122,112 +101,6 @@ constexpr std::uint8_t kIidID3DXSprite[16] = {
     0x2D, 0x76, 0x0B, 0xBA, 0x28, 0x7D, 0xEC, 0x43,
     0xB9, 0xDC, 0x2F, 0x84, 0x44, 0x3B, 0x06, 0x14};
 
-struct DeviceState {
-    std::uint32_t magic;
-    std::uint32_t object;
-    std::uint32_t d3d_object;
-    std::uint32_t adapter;
-    std::uint32_t device_type;
-    std::uint32_t hwnd;
-    std::uint32_t behavior;
-    std::uint32_t windowed;
-    std::uint32_t auto_depth_enable;
-    std::uint32_t auto_depth_format;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t format;
-    std::uint32_t bpp;
-    std::uint32_t pitch;
-    std::uint32_t backbuffer_obj;
-    std::uint32_t depth_obj;
-    std::uint32_t swapchain_obj;
-    std::uint32_t presents;
-    std::uint32_t clears;
-    std::uint32_t begins;
-    std::uint32_t ends;
-    std::uint32_t resets;
-    std::uint32_t scene_active;
-    std::uint32_t software_vp;
-    std::uint32_t fvf;
-    std::uint32_t dialog_box_mode;
-    std::uint32_t present_params[14];
-    std::uint32_t viewport[6];
-    std::uint32_t scissor[4];
-    std::uint32_t material[17];
-    std::uint32_t lights[kMaxLights][26];
-    std::uint32_t light_enable[kMaxLights];
-    std::uint32_t render_state[kRenderStateCount];
-    std::uint32_t transform[kMaxTransformStates][16];
-    std::uint32_t stage_state[kMaxTextures][kTextureStageStateCount];
-    std::uint32_t sampler_state[kMaxTextures][kSamplerStateCount];
-    std::uint32_t bound_textures[kMaxTextures];
-    std::uint32_t streams[kMaxStreams][3];
-    std::uint32_t indices;
-    std::uint32_t render_targets[kMaxRenderTargets];
-    std::uint32_t depth_stencil;
-};
-
-struct SurfaceState {
-    std::uint32_t magic;
-    std::uint32_t object;
-    std::uint32_t device;
-    std::uint32_t parent_texture;
-    std::uint32_t pixels;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t format;
-    std::uint32_t bpp;
-    std::uint32_t pitch;
-    std::uint32_t levels;
-    std::uint32_t usage;
-    std::uint32_t pool;
-    std::uint32_t locked;
-    std::uint32_t lock_flags;
-    std::uint32_t lock_rect[4];
-    std::uint32_t own_pixels;
-    std::uint32_t standalone;
-    std::uint32_t is_depth;
-    std::uint32_t is_backbuffer;
-    std::uint32_t is_texture;
-    std::uint32_t content_version;
-};
-
-struct BufferState {
-    std::uint32_t magic;
-    std::uint32_t object;
-    std::uint32_t device;
-    std::uint32_t data;
-    std::uint32_t length;
-    std::uint32_t usage;
-    std::uint32_t fvf_or_format;
-    std::uint32_t pool;
-    std::uint32_t locked;
-    std::uint32_t lock_offset;
-    std::uint32_t lock_size;
-    std::uint32_t is_index;
-};
-
-struct SpriteState {
-    std::uint32_t magic;
-    std::uint32_t object;
-    std::uint32_t device;
-    std::uint32_t flags;
-    std::uint32_t drawing;
-    std::uint32_t matrix[16];
-    std::uint32_t batch_count;
-    std::uint32_t begins;
-    std::uint32_t draws;
-    std::uint32_t flushes;
-    std::uint32_t ends;
-    std::uint32_t lost;
-    std::uint32_t resets;
-};
-
-struct SwapState {
-    std::uint32_t magic;
-    std::uint32_t object;
-    std::uint32_t device;
-};
 
 [[noreturn]] void com_abort(const char* method, const char* what,
                             std::uint32_t address) {
@@ -582,6 +455,32 @@ bool read_rect(ThreadCtx& thread, std::uint32_t ea, std::int32_t* l,
     return true;
 }
 
+void gpu_sync_target_to_guest_if_mirror(ThreadCtx& thread,
+                                        const SurfaceState& surface) {
+    if (thread.process == nullptr || surface.pixels == 0u) return;
+    age::runtime::GpuRaster* gpu = thread.process->host().gpuRaster();
+    if (gpu == nullptr || !gpu->rasterActive()) return;
+    auto* base = thread.process->memory().base() + surface.pixels;
+    if (gpu->rasterTargetBase() != base) return;
+    std::string err;
+    (void)gpu->rasterSyncToGuest(base, surface.pitch,
+                                 static_cast<int>(surface.width),
+                                 static_cast<int>(surface.height), &err);
+}
+
+void gpu_sync_guest_to_mirror_if_mirror(ThreadCtx& thread,
+                                        const SurfaceState& surface) {
+    if (thread.process == nullptr || surface.pixels == 0u) return;
+    age::runtime::GpuRaster* gpu = thread.process->host().gpuRaster();
+    if (gpu == nullptr || !gpu->rasterActive()) return;
+    auto* base = thread.process->memory().base() + surface.pixels;
+    if (gpu->rasterTargetBase() != base) return;
+    std::string err;
+    (void)gpu->rasterSyncFromGuest(base, surface.pitch,
+                                   static_cast<int>(surface.width),
+                                   static_cast<int>(surface.height), &err);
+}
+
 bool valid_rect(std::int32_t l, std::int32_t t, std::int32_t r,
                 std::int32_t b, std::uint32_t width, std::uint32_t height) {
     if (l < 0 || t < 0) return false;
@@ -741,12 +640,7 @@ void destroy_buffer_state(ThreadCtx& thread, std::uint32_t state_ea) {
 }
 
 void destroy_sprite_state(ThreadCtx& thread, std::uint32_t state_ea) {
-    if (thread.process == nullptr || state_ea == 0u) return;
-    SpriteState state{};
-    if (!load_state(thread, state_ea, kSpriteMagic, &state)) return;
-    state.magic = 0u;
-    store_state(thread, state_ea, state);
-    release_guest_block(thread, state_ea);
+    d3dx9::destroySpriteState(thread, state_ea);
 }
 
 void destroy_swap_state(ThreadCtx& thread, std::uint32_t state_ea) {
@@ -762,6 +656,7 @@ void destroy_device_state(ThreadCtx& thread, std::uint32_t state_ea) {
     if (thread.process == nullptr || state_ea == 0u) return;
     DeviceState state{};
     if (!load_state(thread, state_ea, kDevMagic, &state)) return;
+    gpuDiscardForDevice(thread, state);
     state.magic = 0u;
     store_state(thread, state_ea, state);
     auto& com = thread.process->com();
@@ -773,9 +668,12 @@ void destroy_device_state(ThreadCtx& thread, std::uint32_t state_ea) {
         }
     }
     for (std::uint32_t i = 0; i < kMaxTextures; ++i) {
-        if (state.bound_textures[i] != 0u) {
+    if (state.bound_textures[i] != 0u) {
             (void)com.release(thread, state.bound_textures[i]);
         }
+    }
+    if (state.vertex_decl != 0u) {
+        (void)com.release(thread, state.vertex_decl);
     }
     for (std::uint32_t i = 0; i < kMaxRenderTargets; ++i) {
         if (state.render_targets[i] != 0u) {
@@ -846,6 +744,10 @@ std::uint32_t create_surface_state_block(
     state.is_backbuffer = is_backbuffer ? 1u : 0u;
     state.is_texture = is_texture ? 1u : 0u;
     state.content_version = 1u;
+    {
+        static std::uint32_t next_serial = 1u;
+        state.serial = next_serial++;
+    }
     store_state(thread, state_ea, state);
     return state_ea;
 }
@@ -1061,30 +963,47 @@ void init_device_state(DeviceState& state, std::uint32_t d3d_object,
         state.transform[i][10] = 0x3F800000u;
         state.transform[i][15] = 0x3F800000u;
     }
+    // Defaults aligned with emulator-lift initDefaults (D3D9 SDK state).
     state.render_state[7] = 1u;      // D3DRS_ZENABLE = D3DZB_TRUE
-    state.render_state[8] = 1u;      // D3DRS_FILLMODE = SOLID
+    state.render_state[8] = 3u;      // D3DRS_FILLMODE = D3DFILL_SOLID
     state.render_state[9] = 2u;      // D3DRS_SHADEMODE = GOURAUD
     state.render_state[14] = 1u;     // D3DRS_ZWRITEENABLE
     state.render_state[19] = 2u;     // D3DRS_SRCBLEND = BLEND_ONE
     state.render_state[20] = 1u;     // D3DRS_DESTBLEND = BLEND_ZERO
     state.render_state[22] = 3u;     // D3DRS_CULLMODE = CCW
     state.render_state[23] = 4u;     // D3DRS_ZFUNC = LESSEQUAL
-    state.render_state[138] = 1u;    // D3DRS_LIGHTING
-    state.render_state[168] = 0xFFFFFFFFu;  // D3DRS_COLORWRITEENABLE
+    state.render_state[24] = 0u;     // D3DRS_ALPHAREF
+    state.render_state[25] = 8u;     // D3DRS_ALPHAFUNC = ALWAYS
+    state.render_state[60] = 0xFFFFFFFFu;  // D3DRS_TEXTUREFACTOR
+    state.render_state[136] = 1u;    // D3DRS_CLIPPING
+    state.render_state[137] = 1u;    // D3DRS_LIGHTING
+    state.render_state[141] = 1u;    // D3DRS_COLORVERTEX
+    state.render_state[168] = 0xFu;  // D3DRS_COLORWRITEENABLE
+    state.render_state[171] = 1u;    // D3DRS_BLENDOP = ADD
+    state.render_state[209] = 1u;    // D3DRS_BLENDOPALPHA = ADD
     for (std::uint32_t s = 0; s < kMaxTextures; ++s) {
         state.stage_state[s][1] = (s == 0u) ? 4u : 1u;  // COLOROP MODULATE/DISABLE
-        state.stage_state[s][2] = 4u;                   // ALPHAOP MODULATE
-        state.stage_state[s][4] = 2u;                   // COLORARG1 TEXTURE
-        state.stage_state[s][5] = 3u;                   // COLORARG2 CURRENT
-        state.stage_state[s][7] = 2u;                   // ALPHAARG1 TEXTURE
-        state.stage_state[s][8] = 3u;                   // ALPHAARG2 CURRENT
+        state.stage_state[s][2] = 2u;                   // COLORARG1 TEXTURE
+        state.stage_state[s][3] = 1u;                   // COLORARG2 CURRENT
+        state.stage_state[s][4] = 4u;                   // ALPHAOP MODULATE
+        state.stage_state[s][5] = 2u;                   // ALPHAARG1 TEXTURE
+        state.stage_state[s][6] = 1u;                   // ALPHAARG2 CURRENT
         state.sampler_state[s][1] = 1u;                 // ADDRESSU WRAP
         state.sampler_state[s][2] = 1u;                 // ADDRESSV WRAP
         state.sampler_state[s][3] = 1u;                 // ADDRESSW WRAP
         state.sampler_state[s][5] = 1u;                 // MAGFILTER POINT
         state.sampler_state[s][6] = 1u;                 // MINFILTER POINT
-        state.sampler_state[s][7] = 1u;                 // MIPFILTER POINT
+        state.sampler_state[s][7] = 0u;                 // MIPFILTER NONE
+        state.sampler_state[s][10] = 1u;                // MAXANISOTROPY
     }
+    // Material default: diffuse/ambient white, specular/emissive black.
+    for (std::uint32_t c = 0; c < 4u; ++c) {
+        state.material[c] = 0x3F800000u;         // Diffuse
+        state.material[4u + c] = 0x3F800000u;    // Ambient
+        state.material[8u + c] = 0u;             // Specular
+        state.material[12u + c] = 0u;            // Emissive
+    }
+    state.material[16] = 0u;                     // Power
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,6 +1087,7 @@ bool read_surface_locked_rect(ThreadCtx& thread, const char* method,
         return false;
     }
     const std::uint32_t pbits = state.pixels + static_cast<std::uint32_t>(offset);
+    gpu_sync_target_to_guest_if_mirror(thread, state);
     if (!memory.wr32(locked_rect_ea, state.pitch)) return false;
     if (!memory.wr32(locked_rect_ea + 4u, pbits)) return false;
     state.locked = 1u;
@@ -1305,16 +1225,11 @@ bool buffer_info(ThreadCtx& thread, std::uint32_t object, BufferInfo* out) {
 std::uint32_t create_sprite_object(ThreadCtx& thread,
                                    std::uint32_t device_object) {
     if (!is_device_object(thread, device_object)) return 0u;
-    const std::uint32_t state_ea = alloc_guest_block(thread, sizeof(SpriteState));
-    if (state_ea == 0u) return 0u;
-    SpriteState state{};
-    state.magic = kSpriteMagic;
-    state.device = device_object;
-    matrix_identity(state.matrix);
-    store_state(thread, state_ea, state);
+    std::uint32_t state_ea = 0u;
+    if (!d3dx9::createSpriteState(thread, device_object, &state_ea)) return 0u;
     const ComVtableSpec* spec = find_com_vtable("ID3DXSprite");
     if (spec == nullptr) {
-        release_guest_block(thread, state_ea);
+        d3dx9::destroySpriteState(thread, state_ea);
         return 0u;
     }
     const std::uint32_t obj = thread.process->com().create_object(
@@ -1323,8 +1238,11 @@ std::uint32_t create_sprite_object(ThreadCtx& thread,
         destroy_sprite_state(thread, state_ea);
         return 0u;
     }
-    state.object = obj;
-    store_state(thread, state_ea, state);
+    SpriteState state{};
+    if (load_state(thread, state_ea, kSpriteMagic, &state)) {
+        state.object = obj;
+        store_state(thread, state_ea, state);
+    }
     return obj;
 }
 
@@ -1636,6 +1554,7 @@ std::uint32_t com_IDirect3DDevice9_Reset(ThreadCtx& thread,
         device_state_ea(thread, self, "IDirect3DDevice9::Reset");
     DeviceState old_state{};
     load_state(thread, state_ea, kDevMagic, &old_state);
+    gpuDiscardForDevice(thread, old_state);
     PresentInfo info{};
     if (parse_present_params(thread, present_params_ea, &info) != kSOk) {
         return kInvalidCall;
@@ -1685,8 +1604,12 @@ std::uint32_t com_IDirect3DDevice9_Reset(ThreadCtx& thread,
     state.render_targets[0] = new_bb;
     state.depth_stencil = new_depth;
     for (std::uint32_t i = 0; i < 14u; ++i) state.present_params[i] = info.pp[i];
+    state.viewport[0] = 0u;
+    state.viewport[1] = 0u;
     state.viewport[2] = info.width;
     state.viewport[3] = info.height;
+    state.scissor[0] = 0u;
+    state.scissor[1] = 0u;
     state.scissor[2] = info.width;
     state.scissor[3] = info.height;
     state.scene_active = 0u;
@@ -1725,6 +1648,7 @@ std::uint32_t com_IDirect3DDevice9_Present(ThreadCtx& thread,
         device_state_ea(thread, self, "IDirect3DDevice9::Present");
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
+    gpuFlushAndSyncCurrentTarget(thread, state);
     state.presents += 1u;
     store_state(thread, state_ea, state);
     present_backbuffer(thread, state);
@@ -2101,6 +2025,12 @@ std::uint32_t com_IDirect3DDevice9_SetRenderTarget(ThreadCtx& thread,
     }
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
+    if (index == 0u) {
+        if (auto* gpu = thread.process->host().gpuRaster();
+            gpu != nullptr && gpu->rasterActive()) {
+            gpuFlushAndSyncCurrentTarget(thread, state);
+        }
+    }
     const std::uint32_t old = state.render_targets[index];
     state.render_targets[index] = surface;
     store_state(thread, state_ea, state);
@@ -2196,6 +2126,7 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
         device_state_ea(thread, self, "IDirect3DDevice9::Clear");
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
+    gpuFlushAndSyncCurrentTarget(thread, state);
     float z = 0.0f;
     std::memcpy(&z, &z_bits, sizeof(z));
     const std::uint32_t allowed =
@@ -2266,6 +2197,7 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
     }
     ++state.clears;
     store_state(thread, state_ea, state);
+    gpuSyncGuestToPreparedTarget(thread, state);
     return kSOk;
 }
 
@@ -2442,13 +2374,38 @@ std::uint32_t com_IDirect3DDevice9_GetLightEnable(ThreadCtx& thread,
     return write_u32_out(thread, out_ea, state.light_enable[index]);
 }
 
+namespace {
+bool valid_render_state(std::uint32_t s) {
+    switch (s) {
+        case 7: case 8: case 9: case 14: case 15: case 16: case 19: case 20:
+        case 22: case 23: case 24: case 25: case 26: case 27: case 28: case 29:
+        case 34: case 35: case 36: case 37: case 38: case 48: case 52: case 53:
+        case 54: case 55: case 56: case 57: case 58: case 59: case 60:
+        case 128: case 129: case 130: case 131: case 132: case 133: case 134:
+        case 135: case 136: case 137: case 139: case 140: case 141: case 142:
+        case 143: case 145: case 146: case 147: case 148: case 151: case 152:
+        case 154: case 155: case 156: case 157: case 158: case 159: case 160:
+        case 161: case 162: case 163: case 165: case 166: case 167: case 168:
+        case 170: case 171: case 172: case 173: case 174: case 175: case 176:
+        case 178: case 179: case 180: case 181: case 182: case 183: case 184:
+        case 185: case 186: case 187: case 188: case 189: case 190: case 191:
+        case 192: case 193: case 194: case 195:
+        case 198: case 199: case 200: case 201: case 202: case 203: case 204:
+        case 205: case 206: case 207: case 208: case 209:
+            return true;
+        default:
+            return false;
+    }
+}
+}  // namespace
+
 std::uint32_t com_IDirect3DDevice9_SetRenderState(ThreadCtx& thread,
                                                   std::uint32_t self,
                                                   std::uint32_t state_index,
                                                   std::uint32_t value) {
     const std::uint32_t state_ea =
         device_state_ea(thread, self, "IDirect3DDevice9::SetRenderState");
-    if (state_index >= kRenderStateCount) return kInvalidCall;
+    if (!valid_render_state(state_index)) return kInvalidCall;
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
     state.render_state[state_index] = value;
@@ -2462,7 +2419,7 @@ std::uint32_t com_IDirect3DDevice9_GetRenderState(ThreadCtx& thread,
                                                   std::uint32_t out_ea) {
     const std::uint32_t state_ea =
         device_state_ea(thread, self, "IDirect3DDevice9::GetRenderState");
-    if (state_index >= kRenderStateCount) return kInvalidCall;
+    if (!valid_render_state(state_index)) return kInvalidCall;
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
     return write_u32_out(thread, out_ea, state.render_state[state_index]);
@@ -2628,8 +2585,14 @@ std::uint32_t com_IDirect3DDevice9_SetFVF(ThreadCtx& thread,
         device_state_ea(thread, self, "IDirect3DDevice9::SetFVF");
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
+    const std::uint32_t old_decl = state.vertex_decl;
     state.fvf = fvf;
+    state.vertex_decl = 0u;
+    state.vertex_decl_gen = 0u;
     store_state(thread, state_ea, state);
+    if (old_decl != 0u) {
+        (void)thread.process->com().release(thread, old_decl);
+    }
     return kSOk;
 }
 
@@ -2664,6 +2627,8 @@ std::uint32_t com_IDirect3DDevice9_SetStreamSource(
     state.streams[stream][0] = vertex_buffer;
     state.streams[stream][1] = offset;
     state.streams[stream][2] = stride;
+    state.stream_gens[stream] =
+        vertex_buffer != 0u ? thread.process->com().generation_of(vertex_buffer) : 0u;
     store_state(thread, state_ea, state);
     if (old != 0u) (void)thread.process->com().release(thread, old);
     return kSOk;
@@ -2710,6 +2675,8 @@ std::uint32_t com_IDirect3DDevice9_SetIndices(ThreadCtx& thread,
     load_state(thread, state_ea, kDevMagic, &state);
     const std::uint32_t old = state.indices;
     state.indices = index_buffer;
+    state.indices_gen =
+        index_buffer != 0u ? thread.process->com().generation_of(index_buffer) : 0u;
     store_state(thread, state_ea, state);
     if (old != 0u) (void)thread.process->com().release(thread, old);
     return kSOk;
@@ -2866,6 +2833,7 @@ std::uint32_t com_IDirect3DTexture9_UnlockRect(ThreadCtx& thread,
     state.lock_flags = 0u;
     state.content_version += 1u;
     store_state(thread, ea, state);
+    gpu_sync_guest_to_mirror_if_mirror(thread, state);
     return kSOk;
 }
 
@@ -2968,6 +2936,7 @@ std::uint32_t com_IDirect3DSurface9_UnlockRect(ThreadCtx& thread,
     state.lock_flags = 0u;
     state.content_version += 1u;
     store_state(thread, ea, state);
+    gpu_sync_guest_to_mirror_if_mirror(thread, state);
     return kSOk;
 }
 
@@ -3197,6 +3166,7 @@ std::uint32_t com_IDirect3DSwapChain9_Present(
     (void)window_override;
     (void)dirty_region;
     (void)flags;
+    gpuFlushAndSyncCurrentTarget(thread, dev);
     dev.presents += 1u;
     store_state(thread, dev_ea, dev);
     present_backbuffer(thread, dev);
@@ -3331,12 +3301,9 @@ std::uint32_t com_ID3DXSprite_GetTransform(ThreadCtx& thread,
                                            std::uint32_t matrix_ea) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::GetTransform");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (!write_guest(thread, matrix_ea, state.matrix, sizeof(state.matrix))) {
-        return kInvalidCall;
-    }
-    return kSOk;
+    (void)ea;
+    const std::uint32_t hr = d3dx9::getTransform(thread, ea, matrix_ea);
+    return hr;
 }
 
 std::uint32_t com_ID3DXSprite_SetTransform(ThreadCtx& thread,
@@ -3344,35 +3311,14 @@ std::uint32_t com_ID3DXSprite_SetTransform(ThreadCtx& thread,
                                            std::uint32_t matrix_ea) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::SetTransform");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (matrix_ea == 0u) {
-        matrix_identity(state.matrix);
-        store_state(thread, ea, state);
-        return kSOk;
-    }
-    std::uint32_t matrix[16] = {};
-    if (!read_guest(thread, matrix_ea, matrix, sizeof(matrix))) {
-        return kInvalidCall;
-    }
-    std::memcpy(state.matrix, matrix, sizeof(matrix));
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::setTransform(thread, ea, matrix_ea);
 }
 
 std::uint32_t com_ID3DXSprite_Begin(ThreadCtx& thread, std::uint32_t self,
                                     std::uint32_t flags) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::Begin");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (state.drawing != 0u) return kInvalidCall;
-    state.drawing = 1u;
-    state.flags = flags;
-    state.batch_count = 0u;
-    state.begins += 1u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::begin(thread, ea, flags);
 }
 
 std::uint32_t com_ID3DXSprite_Draw(ThreadCtx& thread, std::uint32_t self,
@@ -3383,81 +3329,34 @@ std::uint32_t com_ID3DXSprite_Draw(ThreadCtx& thread, std::uint32_t self,
                                    std::uint32_t color) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::Draw");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (state.drawing == 0u) return kInvalidCall;
-    if (texture != 0u) {
-        SurfaceState tex{};
-        if (!load_surface_object(thread, texture, "IDirect3DTexture9",
-                                 "ID3DXSprite::Draw(texture)", &tex,
-                                 nullptr)) {
-            return kInvalidCall;
-        }
-        if (tex.device != state.device) return kInvalidCall;
-    }
-    if (rect_ea != 0u && !readable_guest(thread, rect_ea, 16u)) {
-        return kInvalidCall;
-    }
-    if (center_ea != 0u && !readable_guest(thread, center_ea, 12u)) {
-        return kInvalidCall;
-    }
-    if (position_ea != 0u && !readable_guest(thread, position_ea, 12u)) {
-        return kInvalidCall;
-    }
-    (void)color;
-    state.draws += 1u;
-    state.batch_count += 1u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::draw(thread, ea, texture, rect_ea, center_ea, position_ea,
+                       color);
 }
 
 std::uint32_t com_ID3DXSprite_Flush(ThreadCtx& thread, std::uint32_t self) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::Flush");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (state.drawing == 0u) return kInvalidCall;
-    state.flushes += 1u;
-    state.batch_count = 0u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::flush(thread, ea);
 }
 
 std::uint32_t com_ID3DXSprite_End(ThreadCtx& thread, std::uint32_t self) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::End");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    if (state.drawing == 0u) return kSOk;  // idempotent empty batch close
-    state.drawing = 0u;
-    state.batch_count = 0u;
-    state.ends += 1u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::end(thread, ea);
 }
 
 std::uint32_t com_ID3DXSprite_OnLostDevice(ThreadCtx& thread,
                                            std::uint32_t self) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::OnLostDevice");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    state.lost += 1u;
-    state.drawing = 0u;
-    state.batch_count = 0u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::onLostDevice(thread, ea);
 }
 
 std::uint32_t com_ID3DXSprite_OnResetDevice(ThreadCtx& thread,
                                             std::uint32_t self) {
     const std::uint32_t ea =
         sprite_state_ea(thread, self, "ID3DXSprite::OnResetDevice");
-    SpriteState state{};
-    load_state(thread, ea, kSpriteMagic, &state);
-    state.resets += 1u;
-    store_state(thread, ea, state);
-    return kSOk;
+    return d3dx9::onResetDevice(thread, ea);
 }
 
 }  // namespace age::runtime::win32::d3dx9_43

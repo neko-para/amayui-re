@@ -48,8 +48,14 @@ std::uint32_t com_IDirect3DDevice9_CreateDepthStencilSurface(ThreadCtx& thread, 
 std::uint32_t com_IDirect3DDevice9_CreateIndexBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
 std::uint32_t com_IDirect3DDevice9_CreateOffscreenPlainSurface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
 std::uint32_t com_IDirect3DDevice9_CreateRenderTarget(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7);
+std::uint32_t com_IDirect3DDevice9_CreateStateBlock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DDevice9_CreateTexture(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7);
 std::uint32_t com_IDirect3DDevice9_CreateVertexBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
+std::uint32_t com_IDirect3DDevice9_CreateVertexDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirect3DDevice9_DrawIndexedPrimitive(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
+std::uint32_t com_IDirect3DDevice9_DrawIndexedPrimitiveUP(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7);
+std::uint32_t com_IDirect3DDevice9_DrawPrimitive(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirect3DDevice9_DrawPrimitiveUP(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t com_IDirect3DDevice9_EndScene(ThreadCtx& thread, std::uint32_t self);
 std::uint32_t com_IDirect3DDevice9_GetAvailableTextureMem(ThreadCtx& thread, std::uint32_t self);
 std::uint32_t com_IDirect3DDevice9_GetBackBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
@@ -74,6 +80,7 @@ std::uint32_t com_IDirect3DDevice9_GetSwapChain(ThreadCtx& thread, std::uint32_t
 std::uint32_t com_IDirect3DDevice9_GetTexture(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DDevice9_GetTextureStageState(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t com_IDirect3DDevice9_GetTransform(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirect3DDevice9_GetVertexDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DDevice9_GetViewport(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DDevice9_LightEnable(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DDevice9_MultiplyTransform(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
@@ -95,6 +102,7 @@ std::uint32_t com_IDirect3DDevice9_SetStreamSource(ThreadCtx& thread, std::uint3
 std::uint32_t com_IDirect3DDevice9_SetTexture(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DDevice9_SetTextureStageState(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t com_IDirect3DDevice9_SetTransform(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirect3DDevice9_SetVertexDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DDevice9_SetViewport(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DDevice9_StretchRect(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 std::uint32_t com_IDirect3DDevice9_TestCooperativeLevel(ThreadCtx& thread, std::uint32_t self);
@@ -107,6 +115,10 @@ std::uint32_t com_IDirect3DIndexBuffer9_GetType(ThreadCtx& thread, std::uint32_t
 std::uint32_t com_IDirect3DIndexBuffer9_Lock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t com_IDirect3DIndexBuffer9_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DIndexBuffer9_Unlock(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirect3DStateBlock9_Apply(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirect3DStateBlock9_Capture(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirect3DStateBlock9_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirect3DStateBlock9_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DSurface9_GetDesc(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DSurface9_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDirect3DSurface9_GetType(ThreadCtx& thread, std::uint32_t self);
@@ -134,6 +146,9 @@ std::uint32_t com_IDirect3DVertexBuffer9_GetType(ThreadCtx& thread, std::uint32_
 std::uint32_t com_IDirect3DVertexBuffer9_Lock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t com_IDirect3DVertexBuffer9_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_IDirect3DVertexBuffer9_Unlock(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirect3DVertexDeclaration9_GetDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirect3DVertexDeclaration9_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirect3DVertexDeclaration9_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 
 }  // namespace age::runtime::win32::d3d9
 
