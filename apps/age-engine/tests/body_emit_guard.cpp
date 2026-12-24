@@ -3332,6 +3332,7 @@ void guard_support_header() {
         "frame_base(", "addr32(", "udiv32(", "sdiv32(", "trap(",
         "frame_rd8(", "frame_rd16(", "frame_rd32(", "frame_rd64(",
         "frame_wr8(", "frame_wr16(", "frame_wr32(", "frame_wr64(",
+        "frame_indexed_offset(",
     };
     for (const std::string& name : helper_names) {
         const std::size_t at = header.find(name);
@@ -8864,7 +8865,9 @@ void guard_caller_cleanup_pop_r32() {
         remember("caller cleanup non-live", r.definition);
     }
 
-    // Negative 4: the caller-cleanup pop is in another block.
+    // Positive 4: the caller-cleanup pop is in another block. The pop target
+    // (ecx) is dead after the pop, so the slot crosses the block boundary as a
+    // pure stack cleanup discard.
     {
         BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
         std::vector<EmitAbiEntry> entries;
@@ -8876,12 +8879,38 @@ void guard_caller_cleanup_pop_r32() {
         jmp_direct(code, kEntry + static_cast<guest_ea>(pop_off));
         code.insert(code.end(), {0x59, 0xC3});  // pop ecx; ret
         const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup cross-block dead target");
         check(r.definition.find("guest_fn_00401100(") != std::string::npos,
               "caller cleanup cross-block: call is live");
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush),
+              "caller cleanup cross-block: dead-target pop lowered");
+        check(r.definition.find("caller-cleanup discard") !=
+                  std::string::npos,
+              "caller cleanup cross-block: dead value discarded");
+        remember("caller cleanup cross-block", r.definition);
+    }
+
+    // Negative 4b: the cross-block pop target is read before any rewrite, so
+    // the slot must not be discarded.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size() + 5;
+        jmp_direct(code, kEntry + static_cast<guest_ea>(pop_off));
+        code.insert(code.end(), {0x59, 0x89, 0xC8, 0xC3});  // pop ecx; mov eax,ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
         check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
                           Reason::PopWithoutPush),
-              "caller cleanup cross-block: pop fails closed");
-        remember("caller cleanup cross-block", r.definition);
+              "caller cleanup cross-block live target: pop fails closed");
+        check(r.definition.find("caller-cleanup discard") ==
+                  std::string::npos,
+              "caller cleanup cross-block live target: no discard emitted");
+        remember("caller cleanup cross-block live target", r.definition);
     }
 
     // Negative 5: a push after the call invalidates the retained stack.
@@ -8904,6 +8933,117 @@ void guard_caller_cleanup_pop_r32() {
                           Reason::PopWithoutPush),
               "caller cleanup push invalidates: second pop fails closed");
         remember("caller cleanup push invalidates", r.definition);
+    }
+
+    // Positive 5: two predecessors reach a join with one caller-cleanup slot
+    // each (from different pushes). All reachable predecessor exits agree on
+    // the slot count and the joined pop target ecx is dead, so the slot can be
+    // consumed as a discard. This is the __setenvp (0x00503F1E) shape.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x85, 0xC0});  // test eax, eax
+        code.push_back(0x75);                   // jne branch block
+        const std::size_t jne_rel_pos = code.size();
+        code.push_back(0x00);
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t jmp_pos = code.size();
+        code.push_back(0xE9);                   // jmp join
+        for (int k = 0; k < 4; ++k) code.push_back(0);
+        const guest_ea branch_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        code[jne_rel_pos] = static_cast<u8>(
+            branch_ea - (kEntry + static_cast<guest_ea>(jne_rel_pos) + 1));
+        push_imm8(code, 0x22);
+        call_direct(code, callee_ea);
+        const guest_ea join_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const u32 rel = static_cast<u32>(
+            join_ea - (kEntry + static_cast<guest_ea>(jmp_pos) + 5));
+        for (int k = 0; k < 4; ++k) {
+            code[jmp_pos + 1 + k] =
+                static_cast<u8>((rel >> (8 * k)) & 0xFFu);
+        }
+        code.insert(code.end(), {0x59, 0xC3});  // join: pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup join dead discard");
+        check(!has_spot_at(r, join_ea, Reason::PopWithoutPush),
+              "caller cleanup join dead discard: joined pop lowered");
+        check(r.definition.find("caller-cleanup discard") !=
+                  std::string::npos,
+              "caller cleanup join dead discard: joined value discarded");
+        remember("caller cleanup join dead discard", r.definition);
+    }
+
+    // Negative 6: the two predecessors disagree on the caller-cleanup slot
+    // count (one vs zero). The join must not propagate either stack, so the
+    // joined pop fails closed with PopWithoutPush.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x85, 0xC0});  // test eax, eax
+        code.push_back(0x75);                   // jne unbalanced block
+        const std::size_t jne_rel_pos = code.size();
+        code.push_back(0x00);
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t jmp_pos = code.size();
+        code.push_back(0xE9);                   // jmp join
+        for (int k = 0; k < 4; ++k) code.push_back(0);
+        const guest_ea branch_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        code[jne_rel_pos] = static_cast<u8>(
+            branch_ea - (kEntry + static_cast<guest_ea>(jne_rel_pos) + 1));
+        code.insert(code.end(), {0x33, 0xC0});  // xor eax, eax (no cleanup)
+        const guest_ea join_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const u32 rel = static_cast<u32>(
+            join_ea - (kEntry + static_cast<guest_ea>(jmp_pos) + 5));
+        for (int k = 0; k < 4; ++k) {
+            code[jmp_pos + 1 + k] =
+                static_cast<u8>((rel >> (8 * k)) & 0xFFu);
+        }
+        code.insert(code.end(), {0x59, 0xC3});  // join: pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(has_spot_at(r, join_ea, Reason::PopWithoutPush),
+              "caller cleanup unbalanced join: pop fails closed");
+        check(r.definition.find("caller-cleanup discard") ==
+                  std::string::npos,
+              "caller cleanup unbalanced join: no discard emitted");
+        remember("caller cleanup unbalanced join", r.definition);
+    }
+
+    // Negative 7: the block-tail `jne` sits at the end of the instruction
+    // range, so its fallthrough has no decoded block and the emitter lowers
+    // it to `emit_fallthrough()`'s implicit `return eax`. The visible branch
+    // target overwrites eax; ignoring that implicit return would call the
+    // `pop eax` dead and discard it, returning the call result instead of the
+    // popped stack value. The dead-value proof must fail closed.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        jmp_direct(code, kEntry + 0x0012u);  // jmp B
+        // K: mov eax, 0; ret  (overwrites the pop target)
+        code.insert(code.end(), {0xB8, 0x00, 0x00, 0x00, 0x00, 0xC3});
+        // B: pop eax; test ecx, ecx; jne K  (last instruction in the range)
+        code.insert(code.end(), {0x58, 0x85, 0xC9, 0x75, 0xF5});
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(has_spot_at(r, kEntry + 0x0012u, Reason::PopWithoutPush),
+              "caller cleanup implicit fallthrough return: pop eax fails "
+              "closed");
+        check(r.definition.find("caller-cleanup discard") ==
+                  std::string::npos,
+              "caller cleanup implicit fallthrough return: no discard emitted");
+        remember("caller cleanup implicit fallthrough return", r.definition);
     }
 }
 
@@ -10362,6 +10502,204 @@ void guard_frame_buffer_layout() {
     }
 }
 
+// Dynamic indexed [ebp + index*scale + disp] frame accesses share the
+// contiguous frame_buf with fixed [ebp-d] accesses and compute their offset
+// through the runtime-checked rt::frame_indexed_offset helper.  Malformed
+// forms (disp>=0, frameless, non-clean, index=EBP, FS/GS) remain fail-closed.
+void guard_frame_indexed_buffer() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    // H1: only an indexed read, no fixed LEA: still selects frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed h1");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed h1: indexed-only enables frame_buf");
+        check(has(r,
+                  "rt::frame_rd32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h1: read uses checked indexed offset");
+        check(has(r,
+                  "rt::frame_indexed_offset(0x00000020u, ecx, "
+                  "static_cast<std::int32_t>(0xfffffff0u), 0x00000004u, "
+                  "0x00000004u)"),
+              "frame indexed h1: index/scale/disp/width arguments");
+        check(!has(r, "rt::frame_rd32(frame_buf, 0x"),
+              "frame indexed h1: no unchecked constant frame_rd32");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed h1: no scalar promotion / FrameScope");
+        remember("frame indexed h1", r.definition);
+    }
+    // H2: 8/16/32-bit writes and an indexed RMW all reuse the helper.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x88, 0x44,
+                      0x8D, 0xF0, 0x66, 0x89, 0x44, 0x8D, 0xF0, 0x89,
+                      0x44, 0x8D, 0xF0, 0xFF, 0x44, 0x8D, 0xF0, 0xC9,
+                      0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed h2");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed h2: frame_buf declaration");
+        check(has(r, "rt::frame_wr8(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h2: 8-bit write uses helper");
+        check(has(r, "rt::frame_wr16(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h2: 16-bit write uses helper");
+        check(has(r, "rt::frame_wr32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h2: 32-bit write uses helper");
+        check(has(r, "rt::frame_rd32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h2: RMW read uses helper");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed h2: no scalar promotion / FrameScope");
+        remember("frame indexed h2", r.definition);
+    }
+    // H3: fixed LEA and indexed access coexist in the same frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x45,
+                      0xE0, 0x8B, 0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed h3");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed h3: frame_buf declaration");
+        check(has(r, "rt::addr32(&frame_buf[0x0])"),
+              "frame indexed h3: fixed LEA still maps to frame_buf");
+        check(has(r,
+                  "rt::frame_rd32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed h3: indexed read uses helper");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed h3: no scalar promotion / FrameScope");
+        remember("frame indexed h3", r.definition);
+    }
+    // H3b: an indexed LEA in the same function as an indexed read is lowered
+    // through the checked pointer-only indexed offset and shares frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x8D, 0xF0, 0x8D, 0x4C, 0x8D, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed h3b");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};") &&
+                  has(r, "rt::frame_rd32(frame_buf, "
+                         "rt::frame_indexed_offset("),
+              "frame indexed h3b: indexed memory still uses frame_buf");
+        check(has(r,
+                  "ecx = rt::addr32(&frame_buf["
+                  "rt::frame_indexed_offset(0x00000020u, ecx, "
+                  "static_cast<std::int32_t>(0xfffffffcu), 0x00000004u, "
+                  "0x00000000u)]);"),
+              "frame indexed h3b: indexed LEA uses pointer-only offset");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed h3b: no scalar promotion / FrameScope");
+        remember("frame indexed h3b", r.definition);
+    }
+    // H4: x87 indexed memory load/store.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0xD9, 0xE8,
+                      0xD9, 0x5C, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed x87 store");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed x87 store: frame_buf declaration");
+        check(has(r, "rt::frame_wr32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed x87 store: fstp uses helper");
+        check(!has(r, "rt::frame_base()") && !has(r, "FrameScope"),
+              "frame indexed x87 store: no frame_base / FrameScope");
+        remember("frame indexed x87 store", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0xD9, 0x44,
+                      0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed x87 load");
+        check(has(r,
+                  "std::bit_cast<float>(rt::frame_rd32(frame_buf, "
+                  "rt::frame_indexed_offset("),
+              "frame indexed x87 load: fld uses helper");
+        remember("frame indexed x87 load", r.definition);
+    }
+    // MMX 64-bit indexed access also goes through the same checked helper.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x0F, 0x6F,
+                      0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed mmx load");
+        check(has(r, "rt::frame_rd64(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed mmx load: uses helper");
+        remember("frame indexed mmx load", r.definition);
+    }
+    // H5: fail-closed regressions.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x8D, 0x08, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::FrameIndexed),
+              "frame indexed disp>=0: stays FrameIndexed");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed disp>=0: no frame_buf / helper");
+        remember("frame indexed disp>=0 manual", r.definition);
+    }
+    {
+        const BodyAbiFacts frameless =
+            make_facts(BodyFrameKind::Frameless);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x44, 0x8D, 0xFC, 0xC3}), frameless, abi);
+        check(has_spot_at(r, kEntry, Reason::FrameIndexed),
+              "frame indexed frameless: stays FrameIndexed");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed frameless: no frame_buf / helper");
+        remember("frame indexed frameless manual", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xE8,
+                      0x8B, 0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 8, Reason::FrameIndexed),
+              "frame indexed non-clean: stays FrameIndexed");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed non-clean: no frame_buf / helper");
+        remember("frame indexed non-clean manual", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x68, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::FrameIndexed),
+              "frame indexed index=EBP: stays FrameIndexed");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed index=EBP: no frame_buf / helper");
+        remember("frame indexed index=ebp manual", r.definition);
+    }
+    for (const unsigned prefix : {0x64u, 0x65u}) {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, prefix, 0x8B,
+                      0x44, 0x4D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        const std::string seg = prefix == 0x64u ? "fs" : "gs";
+        check(has_spot_at(r, kEntry + 6, Reason::FrameIndexed),
+              "frame indexed " + seg + ": stays FrameIndexed");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset") &&
+                  !has(r, "rt::" + seg + "_"),
+              "frame indexed " + seg + ": no frame_buf / helper");
+        remember("frame indexed " + seg + " manual", r.definition);
+    }
+}
+
 // Every mergeable [ebp-d] local slot becomes a real C++ local
 // (local_<hex>) declared before all labels, with no FrameScope / frame_base
 // left. Mixed 8/16/32-bit accesses merge with the same masks as argN /
@@ -10478,8 +10816,9 @@ void guard_local_promotion() {
 // Fixed local / stack-argument LEAs lower to the address of the promoted C++
 // local / parameter: rt::addr32(&local_<hex>) and rt::addr32(&argN), with the
 // sub-byte displacement added when the slot byte is offset. Stack arguments
-// stay C++ parameters (no entry spill). Indexed EBP, the [ebp+0..7] gap,
-// ESP-relative LEAs and unrecognized frames stay ArgAddressTaken fail-closed.
+// stay C++ parameters (no entry spill). Indexed EBP with clean frame_buf mode
+// is handled by guard_frame_indexed_lea; the [ebp+0..7] gap, ESP-relative LEAs,
+// empty (D==0) frames and unrecognized frames stay ArgAddressTaken fail-closed.
 void guard_frame_lea_lowering() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
     const auto has = [](const EmitResult& r, const std::string& text) {
@@ -10585,13 +10924,20 @@ void guard_frame_lea_lowering() {
         check(has_spot(esp, Reason::ArgAddressTaken),
               "frame lea esp: ArgAddressTaken fail-closed");
         remember("frame lea esp", esp.definition);
-        const EmitResult indexed = emit_bytes(
+        // Clean but empty frame (P=A=0 => D=0): the indexed LEA still stays
+        // fail-closed and must not fabricate a zero-sized frame_buf.
+        const EmitResult indexed_empty = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x44, 0x8D, 0xFC, 0xC9,
                       0xC3}),
             facts, abi);
-        check(has_spot(indexed, Reason::ArgAddressTaken),
-              "frame lea indexed: ArgAddressTaken fail-closed");
-        remember("frame lea indexed", indexed.definition);
+        check(has_spot(indexed_empty, Reason::ArgAddressTaken),
+              "frame lea indexed empty frame: ArgAddressTaken fail-closed");
+        check(indexed_empty.definition.find("frame_buf") ==
+                      std::string::npos &&
+                  indexed_empty.definition.find("frame_indexed_offset") ==
+                      std::string::npos,
+              "frame lea indexed empty frame: no frame_buf / helper");
+        remember("frame lea indexed empty frame", indexed_empty.definition);
         const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
         const EmitResult unknown = emit_bytes(
             bytes_of({0x8D, 0x45, 0xF0, 0xC3}), frameless, abi);
@@ -10600,6 +10946,158 @@ void guard_frame_lea_lowering() {
         check(unknown.definition.find("rt::addr32") == std::string::npos,
               "frame lea unrecognized frame: no addr32 emitted");
         remember("frame lea unrecognized", unknown.definition);
+    }
+}
+
+// Indexed EBP LEA in a clean, non-empty frame_buf function lowers to
+// rt::addr32(&frame_buf[rt::frame_indexed_offset(D, idx, disp, scale, 0)]).
+// The width-0 argument marks a pointer-only computation.  Every indexed LEA
+// whose form is not a clean negative-displacement GPR32 base=EBP access stays
+// ArgAddressTaken fail-closed: disp>=0, index=EBP, ESP base, FS/GS, non-clean
+// frames and frameless bodies never enter the frame_buf path.
+void guard_frame_indexed_lea() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    // Only an indexed LEA (no fixed LEA, no indexed memory access) selects
+    // frame_buf as long as the function has a non-empty frame.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed lea only");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed lea only: indexed LEA enables frame_buf");
+        check(has(r,
+                  "eax = rt::addr32(&frame_buf["
+                  "rt::frame_indexed_offset(0x00000020u, ecx, "
+                  "static_cast<std::int32_t>(0xfffffff0u), 0x00000004u, "
+                  "0x00000000u)]);"),
+              "frame indexed lea only: checked pointer-only address");
+        check(!has_spot(r, Reason::ArgAddressTaken) &&
+                  !has_spot(r, Reason::FrameIndexed),
+              "frame indexed lea only: no manual spots");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed lea only: no scalar promotion / FrameScope");
+        remember("frame indexed lea only", r.definition);
+    }
+    // An indexed LEA and a fixed [ebp-d] LEA coexist in the same frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x45,
+                      0xE0, 0x8D, 0x54, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed lea fixed coexist");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed lea fixed coexist: frame_buf declaration");
+        check(has(r, "eax = rt::addr32(&frame_buf[0x0]);"),
+              "frame indexed lea fixed coexist: fixed LEA still maps to buffer");
+        check(has(r,
+                  "edx = rt::addr32(&frame_buf["
+                  "rt::frame_indexed_offset(0x00000020u, ecx, "
+                  "static_cast<std::int32_t>(0xfffffff0u), 0x00000004u, "
+                  "0x00000000u)]);"),
+              "frame indexed lea fixed coexist: indexed LEA address");
+        check(!has(r, "local_") && !has(r, "FrameScope") &&
+                  !has(r, "rt::frame_base()"),
+              "frame indexed lea fixed coexist: no scalar promotion / FrameScope");
+        remember("frame indexed lea fixed coexist", r.definition);
+    }
+    // scale=1 with a disp32 (the 0x004F38F6 multi-byte-string shape).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x81, 0xEC, 0x10, 0x01, 0x00,
+                      0x00, 0x8D, 0x94, 0x0D, 0xFC, 0xFE, 0xFF, 0xFF,
+                      0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame indexed lea scale1");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x110] = {};"),
+              "frame indexed lea scale1: frame_buf declaration");
+        check(has(r,
+                  "edx = rt::addr32(&frame_buf["
+                  "rt::frame_indexed_offset(0x00000110u, ecx, "
+                  "static_cast<std::int32_t>(0xfffffefcu), 0x00000001u, "
+                  "0x00000000u)]);"),
+              "frame indexed lea scale1: scale=1 disp32 arguments");
+        remember("frame indexed lea scale1", r.definition);
+    }
+    // disp >= 0 stays ArgAddressTaken.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0x8D, 0x08, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "frame indexed lea disp>=0: stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed lea disp>=0: no frame_buf / helper");
+        remember("frame indexed lea disp>=0 manual", r.definition);
+    }
+    // index=EBP stays ArgAddressTaken.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0xAD, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "frame indexed lea index=ebp: stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed lea index=ebp: no frame_buf / helper");
+        remember("frame indexed lea index=ebp manual", r.definition);
+    }
+    // ESP as the base register stays ArgAddressTaken.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0x8C, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "frame indexed lea esp base: stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed lea esp base: no frame_buf / helper");
+        remember("frame indexed lea esp base manual", r.definition);
+    }
+    // FS/GS prefixes stay ArgAddressTaken and never reach segment helpers.
+    for (const unsigned prefix : {0x64u, 0x65u}) {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, prefix, 0x8D,
+                      0x44, 0x8D, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        const std::string seg = prefix == 0x64u ? "fs" : "gs";
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "frame indexed lea " + seg + ": stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset") &&
+                  !has(r, "rt::" + seg + "_"),
+              "frame indexed lea " + seg + ": no frame_buf / helper");
+        remember("frame indexed lea " + seg + " manual", r.definition);
+    }
+    // A bare EBP read makes the frame non-clean: indexed LEA stays fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xE8,
+                      0x8D, 0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 8, Reason::ArgAddressTaken),
+              "frame indexed lea non-clean: stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed lea non-clean: no frame_buf / helper");
+        remember("frame indexed lea non-clean manual", r.definition);
+    }
+    // Frameless body: no frame exists to map the indexed LEA onto.
+    {
+        const BodyAbiFacts frameless =
+            make_facts(BodyFrameKind::Frameless);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8D, 0x44, 0x8D, 0xFC, 0xC3}), frameless, abi);
+        check(has_spot_at(r, kEntry, Reason::ArgAddressTaken),
+              "frame indexed lea frameless: stays ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "frame indexed lea frameless: no frame_buf / helper");
+        remember("frame indexed lea frameless manual", r.definition);
     }
 }
 
@@ -10847,6 +11345,107 @@ void guard_manual_trap_emission() {
     }
 }
 
+// int3 is a legal noreturn terminal instruction: the unified decoder and
+// validator accept the one-byte CC breakpoint, the CFG ends its block with no
+// fallthrough, and the body emitter lowers it to a loud rt::trap without a
+// manual placeholder.
+void guard_int3_terminal_trap() {
+    {
+        const std::vector<u8> cc = bytes_of({0xCC});
+        const DecodeResult decoded = decode_instruction(
+            std::span<const u8>(cc.data(), cc.size()), kEntry);
+        check(decoded.ok(), "int3 terminal: synthetic CC decodes");
+        if (decoded.ok()) {
+            check(decoded.insn->op == Op::Int3 &&
+                      decoded.insn->flow == FlowClass::Trap,
+                  "int3 terminal: decode maps CC to Op::Int3/FlowClass::Trap");
+            ValidatedInsn validated;
+            Diagnostic diagnostic;
+            const bool accepted =
+                validate_instruction(*decoded.insn, &validated, &diagnostic,
+                                     "synthetic");
+            check(accepted, "int3 terminal: validator accepts the terminal CC");
+            check(validated.structure == StructuralKind::None,
+                  "int3 terminal: no legacy structural role");
+        }
+    }
+    {
+        // Standard frame: jns normal epilogue; the error path ends in int3.
+        // 55 89e5       push ebp; mov ebp,esp
+        // 85c0          test eax,eax
+        // 7901          jns +1 (to pop ebp; ret at 0x401008)
+        // cc            int3
+        // 5d c3         pop ebp; ret
+        const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x85, 0xC0, 0x79, 0x01,
+                      0xCC, 0x5D, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "int3 terminal");
+        check(!r.whole_reason.has_value(),
+              "int3 terminal: not a whole-function manual fallback");
+        check(r.definition.find("rt::trap(0x000000ccu);") != std::string::npos,
+              "int3 terminal: emits rt::trap(0xCC)");
+        check(r.definition.find("rt::manual_trap") == std::string::npos &&
+                  r.definition.find("// MANUAL @") == std::string::npos,
+              "int3 terminal: no manual placeholder or marker");
+        check(std::find(r.notes.begin(), r.notes.end(),
+                        "fallthrough_return") == r.notes.end(),
+              "int3 terminal: trap block does not fall through to the epilogue");
+        remember("int3 terminal", r.definition);
+    }
+}
+
+// 33b) Trap terminal semantics in the save-pair proof and the pending-push
+// diagnostics: a reachable int3 branch is a noreturn terminal (it must not
+// withdraw a callee-save pair proven on the normal path), and argument pushes
+// left pending in a trap block are dead state (no PushCrossBlock manual spot).
+void guard_trap_save_pairs_and_pending() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+
+    // Positive 1: push ebx; test eax,eax; jne normal; xor eax,eax; int3;
+    // normal: pop ebx; ret. Before the Trap route fix the int3 path rejected
+    // the ebx save-pair candidate (it never reaches the restore).
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.eax = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x53, 0x85, 0xC0, 0x75, 0x03, 0x33, 0xC0, 0xCC,
+                      0x5B, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "trap save pair");
+        check(r.definition.find("rt::trap(0x000000ccu);") != std::string::npos,
+              "trap save pair: int3 branch emits the runtime trap");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "trap save pair: pop ebx is a structural save restore");
+        check(r.definition.find("ebx = p") == std::string::npos,
+              "trap save pair: push ebx is not a pending argument");
+        check(!has_spot(r, Reason::PopWithoutPush) &&
+                  !has_spot(r, Reason::PushCrossBlock),
+              "trap save pair: no pop/push manual spot");
+        remember("trap save pair", r.definition);
+    }
+
+    // Positive 2: the trap block itself leaves an argument push pending after
+    // the noreturn trap. That stack is unobservable and must be dropped without
+    // a PushCrossBlock spot on the dead push.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.eax = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x75, 0x02, 0x50, 0xCC, 0x33, 0xC0,
+                      0xC3}),
+            frameless, abi);
+        require_no_manual(r, "trap block pending push");
+        check(r.definition.find("rt::trap(0x000000ccu);") != std::string::npos,
+              "trap block pending push: int3 emits the runtime trap");
+        check(!has_spot_at(r, kEntry + 4, Reason::PushCrossBlock),
+              "trap block pending push: no PushCrossBlock on the dead push");
+        remember("trap block pending push", r.definition);
+    }
+}
+
 // 34) S2c R1 + R2: a target-known stdcall consumes only the top `slots`
 // pending pushes (pre-positioned outer args remain), and an earlier call in
 // the same block defines EAX for the following indirect call.
@@ -10918,6 +11517,116 @@ void guard_s2c_r1_r2_prepositioned_args() {
                   has_spot_at(r, kEntry + 6, Reason::CallArgsUnconsumed),
               "s2c R1: leftover pre-positioned push still reported");
         remember("s2c R1 leftover push reported", r.definition);
+    }
+}
+
+// 34b) A target-resolved live indirect cdecl call (CleanupOwner::Caller,
+// ret_imm == 0) leaves its consumed argument pushes on the guest stack and
+// must register them as caller-cleanup slots, exactly like a direct call.
+// Without those slots the following `pop ecx` falls into PopWithoutPush.
+void guard_indirect_caller_cleanup_slots() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.cleanup = CleanupOwner::Caller;
+    callee_abi.ret_imm_bytes = 0;
+    callee_abi.ret_imm_unique = true;
+    callee_abi.return_kind = ReturnKind::U32;
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    callee_abi.stack_params = {arg0};
+    callee_abi.stack_offsets = {0};
+
+    GuardTargets targets;
+    targets.abs_slots.push_back(EmitAbsSlot{0x00600040u, 0x00402040u});
+    targets.abis.push_back(EmitAbiEntry{0x00402040u, &callee_abi, false});
+    const EmitTargetIndex target_index = targets.target();
+    const EmitIndex index = targets.index();
+
+    // 6a 2A        push 0x2A
+    // FF 15 40 00 60 00  call dword ptr [0x00600040] -> 0x00402040
+    // 59           pop ecx   (caller-cleanup slot)
+    // C3           ret
+    const std::vector<u8> code = bytes_of(
+        {0x6A, 0x2A, 0xFF, 0x15, 0x40, 0x00, 0x60, 0x00, 0x59, 0xC3});
+    const EmitResult r = emit_bytes(code, facts, caller_abi, &index, false,
+                                    true, {}, {}, &target_index);
+    require_no_manual(r, "indirect caller cleanup pop ecx");
+    check(has_spot_at(r, kEntry + 8, Reason::PopWithoutPush) == false,
+          "indirect caller cleanup: pop ecx is not PopWithoutPush");
+    check(r.definition.find(
+              "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*arg0*/)>("
+              "rt::rd32(0x00600040u))(p0);") != std::string::npos,
+          "indirect caller cleanup: typed cdecl call emitted");
+    check(r.definition.find("ecx = p0;") != std::string::npos,
+          "indirect caller cleanup: ecx takes the consumed push snapshot");
+    check(r.indirect.size() == 1 &&
+              r.indirect[0].status == IndirectStatus::AutoInferred &&
+              r.indirect[0].stack_args == 1 &&
+              r.indirect[0].target_resolution ==
+                  TargetResolution::GroupFunction,
+          "indirect caller cleanup: target-resolved live record");
+    remember("indirect caller cleanup pop ecx", r.definition);
+
+    // Surplus pending negative: three pushes with a two-slot cdecl call leave
+    // one surplus push below the two arguments. The call must not build
+    // cleanup slots from a mixed pending+cleanup state: the following pop edx
+    // has to fail closed instead of silently reading p2 as a wrong value.
+    {
+        BodyAbiResolution surplus_callee = make_abi();
+        surplus_callee.cleanup = CleanupOwner::Caller;
+        surplus_callee.ret_imm_bytes = 0;
+        surplus_callee.ret_imm_unique = true;
+        surplus_callee.return_kind = ReturnKind::U32;
+        BodyStackArg a0;
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1;
+        a1.stack_off = 4;
+        a1.width_bits = 32;
+        surplus_callee.stack_params = {a0, a1};
+        surplus_callee.stack_offsets = {0, 4};
+
+        GuardTargets surplus_targets;
+        surplus_targets.abs_slots.push_back(
+            EmitAbsSlot{0x00600040u, 0x00402040u});
+        surplus_targets.abis.push_back(
+            EmitAbiEntry{0x00402040u, &surplus_callee, false});
+        const EmitTargetIndex surplus_target_index =
+            surplus_targets.target();
+        const EmitIndex surplus_index = surplus_targets.index();
+
+        // 6A 11 / 6A 22 / 6A 33  push A, B, C
+        // FF 15 40 00 60 00      call [0x00600040] -> cdecl slots=2
+        // 59                     pop ecx
+        // 5A                     pop edx
+        // C3                     ret
+        const std::vector<u8> surplus_code = bytes_of(
+            {0x6A, 0x11, 0x6A, 0x22, 0x6A, 0x33,
+             0xFF, 0x15, 0x40, 0x00, 0x60, 0x00,
+             0x59, 0x5A, 0xC3});
+        const EmitResult sr = emit_bytes(
+            surplus_code, facts, caller_abi, &surplus_index, false, true, {},
+            {}, &surplus_target_index);
+        check(has_spot_at(sr, kEntry + 13, Reason::PopWithoutPush),
+              "indirect caller cleanup surplus: pop edx fails closed");
+        check(sr.definition.find("edx = p2;") == std::string::npos &&
+                  sr.definition.find("edx = p1;") == std::string::npos,
+              "indirect caller cleanup surplus: pop edx has no wrong cleanup "
+              "assignment");
+        check(has_spot_at(sr, kEntry + 6,
+                          Reason::IndirectTargetArgsMismatch) &&
+                  sr.definition.find("rt::resolve_fn<") == std::string::npos,
+              "indirect caller cleanup surplus: surplus call fails closed");
+        check(sr.indirect.size() == 1 &&
+                  sr.indirect[0].status ==
+                      IndirectStatus::ManualUnsupported &&
+                  sr.indirect[0].reason ==
+                      Reason::IndirectTargetArgsMismatch &&
+                  sr.indirect[0].stack_args == 2,
+              "indirect caller cleanup surplus: manual mismatch record");
+        remember("indirect caller cleanup surplus", sr.definition);
     }
 }
 
@@ -13126,11 +13835,16 @@ int main() {
     guard_x87_height_fail_closed();
     guard_frame_scope_emission();
     guard_frame_buffer_layout();
+    guard_frame_indexed_buffer();
     guard_local_promotion();
     guard_frame_lea_lowering();
+    guard_frame_indexed_lea();
     guard_string_ops();
     guard_manual_trap_emission();
+    guard_int3_terminal_trap();
+    guard_trap_save_pairs_and_pending();
     guard_s2c_r1_r2_prepositioned_args();
+    guard_indirect_caller_cleanup_slots();
     guard_intra_function_local_call();
     guard_indirect_com_abi_shapes();
     guard_cxx_frame_handler3_tail();

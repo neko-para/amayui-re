@@ -1,0 +1,178 @@
+// Hand-written host ("host_override") body for the MSVC CRT image-section
+// predicate:
+//   __IsNonwritableInCurrentImage  0x00505240
+//     (unsigned char const* pTarget) -> int (u32 EAX)
+// and for the CRT initializer-table walker:
+//   __initterm_e  0x004EE130
+//     (int (__cdecl* const* pfbegin, int (__cdecl* const* pfend)) -> int
+//
+// The guest function validates the fixed AGE.EXE image at 0x00400000, resolves
+// pTarget - ImageBase through the section table, and returns whether the
+// section was found.  cdecl: one 32-bit stack argument, caller cleanup, EAX
+// result.  Every header and section-table read goes through the checked
+// MemoryArena helpers, so an invalid image or pointer returns 0 rather than
+// faulting.
+//
+// Byte-faithful note: the original instructions at 0x005052AA / 0x005052AD are
+// `shr eax, 0x1F` followed by `mov eax, 1` (raw bytes 8b 40 24 c1 e8 1f
+// b8 01 00 00 00 at 0x005052A7).  The `mov eax, 1` overwrites the writable-bit
+// shift result, so the real function returns 1 whenever a section matches --
+// IMAGE_SCN_MEM_WRITE does not affect the result.  This body keeps that exact
+// byte-level behavior (guard anchor: 0x005052A7).
+
+#include "functions.hpp"
+#include "runtime/age_engine_generated_runtime.hpp"
+#include "runtime/os_state.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+namespace age::generated {
+namespace {
+
+using ::age::runtime::MemoryArena;
+
+constexpr std::uint32_t kImageBase = 0x00400000u;
+constexpr std::uint16_t kDosMagic = 0x5A4Du;        // "MZ"
+constexpr std::uint32_t kPeSignature = 0x00004550u; // "PE\0\0"
+constexpr std::uint16_t kPe32Magic = 0x010Bu;
+constexpr std::uint32_t kSectionHeaderSize = 40u;
+constexpr std::uint32_t kSectionVirtualSizeOffset = 0x08u;
+constexpr std::uint32_t kSectionVirtualAddressOffset = 0x0Cu;
+
+// Reads through the checked guest-memory helpers; false when the header RVA
+// does not wrap into the image base, is unmapped, or is unreadable.
+bool read_header_u16(const MemoryArena& memory, std::uint32_t rva,
+                     std::uint16_t* out) {
+    if (rva > 0xFFFFFFFFu - kImageBase) return false;
+    const auto value = memory.rd16(kImageBase + rva);
+    if (!value.has_value()) return false;
+    *out = *value;
+    return true;
+}
+
+bool read_header_u32(const MemoryArena& memory, std::uint32_t rva,
+                     std::uint32_t* out) {
+    if (rva > 0xFFFFFFFFu - kImageBase) return false;
+    const auto value = memory.rd32(kImageBase + rva);
+    if (!value.has_value()) return false;
+    *out = *value;
+    return true;
+}
+
+// Mirrors __ValidateImageBase (0x005051B0): DOS magic, PE signature at
+// e_lfanew, and OptionalHeader.Magic == PE32 (0x10B).
+bool validate_image_base(const MemoryArena& memory) {
+    std::uint16_t dos_magic = 0;
+    if (!read_header_u16(memory, 0x00u, &dos_magic) ||
+        dos_magic != kDosMagic) {
+        return false;
+    }
+    std::uint32_t pe_rva = 0;
+    if (!read_header_u32(memory, 0x3Cu, &pe_rva)) return false;
+    std::uint32_t signature = 0;
+    if (!read_header_u32(memory, pe_rva, &signature) ||
+        signature != kPeSignature) {
+        return false;
+    }
+    if (pe_rva > 0xFFFFFFFFu - 0x18u) return false;
+    std::uint16_t optional_magic = 0;
+    if (!read_header_u16(memory, pe_rva + 0x18u, &optional_magic) ||
+        optional_magic != kPe32Magic) {
+        return false;
+    }
+    return true;
+}
+
+// Mirrors __FindPESection (0x005051F0): section headers start at
+// nt_headers + 0x18 + SizeOfOptionalHeader and match on the unsigned 32-bit
+// range [VirtualAddress, VirtualAddress + VirtualSize).  The guest code uses
+// 32-bit additions, so the range test below keeps that wrap behavior.
+bool rva_in_section(const MemoryArena& memory, std::uint32_t rva) {
+    std::uint32_t pe_rva = 0;
+    if (!read_header_u32(memory, 0x3Cu, &pe_rva)) return false;
+    if (pe_rva > 0xFFFFFFFFu - 0x18u) return false;
+    std::uint16_t section_count = 0;
+    if (!read_header_u16(memory, pe_rva + 0x06u, &section_count)) return false;
+    std::uint16_t optional_size = 0;
+    if (!read_header_u16(memory, pe_rva + 0x14u, &optional_size)) return false;
+
+    const std::uint64_t table_rva64 =
+        static_cast<std::uint64_t>(pe_rva) + 0x18u + optional_size;
+    if (table_rva64 > 0xFFFFFFFFull) return false;
+    const std::uint64_t table_rva = table_rva64;
+
+    for (std::uint32_t index = 0; index < section_count; ++index) {
+        const std::uint64_t header_rva64 =
+            table_rva + static_cast<std::uint64_t>(index) * kSectionHeaderSize;
+        if (header_rva64 > 0xFFFFFFFFull - 0x10u) return false;
+        const std::uint32_t header_rva = static_cast<std::uint32_t>(header_rva64);
+        std::uint32_t virtual_size = 0;
+        std::uint32_t virtual_address = 0;
+        if (!read_header_u32(memory, header_rva + kSectionVirtualSizeOffset,
+                             &virtual_size) ||
+            !read_header_u32(memory,
+                             header_rva + kSectionVirtualAddressOffset,
+                             &virtual_address)) {
+            return false;
+        }
+        const std::uint32_t section_end = virtual_address + virtual_size;
+        if (rva >= virtual_address && rva < section_end) return true;
+    }
+    return false;
+}
+
+std::uint32_t is_nonwritable_in_current_image(std::uint32_t p_target) {
+    if (p_target < kImageBase) return 0u;
+    const MemoryArena& memory = ::age::runtime::current_process().memory();
+    if (!validate_image_base(memory)) return 0u;
+    // The guest body applies `shr eax, 0x1F` to Characteristics and then
+    // unconditionally overwrites EAX with 1 (0x005052AD); a matching section
+    // therefore always returns 1 regardless of IMAGE_SCN_MEM_WRITE.
+    if (!rva_in_section(memory, p_target - kImageBase)) return 0u;
+    return 1u;
+}
+
+// Mirrors __initterm_e (0x004EE130): walk the 4-byte slots in
+// [pf_begin, pf_end), skip null slots, call each non-null `u32 (void)` entry
+// and stop at the first non-zero result.  The guest loop tests `cur < pf_end`
+// with 32-bit pointer arithmetic; this keeps the same increment/wrap shape.
+// A guest read fault has no guest exception channel here, so it aborts loudly
+// with the faulting slot address instead of silently treating it as null.
+std::uint32_t initterm_e(std::uint32_t pf_begin, std::uint32_t pf_end) {
+    const MemoryArena& memory = ::age::runtime::current_process().memory();
+    std::uint32_t ret = 0u;
+    for (std::uint32_t cur = pf_begin; cur < pf_end && ret == 0u;
+         cur += 4u) {
+        const auto fn_ea = memory.rd32(cur);
+        if (!fn_ea.has_value()) {
+            std::fprintf(stderr,
+                         "age-engine host_fn __initterm_e: unreadable guest "
+                         "pointer slot at 0x%08X\n",
+                         static_cast<unsigned>(cur));
+            std::fflush(stderr);
+            std::abort();
+        }
+        if (*fn_ea != 0u) {
+            auto fn = ::age::runtime::dynamic_dispatch::resolve_fn<
+                std::uint32_t()>(*fn_ea);
+            ret = fn();
+        }
+    }
+    return ret;
+}
+
+}  // namespace
+
+std::uint32_t guest_fn_00505240(std::uint32_t arg0) {
+    // __IsNonwritableInCurrentImage(unsigned char* pTarget)
+    return is_nonwritable_in_current_image(arg0);
+}
+
+std::uint32_t guest_fn_004EE130(std::uint32_t arg0, std::uint32_t arg1) {
+    // __initterm_e(int (__cdecl** pfbegin, int (__cdecl** pfend))
+    return initterm_e(arg0, arg1);
+}
+
+}  // namespace age::generated

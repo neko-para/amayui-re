@@ -500,7 +500,8 @@ bool same_block_write(const std::vector<DecodedInsn>& insns,
         }
         if (insn.flow == FlowClass::Jump || insn.flow == FlowClass::Conditional ||
             insn.flow == FlowClass::Return ||
-            insn.flow == FlowClass::Unsupported) {
+            insn.flow == FlowClass::Unsupported ||
+            insn.flow == FlowClass::Trap) {
             break;
         }
         if ((explicit_writes[j] & reg_mask) != 0) {
@@ -774,7 +775,8 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         if (i + 1 < insns.size() &&
             (insn.flow == FlowClass::Conditional ||
              insn.flow == FlowClass::Jump || insn.flow == FlowClass::Return ||
-             insn.flow == FlowClass::Unsupported)) {
+             insn.flow == FlowClass::Unsupported ||
+             insn.flow == FlowClass::Trap)) {
             block_starts.insert(insns[i + 1].ea);
         }
     }
@@ -1086,6 +1088,7 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             }
             case FlowClass::Return:
             case FlowClass::Unsupported:
+            case FlowClass::Trap:
                 break;
         }
     }
@@ -1463,7 +1466,8 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             if (next.flow == FlowClass::Conditional ||
                 next.flow == FlowClass::Jump ||
                 next.flow == FlowClass::Return ||
-                next.flow == FlowClass::Unsupported) {
+                next.flow == FlowClass::Unsupported ||
+                next.flow == FlowClass::Trap) {
                 break;
             }
         }

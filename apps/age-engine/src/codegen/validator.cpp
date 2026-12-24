@@ -1794,6 +1794,17 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             direct();
             break;
         }
+        case Op::Int3: {
+            if (insn.operand_count != 0 || insn.length != 1 ||
+                insn.raw[0] != 0xCCu || insn.flow != FlowClass::Trap) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "only the one-byte CC int3 breakpoint is "
+                                  "accepted");
+            }
+            result.role = InsnRole::Structural;
+            result.structure = StructuralKind::None;
+            break;
+        }
         case Op::Unclassified:
         // S2a decode additions: explicitly rejected with the same diagnostic
         // as Unclassified. The shared unified classifier/ABI path must keep

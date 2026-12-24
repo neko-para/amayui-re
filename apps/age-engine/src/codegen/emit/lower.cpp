@@ -1475,6 +1475,29 @@ bool pending_ref_stack_same_with_origins(const std::vector<PendingRef>& a,
     return true;
 }
 
+// One caller-cleanup stack slot carried across the CFG. A slot created by a
+// live direct CleanupOwner::Caller call inside the current block keeps the
+// concrete push_index of its argument snapshot. A slot reached through a
+// predecessor is `incoming`: its source may differ at a join (ambiguous), and
+// it is therefore only consumable as a proven-dead discard.
+struct CleanupSlot {
+    std::size_t push_index = kNpos;
+    bool ambiguous = false;
+    bool incoming = false;
+};
+
+bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
+                        const std::vector<CleanupSlot>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].push_index != b[i].push_index ||
+            a[i].ambiguous != b[i].ambiguous) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // How a direct call updates the pending stack model.
 enum class DirectPendingEffect {
     ClearAll,  // old behaviour: drop every pending push (manual/gated/import/
@@ -1641,7 +1664,7 @@ struct Block {
 };
 
 struct MemPlan {
-    enum class Kind { General, StackParam, FrameLocal, Segment };
+    enum class Kind { General, StackParam, FrameLocal, FrameIndexed, Segment };
     bool ok = true;
     Reason reason = Reason::FormUnsupported;
     std::string detail;
@@ -1649,6 +1672,9 @@ struct MemPlan {
     SegOverride segment = SegOverride::None;
     u32 stack_off = 0;
     u32 frame_offset = 0;
+    u8 index_reg = 0;
+    std::int32_t index_disp = 0;
+    u32 index_scale = 1;
     u8 byte_offset = 0;
     bool is_lea = false;
 };
@@ -1668,12 +1694,15 @@ struct PromotedLocalSlot {
 // memory operands are passed by address. `arg_width` is the effective C++
 // parameter width (32 or 64 bits).
 struct X87MemPlan {
-    enum class Kind { General, FrameLocal, StackParam };
+    enum class Kind { General, FrameLocal, FrameIndexed, StackParam };
     bool ok = true;
     Reason reason = Reason::FpOrVector;
     std::string detail;
     Kind kind = Kind::General;
     u32 frame_offset = 0;
+    u8 index_reg = 0;
+    std::int32_t index_disp = 0;
+    u32 index_scale = 1;
     u32 stack_arg_off = 0;
     u8 arg_width = 32;
     u8 shift_bits = 0;
@@ -1983,6 +2012,10 @@ private:
     void plan_frame_usage();
     std::optional<u32> frame_buffer_offset(std::int32_t disp,
                                            u8 width_bits) const;
+    bool is_indexed_frame_form(const DecodedInsn& insn, const MemOperand& mem,
+                               u8 width_bits, bool width64_allowed) const;
+    std::string frame_indexed_offset_expr(u8 index_reg, std::int32_t disp,
+                                          u32 scale, u8 width_bits) const;
     bool classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
                                 u8* byte_offset) const;
     const PromotedLocalSlot* find_promoted_local(std::int32_t disp, u8 width,
@@ -2080,8 +2113,14 @@ private:
 
     // ---- calls / pending ----
     void compute_push_usage();
+    bool register_dead_after(std::size_t index, u8 reg) const;
     bool direct_caller_cleanup_call(
         std::size_t index, const std::vector<PendingRef>& pending) const;
+    // True for a live, target-resolved indirect call whose callee ABI is
+    // caller-cleanup cdecl (ret_imm == 0). The consumed argument pushes stay
+    // on the guest stack and are tracked as CleanupSlots like a direct call.
+    bool indirect_caller_cleanup_call(std::size_t index,
+                                      const IndirectPlan& plan) const;
     void compute_pending_flow();
     void compute_pending_lost_taint(const std::vector<bool>& conflict,
                                     std::vector<bool>& lost) const;
@@ -2246,7 +2285,8 @@ private:
     // later sub/add esp and structural save-pair pushes). frame_access_extent_
     // is A: the maximum fixed [ebp-d] operand depth. frame_bytes_ is
     // D = round_up_16(max(P, A)); frame_buffer_mode_ is set only for a clean
-    // frame_recognized function with at least one fixed [ebp-d] LEA.
+    // frame_recognized function with at least one fixed [ebp-d] LEA or
+    // dynamically indexed [ebp+idx*scale+disp] frame access.
     std::uint64_t prologue_frame_depth_ = 0;
     std::uint64_t frame_access_extent_ = 0;
     std::uint64_t frame_bytes_ = 0;
@@ -2256,6 +2296,10 @@ private:
     // Per Pop instruction: the push_index of the caller-cleanup stack slot it
     // consumes; kNpos when no live direct caller-cleanup call owns it.
     std::vector<std::size_t> caller_cleanup_push_;
+    // Cross-block caller-cleanup slots are pure stack cleanup: their pop target
+    // must be dead, and the value is discarded instead of reading a snapshot
+    // that may come from a different predecessor.
+    std::vector<bool> caller_cleanup_discard_;
     std::vector<bool> push_needed_;
     std::vector<bool> push_cross_;
     std::vector<bool> is_branch_target_;
@@ -2684,6 +2728,7 @@ void Lowerer::plan_frame_usage() {
     if (!frame_recognized()) return;
 
     bool clean = true;
+    bool has_indexed_frame_access = false;
     std::vector<std::pair<std::int32_t, std::uint32_t>> intervals;
     std::vector<std::int32_t> lea_offsets;
     for (std::size_t i = 0; i < insns_.size(); ++i) {
@@ -2721,7 +2766,20 @@ void Lowerer::plan_frame_usage() {
                 mem.has_index && mem.index.cls == RegClass::Gpr32 &&
                 mem.index.index == 4;
             if (base_esp || index_esp) clean = false;
-            if (index_ebp || (base_ebp && mem.has_index)) clean = false;
+            if (index_ebp) clean = false;
+            if (base_ebp && mem.has_index) {
+                const u8 width =
+                    operand.width_bits == 0 ? 32u : operand.width_bits;
+                const bool width64_allowed =
+                    x87 != nullptr || is_mmx_instruction(insn);
+                if (is_indexed_frame_form(insn, mem, width,
+                                          width64_allowed)) {
+                    has_indexed_frame_access = true;
+                    continue;
+                }
+                clean = false;
+                continue;
+            }
             if (!(base_ebp && !mem.has_index && mem.disp < 0)) continue;
             if (mem.disp < std::numeric_limits<std::int32_t>::min()) {
                 clean = false;
@@ -2763,10 +2821,13 @@ void Lowerer::plan_frame_usage() {
                                 frame_access_extent_);
     frame_bytes_ = (extent + 15u) & ~std::uint64_t{15};
 
-    if (clean && !lea_offsets.empty()) {
+    if (clean && frame_bytes_ > 0 &&
+        (!lea_offsets.empty() || has_indexed_frame_access)) {
         // Any fixed [ebp-d] LEA puts the whole function on one contiguous
         // guest frame image: all [ebp-d] accesses (direct, x87, LEA) use
-        // frame_buf, never promoted C++ scalars or FrameScope.
+        // frame_buf, never promoted C++ scalars or FrameScope.  A clean
+        // function with only dynamically indexed [ebp+idx*scale+disp]
+        // accesses uses the same buffer and runtime-checked offsets.
         frame_buffer_mode_ = true;
         return;
     }
@@ -2867,6 +2928,58 @@ std::optional<u32> Lowerer::frame_buffer_offset(std::int32_t disp,
         }
     }
     return static_cast<u32>(frame_bytes_ - d);
+}
+
+// A legal dynamically indexed EBP frame form: [ebp + index*scale + disp]
+// with a 32-bit non-ESP/non-EBP index, a negative int32 displacement and no
+// FS/GS segment override.  Indexed LEA uses the same form with a pointer-only
+// width-0 offset; indirect control-flow targets and non-x87/non-MMX 64-bit
+// widths stay fail-closed.
+bool Lowerer::is_indexed_frame_form(const DecodedInsn& insn,
+                                    const MemOperand& mem, u8 width_bits,
+                                    bool width64_allowed) const {
+    if (insn.op == Op::Call || insn.op == Op::Jmp) {
+        return false;
+    }
+    if (mem.address_width_bits != 32) return false;
+    if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index != 5) {
+        return false;
+    }
+    if (!mem.has_index || mem.index.cls != RegClass::Gpr32 ||
+        mem.index.index >= 8) {
+        return false;
+    }
+    const u8 index = mem.index.index;
+    if (index == 4 || index == 5) return false;
+    if (is_fsgs_segment(insn.seg_override) ||
+        is_fsgs_segment(mem.segment)) {
+        return false;
+    }
+    if (mem.disp >= 0 ||
+        mem.disp < std::numeric_limits<std::int32_t>::min()) {
+        return false;
+    }
+    if (width_bits != 8 && width_bits != 16 && width_bits != 32 &&
+        width_bits != 64) {
+        return false;
+    }
+    if (width_bits == 64 && !width64_allowed) return false;
+    const u32 scale = mem.scale == 0 ? 1 : mem.scale;
+    if (scale != 1 && scale != 2 && scale != 4 && scale != 8) return false;
+    return true;
+}
+
+std::string Lowerer::frame_indexed_offset_expr(u8 index_reg,
+                                               std::int32_t disp, u32 scale,
+                                               u8 width_bits) const {
+    return "rt::frame_indexed_offset(" +
+           hex_u32(static_cast<u32>(frame_bytes_)) + ", " +
+           reg_name(index_reg) + ", " +
+           "static_cast<std::int32_t>(" +
+           hex_u32(static_cast<u32>(disp)) + "), " +
+           hex_u32(scale) + ", " +
+           hex_u32(static_cast<u32>(width_bits / 8u)) + ")";
 }
 
 std::size_t Lowerer::block_for_start(guest_ea ea) const {
@@ -3090,7 +3203,8 @@ bool Lowerer::build_blocks() {
         }
         if (insn.flow == FlowClass::Jump ||
             insn.flow == FlowClass::Conditional ||
-            insn.flow == FlowClass::Return) {
+            insn.flow == FlowClass::Return ||
+            insn.flow == FlowClass::Trap) {
             const guest_ea next_ea =
                 static_cast<guest_ea>(insn.ea + insn.length);
             const auto next = index_by_ea_.find(next_ea);
@@ -3166,6 +3280,8 @@ bool Lowerer::build_blocks() {
                 }
                 break;
             case FlowClass::Return:
+                break;
+            case FlowClass::Trap:
                 break;
             case FlowClass::None:
             case FlowClass::Call:
@@ -5048,6 +5164,12 @@ void Lowerer::recover_save_pairs_by_token() {
                 }
                 case FlowClass::Unsupported:
                     return st.restored;
+                case FlowClass::Trap:
+                    // int3 / rt::trap is a noreturn terminal: this path has no
+                    // observable continuation that still needs the restored
+                    // callee-saved value. A normal exit still has to restore
+                    // on every other path (FlowClass::Return).
+                    return true;
             }
             return false;
         };
@@ -5503,7 +5625,8 @@ bool Lowerer::check_instruction(std::size_t index) {
         // analyze_indirect_calls(), which validates the target form too.
         return true;
     }
-    if (insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret) {
+    if (insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
+        insn.op == Op::Int3) {
         // Control transfers are handled by handle_control (manual branches
         // become explicit spots there).
         if (insn.op == Op::Ret && insn.operand_count > 1) {
@@ -5946,6 +6069,22 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
     const bool index_esp = mem.has_index && mem.index.index == 4;
 
     if (is_lea) {
+        // Indexed LEA computes a pointer only (width_bytes == 0) and reuses
+        // the checked indexed frame offset.  Fail-closed for every form that
+        // is not a clean negative-displacement GPR32 EBP index.
+        if (frame_buffer_mode_ && base_ebp && mem.has_index) {
+            const u8 width_bits =
+                operand.width_bits == 0 ? 32u : operand.width_bits;
+            if (is_indexed_frame_form(insn, mem, width_bits,
+                                      /*width64_allowed=*/false)) {
+                plan.kind = MemPlan::Kind::FrameIndexed;
+                plan.index_reg = mem.index.index;
+                plan.index_disp = static_cast<std::int32_t>(mem.disp);
+                plan.index_scale = mem.scale == 0 ? 1u : mem.scale;
+                plan.is_lea = true;
+                return plan;
+            }
+        }
         // LEA ignores the segment prefix: it computes the offset only.
         if (base_esp || index_esp || index_ebp ||
             (base_ebp && mem.has_index)) {
@@ -6017,7 +6156,24 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
     if (base_esp || index_esp) {
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
     }
-    if (index_ebp || (base_ebp && mem.has_index)) {
+    if (base_ebp && mem.has_index) {
+        const u8 width_bits =
+            operand.width_bits == 0 ? 32u : operand.width_bits;
+        const bool width64_allowed =
+            find_x87_desc(insn.mnemonic) != nullptr ||
+            is_mmx_instruction(insn);
+        if (frame_buffer_mode_ && !index_ebp &&
+            is_indexed_frame_form(insn, mem, width_bits,
+                                  width64_allowed)) {
+            plan.kind = MemPlan::Kind::FrameIndexed;
+            plan.index_reg = mem.index.index;
+            plan.index_disp = static_cast<std::int32_t>(mem.disp);
+            plan.index_scale = mem.scale == 0 ? 1u : mem.scale;
+            return plan;
+        }
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (index_ebp) {
         return fail(Reason::FrameIndexed, "indexed stack-base memory");
     }
     if (base_ebp) {
@@ -6156,7 +6312,20 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     if (base_esp || index_esp) {
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
     }
-    if (index_ebp || (base_ebp && mem.has_index)) {
+    if (base_ebp && mem.has_index) {
+        const u8 access_bits =
+            operand.width_bits == 0 ? 32u : operand.width_bits;
+        if (frame_buffer_mode_ && !index_ebp &&
+            is_indexed_frame_form(insn, mem, access_bits, true)) {
+            plan.kind = X87MemPlan::Kind::FrameIndexed;
+            plan.index_reg = mem.index.index;
+            plan.index_disp = static_cast<std::int32_t>(mem.disp);
+            plan.index_scale = mem.scale == 0 ? 1u : mem.scale;
+            return plan;
+        }
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (index_ebp) {
         return fail(Reason::FrameIndexed, "indexed stack-base memory");
     }
     if (base_ebp) {
@@ -6693,6 +6862,12 @@ std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
 
 std::string Lowerer::x87_memory_address(const X87MemPlan& plan,
                                         const MemOperand& mem) const {
+    if (plan.kind == X87MemPlan::Kind::FrameIndexed) {
+        return "rt::addr32(&frame_buf[" +
+               frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                         plan.index_scale, 0) +
+               "])";
+    }
     if (plan.kind == X87MemPlan::Kind::FrameLocal) {
         if (frame_buffer_mode_) {
             const auto off = frame_buffer_offset(
@@ -6733,6 +6908,10 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             !frame_buffer_offset(disp, bits).has_value()) {
             return fail("x87 frame buffer slot out of range");
         }
+    }
+    if (action.mem.kind == X87MemPlan::Kind::FrameIndexed &&
+        !frame_buffer_mode_) {
+        return fail("x87 frame indexed access without frame buffer");
     }
     if (!x87_static_ok_) {
         return fail("x87 stack height not statically determined");
@@ -6789,6 +6968,15 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
                        src + "))";
             }
             return from_u32(x87_stack_read(plan, width));
+        }
+        if (plan.kind == X87MemPlan::Kind::FrameIndexed) {
+            const std::string src =
+                "rt::frame_rd" + std::to_string(width) +
+                "(frame_buf, " +
+                frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                          plan.index_scale, width) +
+                ")";
+            return from_u32(src);
         }
         if (plan.kind == X87MemPlan::Kind::FrameLocal) {
             if (frame_buffer_mode_) {
@@ -6858,6 +7046,22 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         const std::string bits =
             integer ? int_bits(width, value)
                     : (width == 32 ? float_bits(value) : double_bits(value));
+        if (plan.kind == X87MemPlan::Kind::FrameIndexed) {
+            const std::string dest =
+                "rt::frame_wr" + std::to_string(width) +
+                "(frame_buf, " +
+                frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                          plan.index_scale, width) +
+                ", ";
+            if (width == 64) {
+                emit(dest + "static_cast<std::uint64_t>(" + bits + "))");
+            } else if (width == 16) {
+                emit(dest + "static_cast<std::uint16_t>(" + bits + "))");
+            } else {
+                emit(dest + bits + ")");
+            }
+            return;
+        }
         if (plan.kind == X87MemPlan::Kind::FrameLocal) {
             if (frame_buffer_mode_) {
                 const auto off = frame_buffer_offset(
@@ -7026,6 +7230,17 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             return true;
         case X87Action::Kind::ControlStore: {
             const std::string kDefaultControl = "0x0000027fu";
+            if (action.mem.kind == X87MemPlan::Kind::FrameIndexed) {
+                if (!frame_buffer_mode_) {
+                    return fail("x87 control word frame indexed out of range");
+                }
+                emit("rt::frame_wr16(frame_buf, " +
+                     frame_indexed_offset_expr(action.mem.index_reg,
+                                               action.mem.index_disp,
+                                               action.mem.index_scale, 16) +
+                     ", " + kDefaultControl + ")");
+                return true;
+            }
             if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
                 if (frame_buffer_mode_) {
                     const auto off = frame_buffer_offset(
@@ -7064,6 +7279,17 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
                  "static_cast<std::uint32_t>(fp_sw)");
             return true;
         case X87Action::Kind::StatusMem:
+            if (action.mem.kind == X87MemPlan::Kind::FrameIndexed) {
+                if (!frame_buffer_mode_) {
+                    return fail("x87 status word frame indexed out of range");
+                }
+                emit("rt::frame_wr16(frame_buf, " +
+                     frame_indexed_offset_expr(action.mem.index_reg,
+                                               action.mem.index_disp,
+                                               action.mem.index_scale, 16) +
+                     ", static_cast<std::uint32_t>(fp_sw))");
+                return true;
+            }
             if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
                 if (frame_buffer_mode_) {
                     const auto off = frame_buffer_offset(
@@ -7216,6 +7442,13 @@ std::string Lowerer::read_mmx64(const DecodedInsn& insn,
                        "rt::" + std::string(seg) + "_read32((" + address +
                            ") + 4u)");
     }
+    if (plan.kind == MemPlan::Kind::FrameIndexed) {
+        if (!frame_buffer_mode_) return std::string();
+        return "rt::frame_rd64(frame_buf, " +
+               frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                         plan.index_scale, 64) +
+               ")";
+    }
     if (plan.kind == MemPlan::Kind::FrameLocal) {
         if (frame_buffer_mode_) {
             const auto off = frame_buffer_offset(
@@ -7265,6 +7498,17 @@ bool Lowerer::write_mmx64(const Operand& dst,
         code += kIndent + "rt::" + std::string(seg) + "_write32((" + address +
                 ") + 4u, static_cast<std::uint32_t>((" + value_expr +
                 ") >> 32));\n";
+        return true;
+    }
+    if (plan.kind == MemPlan::Kind::FrameIndexed) {
+        if (!frame_buffer_mode_) {
+            return fail(Reason::FrameSlotUnknown,
+                        "frame indexed access without frame buffer");
+        }
+        code += kIndent + "rt::frame_wr64(frame_buf, " +
+                frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                          plan.index_scale, 64) +
+                ", static_cast<std::uint64_t>(" + value_expr + "));\n";
         return true;
     }
     if (plan.kind == MemPlan::Kind::FrameLocal && frame_buffer_mode_) {
@@ -7516,6 +7760,20 @@ ReadResult Lowerer::read_operand(const Operand& operand,
                       ")";
         return result;
     }
+    if (plan.kind == MemPlan::Kind::FrameIndexed) {
+        if (!frame_buffer_mode_) {
+            result.ok = false;
+            result.reason = Reason::FrameSlotUnknown;
+            result.detail = "frame indexed access without frame buffer";
+            return result;
+        }
+        result.expr =
+            "rt::frame_rd" + std::to_string(width) + "(frame_buf, " +
+            frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                      plan.index_scale, width) +
+            ")";
+        return result;
+    }
     if (plan.kind == MemPlan::Kind::FrameLocal) {
         if (frame_buffer_mode_) {
             const auto off = frame_buffer_offset(
@@ -7619,6 +7877,19 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         return true;
     }
     code += kIndent;
+    if (plan.kind == MemPlan::Kind::FrameIndexed) {
+        if (!frame_buffer_mode_) {
+            *fail_reason = Reason::FrameSlotUnknown;
+            *fail_detail = "frame indexed access without frame buffer";
+            return false;
+        }
+        code += "rt::frame_wr" + std::to_string(width) +
+                "(frame_buf, " +
+                frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                          plan.index_scale, width) +
+                ", " + masked(value_expr) + ");\n";
+        return true;
+    }
     if (plan.kind == MemPlan::Kind::FrameLocal && frame_buffer_mode_) {
         const auto off = frame_buffer_offset(
             static_cast<std::int32_t>(plan.frame_offset), width);
@@ -8020,7 +8291,7 @@ bool Lowerer::bit_components(FlagKind kind, u8 width, u32 count, u8 bits,
 FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const {
     const DecodedInsn& insn = insns_[index];
     FlagEffect effect;
-    if (insn.op == Op::Jmp || insn.op == Op::Ret) {
+    if (insn.op == Op::Jmp || insn.op == Op::Ret || insn.op == Op::Int3) {
         effect.non_fallthrough = true;
         return effect;
     }
@@ -9070,12 +9341,45 @@ bool Lowerer::direct_caller_cleanup_call(
     return true;
 }
 
+bool Lowerer::indirect_caller_cleanup_call(std::size_t index,
+                                           const IndirectPlan& plan) const {
+    if (index >= insns_.size() || index >= states_.size()) return false;
+    if (states_[index].manual_pre) return false;
+    if (!plan.live || plan.has_override) return false;
+    if (plan.target_resolution != TargetResolution::GroupFunction ||
+        !plan.target_abi_usable ||
+        plan.abi_source != TargetAbiSource::GroupAbi) {
+        return false;
+    }
+    if (in_.index == nullptr) return false;
+    const auto& abis = in_.index->abis;
+    const auto it = std::lower_bound(
+        abis.begin(), abis.end(), plan.resolved_ea,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == abis.end() || it->ea != plan.resolved_ea || it->label_only ||
+        it->abi == nullptr) {
+        return false;
+    }
+    const abi::BodyAbiResolution& abi = *it->abi;
+    if (!call_gate_reliable(abi)) return false;
+    if (abi.cleanup != abi::CleanupOwner::Caller) return false;
+    if (abi.ret_imm_bytes != 0) return false;
+    if (resolution_st0_inputs(abi) != 0) return false;
+    if (effective_return_kind(abi.return_kind) == abi::ReturnKind::Double) {
+        return false;
+    }
+    return true;
+}
+
 void Lowerer::compute_push_usage() {
     const std::size_t count = insns_.size();
     push_needed_.assign(count, false);
     push_cross_.assign(count, false);
     insn_push_temp_.assign(count, kNpos);
     caller_cleanup_push_.assign(count, kNpos);
+    caller_cleanup_discard_.assign(count, false);
     push_counter_ = 0;
     if (pending_in_.size() != blocks_.size()) return;
 
@@ -9097,11 +9401,246 @@ void Lowerer::compute_push_usage() {
         }
     }
 
+    // ---- caller-cleanup slots across blocks -------------------------------
+    // A live direct caller-cleanup call leaves its consumed argument slots on
+    // the guest stack until a later plain `add esp` / `pop r32`.  Those slots
+    // cross basic-block boundaries, so run a small forward dataflow over the
+    // CFG.  `cleanup_in[b]` is the join of every reachable predecessor's
+    // cleanup_out: the slot count must agree; the source push may differ and
+    // becomes an ambiguous slot (usable only as a proven-dead discard).  Any
+    // count mismatch yields the empty stack (fail closed).
+    std::vector<std::vector<CleanupSlot>> cleanup_in(count);
+    std::vector<std::vector<CleanupSlot>> cleanup_out(count);
+    // The consumed top `plan.stack_args` pushes of a target-resolved
+    // caller-cleanup indirect call become cleanup slots, mirroring the
+    // direct caller-cleanup path. Only concrete 32-bit Push refs can be
+    // materialized as cleanup slots; anything else fails closed.
+    const auto indirect_cleanup_slots =
+        [&](std::size_t index, const IndirectPlan& plan,
+            const std::vector<PendingRef>& pending) {
+            if (!indirect_caller_cleanup_call(index, plan)) return false;
+            // Only an exact pending stack match can turn the argument pushes
+            // into caller-cleanup slots. Surplus pending pushes below them
+            // are downgraded to manual by the planner; mixing pending and
+            // cleanup would make a later pop read the wrong stack slot.
+            if (pending.size() != plan.stack_args) return false;
+            for (std::size_t k = 0; k < plan.stack_args; ++k) {
+                const PendingRef& ref = pending[pending.size() - 1 - k];
+                if (ref.kind != PendingRef::Kind::Push) return false;
+                const std::size_t p = ref.push_index;
+                if (p >= insns_.size() || insns_[p].op != Op::Push) {
+                    return false;
+                }
+                if (states_[p].structural || states_[p].manual_pre) {
+                    return false;
+                }
+                if (push_width_at(p) != 32) return false;
+            }
+            return true;
+        };
+    if (entry_block_ != kNpos) {
+        const auto cleanup_equal = [](const std::vector<CleanupSlot>& a,
+                                      const std::vector<CleanupSlot>& b) {
+            return cleanup_stack_same(a, b);
+        };
+        const auto cleanup_join = [&](std::size_t b) {
+            std::vector<CleanupSlot> in;
+            if (b == entry_block_) return in;
+            bool any = false;
+            std::size_t size = 0;
+            for (const std::size_t p : block_preds_[b]) {
+                if (p >= count || !blocks_[p].reachable) continue;
+                if (!any) {
+                    size = cleanup_out[p].size();
+                    any = true;
+                } else if (cleanup_out[p].size() != size) {
+                    return in;  // unbalanced predecessors: fail closed
+                }
+            }
+            if (!any || size > 256) return in;
+            in.resize(size);
+            for (std::size_t k = 0; k < size; ++k) {
+                bool ambiguous = false;
+                std::size_t source = kNpos;
+                bool first = true;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (p >= count || !blocks_[p].reachable) continue;
+                    const CleanupSlot& slot = cleanup_out[p][k];
+                    if (slot.ambiguous || slot.push_index == kNpos) {
+                        ambiguous = true;
+                    }
+                    if (first) {
+                        source = slot.push_index;
+                        first = false;
+                    } else if (slot.push_index != source) {
+                        ambiguous = true;
+                    }
+                }
+                CleanupSlot slot;
+                slot.push_index = ambiguous ? kNpos : source;
+                slot.ambiguous = ambiguous;
+                slot.incoming = true;
+                in[k] = slot;
+            }
+            return in;
+        };
+        // Simulate one block's pending/cleanup evolution. This mirrors the
+        // emission-time pass below but records no side effects.
+        const auto simulate_cleanup =
+            [&](std::size_t b,
+                const std::vector<CleanupSlot>& in) {
+                std::vector<CleanupSlot> cleanup = in;
+                std::vector<PendingRef> pending = pending_in_[b];
+                for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
+                     ++i) {
+                    if (states_[i].structural) {
+                        cleanup.clear();
+                        if (states_[i].clears_pending) {
+                            std::size_t words = 0;
+                            if (!(plain_add_esp_cleanup_delta(insns_[i],
+                                                              &words) &&
+                                  try_pop_pending_words(pending, words))) {
+                                pending.clear();
+                            }
+                        }
+                        continue;
+                    }
+                    const DecodedInsn& insn = insns_[i];
+                    if (insn.op == Op::Push) {
+                        cleanup.clear();
+                        pending.push_back(pending_ref_from_push(i));
+                        continue;
+                    }
+                    if (insn.op == Op::Pop) {
+                        if (states_[i].manual_pre) {
+                            cleanup.clear();
+                            continue;
+                        }
+                        if (!pending.empty()) {
+                            pending.pop_back();
+                            continue;
+                        }
+                        if (!cleanup.empty() &&
+                            is_plain_r32_pop(insn, nullptr)) {
+                            cleanup.pop_back();
+                        }
+                        continue;
+                    }
+                    if (states_[i].manual_pre) cleanup.clear();
+                    if (insn.op == Op::Call) {
+                        if (insn.branch != BranchKind::Direct) {
+                            const IndirectPlan plan =
+                                i < indirect_plans_.size()
+                                    ? indirect_plans_[i]
+                                    : IndirectPlan{};
+                            cleanup.clear();
+                            if (plan.live) {
+                                const std::size_t take = std::min<std::size_t>(
+                                    plan.stack_args, pending.size());
+                                if (indirect_cleanup_slots(i, plan, pending)) {
+                                    for (std::size_t k = pending.size() - take;
+                                         k < pending.size(); ++k) {
+                                        CleanupSlot slot;
+                                        slot.push_index = pending[k].push_index;
+                                        cleanup.push_back(slot);
+                                    }
+                                }
+                                for (std::size_t k = 0; k < take; ++k) {
+                                    pending.pop_back();
+                                }
+                            } else {
+                                pending.clear();
+                            }
+                            continue;
+                        }
+                        CallGate gate;
+                        if (!states_[i].manual_pre) {
+                            const guest_ea target =
+                                insn.branch_target ? *insn.branch_target : 0;
+                            gate = evaluate_call_gate(
+                                i, target, pending.size(),
+                                pending_ref_all_32(pending));
+                        }
+                        const DirectPendingEffect effect =
+                            direct_pending_effect(i, gate, pending.size());
+                        if (effect == DirectPendingEffect::PopSlots) {
+                            cleanup.clear();
+                            if (!try_pop_pending_words(pending, gate.slots)) {
+                                pending.clear();
+                            }
+                        } else if (effect == DirectPendingEffect::KeepAll) {
+                            cleanup.clear();
+                        } else {
+                            if (direct_caller_cleanup_call(i, pending)) {
+                                cleanup.clear();
+                                for (const PendingRef& ref : pending) {
+                                    CleanupSlot slot;
+                                    slot.push_index = ref.push_index;
+                                    cleanup.push_back(slot);
+                                }
+                            } else {
+                                cleanup.clear();
+                            }
+                            pending.clear();
+                        }
+                        continue;
+                    }
+                    if (insn.op == Op::Jmp) {
+                        if (insn.branch == BranchKind::Direct &&
+                            insn.branch_target &&
+                            block_for_start(*insn.branch_target) != kNpos) {
+                            continue;  // internal goto: stack state carries
+                        }
+                        cleanup.clear();
+                        pending.clear();
+                        continue;
+                    }
+                    if (insn.op == Op::Jcc) continue;  // both edges carry it
+                    if (insn.op == Op::Ret) {
+                        cleanup.clear();
+                        continue;
+                    }
+                }
+                if (cleanup.size() > 256) cleanup.clear();
+                return cleanup;
+            };
+        bool cleanup_changed = true;
+        std::size_t cleanup_iterations = 0;
+        const std::size_t cleanup_limit = count * 4u + 16u;
+        while (cleanup_changed && cleanup_iterations++ < cleanup_limit) {
+            cleanup_changed = false;
+            for (std::size_t b = 0; b < blocks_.size(); ++b) {
+                if (!blocks_[b].reachable) continue;
+                std::vector<CleanupSlot> in = cleanup_join(b);
+                if (!cleanup_equal(in, cleanup_in[b])) {
+                    cleanup_in[b] = in;
+                    cleanup_changed = true;
+                }
+                std::vector<CleanupSlot> out =
+                    simulate_cleanup(b, cleanup_in[b]);
+                if (!cleanup_equal(out, cleanup_out[b])) {
+                    cleanup_out[b] = out;
+                    cleanup_changed = true;
+                }
+            }
+        }
+        if (cleanup_changed) {
+            // No fixed point: fail closed, no cross-block cleanup survives.
+            cleanup_in.assign(count, {});
+            cleanup_out.assign(count, {});
+        }
+    }
+
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<PendingRef> pending = pending_in_[b];
         // Caller-cleanup slots, bottom (first push) to top (first pop).
-        // Block-local only: every block starts without a retained stack.
-        std::vector<std::size_t> cleanup;
+        // Incoming slots were joined from all reachable predecessors; local
+        // ones are created below by a live direct caller-cleanup call.
+        std::vector<CleanupSlot> cleanup;
+        if (b < cleanup_in.size()) {
+            cleanup = cleanup_in[b];
+            for (CleanupSlot& slot : cleanup) slot.incoming = true;
+        }
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural) {
                 cleanup.clear();
@@ -9134,11 +9673,26 @@ void Lowerer::compute_push_usage() {
                 // A live direct caller-cleanup call leaves its consumed
                 // stack slots in the pending order; each following plain
                 // `pop r32` takes one from the top.
-                if (!cleanup.empty() && is_plain_r32_pop(insn, nullptr)) {
-                    const std::size_t p = cleanup.back();
-                    cleanup.pop_back();
-                    caller_cleanup_push_[i] = p;
-                    push_needed_[p] = true;
+                if (!cleanup.empty()) {
+                    u8 dst_reg = 0;
+                    if (is_plain_r32_pop(insn, &dst_reg)) {
+                        const CleanupSlot slot = cleanup.back();
+                        if (!slot.incoming) {
+                            cleanup.pop_back();
+                            caller_cleanup_push_[i] = slot.push_index;
+                            push_needed_[slot.push_index] = true;
+                        } else if ((dst_reg == 0 || dst_reg == 1 ||
+                                    dst_reg == 2) &&
+                                   register_dead_after(i, dst_reg)) {
+                            // A cross-block slot may come from different
+                            // predecessor pushes. It is only safe to pop as
+                            // pure stack cleanup when the value is dead.
+                            cleanup.pop_back();
+                            caller_cleanup_discard_[i] = true;
+                        }
+                        // Otherwise leave the slot and fail closed in the
+                        // emitter (PopWithoutPush).
+                    }
                 }
                 continue;
             }
@@ -9154,6 +9708,14 @@ void Lowerer::compute_push_usage() {
                             std::min<std::size_t>(plan.stack_args, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             mark_needed(pending[pending.size() - 1 - k]);
+                        }
+                        if (indirect_cleanup_slots(i, plan, pending)) {
+                            for (std::size_t k = pending.size() - take;
+                                 k < pending.size(); ++k) {
+                                CleanupSlot slot;
+                                slot.push_index = pending[k].push_index;
+                                cleanup.push_back(slot);
+                            }
                         }
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
@@ -9195,7 +9757,9 @@ void Lowerer::compute_push_usage() {
                     if (direct_caller_cleanup_call(i, pending)) {
                         cleanup.clear();
                         for (const PendingRef& ref : pending) {
-                            cleanup.push_back(ref.push_index);
+                            CleanupSlot slot;
+                            slot.push_index = ref.push_index;
+                            cleanup.push_back(slot);
                         }
                     } else {
                         cleanup.clear();
@@ -9205,11 +9769,11 @@ void Lowerer::compute_push_usage() {
                 continue;
             }
             if (insn.op == Op::Jmp) {
-                cleanup.clear();
                 if (insn.branch == BranchKind::Direct && insn.branch_target &&
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;  // internal goto; pending may propagate
                 }
+                cleanup.clear();
                 if (insn.branch != BranchKind::Direct &&
                     i < iat_jump_plans_.size() &&
                     iat_jump_plans_[i].live) {
@@ -9259,8 +9823,7 @@ void Lowerer::compute_push_usage() {
                 continue;
             }
             if (insn.op == Op::Jcc) {
-                cleanup.clear();
-                continue;
+                continue;  // stack state is the same on both successors
             }
             if (insn.op == Op::Ret) {
                 cleanup.clear();
@@ -9286,6 +9849,122 @@ void Lowerer::compute_push_usage() {
         if (!push_needed_[i]) continue;
         insn_push_temp_[i] = push_counter_++;
     }
+}
+
+// True when every path after `index` reaches a full 32-bit write of `reg`, a
+// normal return that does not return it, or a noreturn trap before reading
+// it. The walk follows the emitted CFG and models the same effects as the
+// generated C++: structural instructions emit no value reads (a save pop
+// writes zero), and a call is deliberately treated as fail-closed because a
+// call's register arguments / clobbers depend on its gate.
+bool Lowerer::register_dead_after(std::size_t index, u8 reg) const {
+    if (reg >= 8 || index >= insns_.size() ||
+        insn_block_.size() != insns_.size()) {
+        return false;
+    }
+    const std::size_t block = insn_block_[index];
+    if (block >= blocks_.size()) return false;
+    const u8 bit = static_cast<u8>(1u << reg);
+    std::vector<char> visited(insns_.size(), 0);
+    std::vector<std::size_t> work;
+    const auto enqueue_successors = [&](std::size_t b) -> bool {
+        if (b >= blocks_.size()) return false;
+        bool any = false;
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (succ >= blocks_.size() || !blocks_[succ].reachable) continue;
+            if (blocks_[succ].begin >= blocks_[succ].end) continue;
+            work.push_back(blocks_[succ].begin);
+            any = true;
+        }
+        return any;
+    };
+    const auto enqueue_after = [&](std::size_t i) -> bool {
+        const std::size_t b = insn_block_[i];
+        if (b >= blocks_.size()) return false;
+        if (i + 1 < blocks_[b].end) {
+            work.push_back(i + 1);
+            return true;
+        }
+        return enqueue_successors(b);
+    };
+    if (index + 1 < blocks_[block].end) {
+        work.push_back(index + 1);
+    } else if (!enqueue_successors(block)) {
+        return false;
+    }
+    while (!work.empty()) {
+        const std::size_t i = work.back();
+        work.pop_back();
+        if (i >= insns_.size() || visited[i]) continue;
+        visited[i] = 1;
+        const DecodedInsn& insn = insns_[i];
+        if (states_[i].structural_noop) {
+            if (!enqueue_after(i)) return false;
+            continue;
+        }
+        if (states_[i].structural) {
+            if (states_[i].save_pop && states_[i].save_pop_reg == reg) {
+                continue;  // emitted as a full zero write of the save reg
+            }
+            if (!enqueue_after(i)) return false;
+            continue;
+        }
+        if (states_[i].manual_pre) return false;
+        if (insn.op == Op::Jcc) {
+            // A block-tail Jcc with no decoded fallthrough still reaches
+            // emit_fallthrough(), which emits an implicit return of the
+            // caller's return register(s) (eax, or edx:eax for U64). The CFG
+            // has no successor for that path, so the visible target alone
+            // cannot certify the value dead: fail closed.
+            const std::size_t jcc_block = insn_block_[i];
+            if (jcc_block < blocks_.size() &&
+                i + 1 == blocks_[jcc_block].end &&
+                fallthrough_block(jcc_block) == kNpos) {
+                return false;
+            }
+        }
+        if (insn.op == Op::Call) return false;  // fail closed on call args
+        if (insn.flow == FlowClass::Trap || insn.op == Op::Int3) {
+            continue;  // noreturn terminal: no continuation reads the value
+        }
+        if (insn.op == Op::Ret) {
+            if ((insn.gpr_read_mask & bit) != 0) return false;
+            const abi::ReturnKind kind =
+                effective_return_kind(caller_return_kind());
+            if ((kind == abi::ReturnKind::U32 ||
+                 kind == abi::ReturnKind::Unknown) &&
+                reg == 0) {
+                return false;
+            }
+            if (kind == abi::ReturnKind::U64 && (reg == 0 || reg == 2)) {
+                return false;
+            }
+            continue;
+        }
+        if ((insn.gpr_read_mask & bit) != 0) return false;
+        bool full_write = false;
+        for (u8 k = 0; k < insn.operand_count && !full_write; ++k) {
+            const Operand& operand = insn.operands[k];
+            if (operand.kind == OperandKind::Reg &&
+                operand.reg.cls == RegClass::Gpr32 &&
+                operand.reg.index == reg && operand.write &&
+                operand.width_bits >= 32) {
+                full_write = true;
+            }
+        }
+        if (!full_write && (insn.gpr_write_mask & bit) != 0) {
+            // Hidden full-width writes in the normalized op table.
+            if ((insn.op == Op::Mul || insn.op == Op::Div ||
+                 insn.op == Op::Idv || insn.op == Op::Imul) &&
+                (reg == 0 || reg == 2)) {
+                full_write = true;
+            }
+            if (insn.op == Op::Cdq && reg == 2) full_write = true;
+        }
+        if (full_write) continue;
+        if (!enqueue_after(i)) return false;
+    }
+    return true;
 }
 
 const IndirectOverride* Lowerer::find_indirect_override(
@@ -10587,6 +11266,13 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             plan->stack_args = static_cast<u8>(
                 contract_varargs ? pending.size() : slots);
         };
+        plan->live = true;
+        set_target_signature();
+        if (indirect_caller_cleanup_call(index, *plan) &&
+            pending.size() > plan->stack_args) {
+            mismatch = true;
+            append("caller-cleanup surplus pending not supported");
+        }
         if (mismatch) {
             plan->live = false;
             plan->status = IndirectStatus::ManualUnsupported;
@@ -10607,10 +11293,8 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             result_.incompatible.push_back(rec);
             return;
         }
-        plan->live = true;
         plan->status = IndirectStatus::AutoInferred;
         plan->reason = Reason::OpUnsupported;
-        set_target_signature();
         std::string note_detail;
         add_target_slot(&note_detail);
         plan->note = note_detail;
@@ -12289,6 +12973,14 @@ void Lowerer::handle_manual_instruction(std::size_t index, Reason reason,
 void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                              std::string& code) {
     const DecodedInsn& insn = insns_[index];
+    if (insn.op == Op::Int3) {
+        // int3 is a noreturn guest breakpoint trap. The runtime helper aborts
+        // loudly; the placeholder return keeps the non-runtime stub well
+        // formed on the unreachable path.
+        code += kIndent + "rt::trap(" + hex_u32(0xCCu) + ");\n";
+        emit_return_value(code, true);
+        return;
+    }
     if (insn.op == Op::Ret) {
         if (states_[index].manual_pre) {
             handle_manual_instruction(index, states_[index].pre_reason,
@@ -12953,7 +13645,18 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 return false;
             }
             std::string address;
-            if (plan.kind == MemPlan::Kind::FrameLocal) {
+            if (plan.kind == MemPlan::Kind::FrameIndexed) {
+                if (!frame_buffer_mode_) {
+                    *fail_reason = Reason::FrameSlotUnknown;
+                    *fail_detail = "frame indexed LEA without frame buffer";
+                    return false;
+                }
+                address =
+                    "rt::addr32(&frame_buf[" +
+                    frame_indexed_offset_expr(plan.index_reg, plan.index_disp,
+                                              plan.index_scale, 0) +
+                    "])";
+            } else if (plan.kind == MemPlan::Kind::FrameLocal) {
                 if (frame_buffer_mode_) {
                     const auto off = frame_buffer_offset(
                         static_cast<std::int32_t>(plan.frame_offset), 0);
@@ -13465,6 +14168,24 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         }
         case Op::Pop: {
             if (pending_.empty()) {
+                if (index < caller_cleanup_discard_.size() &&
+                    caller_cleanup_discard_[index]) {
+                    // A cross-block caller-cleanup slot whose pop target was
+                    // proven dead (or an ambiguous join slot for a dead
+                    // volatile register): consume the stack slot and discard
+                    // the value. Never read an unmaterialized cross-block
+                    // snapshot here.
+                    if (!is_plain_r32_pop(insn, nullptr)) {
+                        return fail(Reason::PopWithoutPush,
+                                    "discard pop is not r32");
+                    }
+                    code += kIndent + "// " +
+                            comment_safe("caller-cleanup discard: " +
+                                         insn.mnemonic + " @" +
+                                         hex_ea(insn.ea)) +
+                            "\n";
+                    break;
+                }
                 const std::size_t push_index =
                     index < caller_cleanup_push_.size()
                         ? caller_cleanup_push_[index]
@@ -13687,7 +14408,7 @@ void Lowerer::emit_body(std::string* body) {
                 continue;
             }
             if (insn.op == Op::Jmp || insn.op == Op::Jcc ||
-                insn.op == Op::Ret) {
+                insn.op == Op::Ret || insn.op == Op::Int3) {
                 handle_control(b, i, block_text);
                 terminated = true;
                 break;
@@ -13724,7 +14445,15 @@ void Lowerer::emit_body(std::string* body) {
                 note_fallthrough_ = true;
             }
         }
-        if (!pending_.empty()) {
+        const bool trap_terminal =
+            block.end > block.begin &&
+            insns_[block.end - 1].flow == FlowClass::Trap;
+        if (trap_terminal) {
+            // The block ends in a noreturn rt::trap. Pending argument pushes
+            // left on the unobservable stack are dead state, not unresolved
+            // cross-block pushes (no manual spot/trap is emitted).
+            pending_.clear();
+        } else if (!pending_.empty()) {
             const auto same_pending_identity = [&](const std::size_t succ) {
                 if (succ >= pending_in_.size() ||
                     pending_in_[succ].size() != pending_.size()) {

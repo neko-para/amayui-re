@@ -306,6 +306,12 @@ std::string render_support_header(std::span<const ImportUse> imports) {
              {{"std::uint8_t*", "frame"},
               {"std::size_t", "off"},
               {"std::uint64_t", "value"}});
+    add_stub("std::size_t", "frame_indexed_offset",
+             {{u32_type, "frame_bytes"},
+              {u32_type, "index"},
+              {"std::int32_t", "disp"},
+              {u32_type, "scale"},
+              {u32_type, "width_bytes"}});
 
     // FS/GS segment-memory helper stubs (S2c-FS). The runtime holds the FS/GS
     // base internally; generated functions carry no segment state.

@@ -43,6 +43,7 @@ const char* op_name(Op op) noexcept {
         case Op::Imul: return "imul";
         case Op::Adc: return "adc";
         case Op::Movsx: return "movsx";
+        case Op::Int3: return "int3";
     }
     return "unclassified";
 }

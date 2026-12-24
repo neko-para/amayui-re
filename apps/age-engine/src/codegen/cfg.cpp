@@ -306,6 +306,7 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
             leader[*target_index] = true;
         }
         if ((insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
+             insn.op == Op::Int3 ||
              is_ret_structure(result.insns[i].facts)) &&
             i + 1 < result.insns.size()) {
             leader[i + 1] = true;
@@ -350,6 +351,10 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
         if (last.op == Op::Ret ||
             is_ret_structure(result.insns[block.insn_indices.back()].facts)) {
             // Return has no successors.
+            continue;
+        }
+        if (last.op == Op::Int3 || last.flow == FlowClass::Trap) {
+            // int3 is a noreturn terminal trap with no fallthrough.
             continue;
         }
         if (last.op == Op::Call) {

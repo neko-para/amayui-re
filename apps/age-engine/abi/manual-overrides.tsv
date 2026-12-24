@@ -785,7 +785,6 @@ MEMBER	manual_048	0x005009EE
 MEMBER	manual_048	0x00500A72
 MEMBER	manual_048	0x00500BB8
 MEMBER	manual_048	0x00501A9D
-MEMBER	manual_048	0x00503E6B
 MEMBER	manual_048	0x00505F40
 MEMBER	manual_048	0x00506935
 MEMBER	manual_048	0x00509098
@@ -945,10 +944,28 @@ UNKNOWN	manual_076	regs_unconfirmed
 MEMBER	manual_076	0x004F142E
 GROUP	manual_077	0	1	-	Caller	0	true	manual signature group
 UNKNOWN	manual_077	esp_stack_unconfirmed,regs_unconfirmed
-GROUP	manual_078	0	1	0,4,8	Caller	0	true	manual signature group
-REGS	manual_078	edi
-UNKNOWN	manual_078	regs_unconfirmed
-MEMBER	manual_078	0x00503F47
+# Verified CRT command-line parser _parse_cmdline at 0x00503F47..0x005040E1.
+# Disassembly of the bytes shows EDX is cmdstart (read at 0x503F56 before any
+# write), EDI is the *numchars output pointer (zeroed at 0x503F54), and the
+# three stack args at 0/4/8 are (*argv, *args, *argv_count) at [ebp+8],
+# [ebp+0xc], [ebp+0x10]; only leave; ret at 0x5040DF/0x5040E0 => Caller
+# cleanup and ret_imm=0. Both callers (0x00504138, 0x00504179) push these
+# three args, add esp,0xc after return, and ignore EAX. This replaces the
+# legacy `regs_unconfirmed` placeholder that grouped it in manual_078.
+GROUP	crt_setargv_00503F47	0	1	0,4,8	Caller	0	true	_parse_cmdline(char *cmdstart, int *numchars, char **argv, char *args, int *argv_count)
+REGS	crt_setargv_00503F47	edi
+MEMBER	crt_setargv_00503F47	0x00503F47
+# Verified CRT environment initializer __setenvp at 0x00503E6B..0x00503F47.
+# Entry bytes read no stack arguments; the success return at 0x00503F22 is a
+# plain ret (no ret imm) and the failure path calls the noreturn reportfault
+# helper 0x004F1557 before the 0x00503F46 int3 trap. Return value is int in
+# EAX (0 / -1): zero parameters, Caller cleanup, ret_imm=0, u32 EAX. The
+# 0x004EDB46 caller pushes no arguments. This replaces the legacy manual_048
+# placeholder (control_flow_unknown/esp_stack_unconfirmed/regs_unconfirmed)
+# now that int3 is a supported terminal trap.
+GROUP	crt_setenvp_00503E6B	0	0	-	Caller	0	true	__setenvp(void)
+MEMBER	crt_setenvp_00503E6B	0x00503E6B
+RETEA	0x00503E6B	u32	verified_crt_setenvp_cdecl_noargs_u32_eax
 GROUP	manual_079	1	0	-	Callee	4	true	manual signature group
 UNKNOWN	manual_079	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_079	0x005069E5

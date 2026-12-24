@@ -49,6 +49,28 @@ std::uint32_t copy_guest_bytes(const char* name, std::uint32_t dst,
     return dst;
 }
 
+std::uint32_t strlen_guest_bytes(const char* name, std::uint32_t s) {
+    ::age::runtime::MemoryArena& memory =
+        ::age::runtime::current_process().memory();
+    for (std::uint64_t offset = 0;; ++offset) {
+        const std::uint64_t ea = static_cast<std::uint64_t>(s) + offset;
+        if (ea > 0xFFFFFFFFull) {
+            fail_guest_range(name, "string", s,
+                             offset > 0xFFFFFFFFull
+                                 ? 0xFFFFFFFFu
+                                 : static_cast<std::uint32_t>(offset));
+        }
+        const auto byte = memory.rd8(static_cast<std::uint32_t>(ea));
+        if (!byte.has_value()) {
+            fail_guest_range(name, "string", s,
+                             offset > 0xFFFFFFFFull
+                                 ? 0xFFFFFFFFu
+                                 : static_cast<std::uint32_t>(offset + 1u));
+        }
+        if (*byte == 0u) return static_cast<std::uint32_t>(offset);
+    }
+}
+
 std::uint32_t fill_guest_bytes(const char* name, std::uint32_t dst,
                                std::uint32_t value, std::uint32_t n) {
     if (n == 0u) return dst;
@@ -79,6 +101,11 @@ std::uint32_t guest_fn_004E78E0(std::uint32_t arg0, std::uint32_t arg1,
                                 std::uint32_t arg2) {
     // _memcpy_0(dst, src, n)
     return copy_guest_bytes("_memcpy_0", arg0, arg1, arg2);
+}
+
+std::uint32_t guest_fn_004F4620(std::uint32_t arg0) {
+    // _strlen(s)
+    return strlen_guest_bytes("_strlen", arg0);
 }
 
 }  // namespace age::generated

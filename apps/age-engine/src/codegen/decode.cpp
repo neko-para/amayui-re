@@ -290,6 +290,9 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
             return (instruction.opcode == 0xCA || instruction.opcode == 0xCB)
                        ? Op::Unclassified
                        : Op::Ret;
+        // `int3` is a legal noreturn terminal instruction; the unified
+        // classifier accepts only the single-byte CC breakpoint encoding.
+        case ZYDIS_MNEMONIC_INT3: return Op::Int3;
         default: return Op::Unclassified;
     }
 }
@@ -333,6 +336,8 @@ FlowClass map_flow(const ZydisDecodedInstruction& instruction, Op op) {
             }
             return FlowClass::Unsupported;
         case ZYDIS_CATEGORY_INTERRUPT:
+            if (op == Op::Int3) return FlowClass::Trap;
+            return FlowClass::Unsupported;
         case ZYDIS_CATEGORY_SYSCALL:
         case ZYDIS_CATEGORY_SYSRET:
         case ZYDIS_CATEGORY_UINTR:
@@ -464,6 +469,12 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
     std::memcpy(out.raw.data(), bytes.data(), instruction.length);
     out.op = map_op(instruction);
     out.flow = map_flow(instruction, out.op);
+    if (out.op == Op::Int3 &&
+        !(out.length == 1 && out.raw[0] == 0xCCu)) {
+        // Longer INT3 spellings (e.g. CD 03) are not the CC breakpoint; fail
+        // closed until a form-specific lowering exists.
+        out.flow = FlowClass::Unsupported;
+    }
     if (mnemonic) {
         out.mnemonic = *mnemonic;
     }

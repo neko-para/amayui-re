@@ -279,6 +279,10 @@ enum class Op : u8 {
     // `MOVSX r32, r/m8` and `MOVSX r32, r/m16`: sign-extending move; writes
     // no flags. MOVSXD/CMOVcc stay outside the normalized op table.
     Movsx,
+    // One-byte `int3` breakpoint (`CC`). A legal noreturn terminal
+    // instruction: it ends the basic block with no successor and is lowered
+    // as an explicit guest trap.
+    Int3,
 };
 
 // Structural control-flow fact derived from the decoder (separate from `Op`,
@@ -296,6 +300,7 @@ enum class FlowClass : u8 {
     Conditional,    // normalized near jcc (Op::Jcc)
     Return,         // normalized near ret / ret imm (Op::Ret)
     Unsupported,    // control transfer not represented by the normalized Op table; fail closed
+    Trap,           // noreturn terminal trap (int3); extent follows no fallthrough
 };
 
 // Decoded normalized instruction. `operands` holds the visible operands only

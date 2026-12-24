@@ -42,7 +42,7 @@ namespace detail {
 
 [[noreturn]] inline void generated_runtime_abort(const char* what,
                                                  std::uint64_t detail = 0,
-                                                 std::uint64_t detail2 = 0) {
+                                                 std::uint64_t detail2 = 0) noexcept {
     std::fprintf(stderr,
                  "age-engine generated runtime: %s (detail=0x%llX detail2=0x%llX)\n",
                  what, static_cast<unsigned long long>(detail),
@@ -200,6 +200,31 @@ inline void frame_wr64(std::uint8_t* frame, std::size_t off,
         static_cast<std::uint8_t>((value >> 48) & 0xFFu),
         static_cast<std::uint8_t>((value >> 56) & 0xFFu)};
     std::memcpy(frame + off, bytes, sizeof bytes);
+}
+
+// Checked byte offset for a dynamic indexed frame access:
+//   [ebp + index*scale + disp]  ->  frame_buf[D + eff32]
+// where eff32 is the 32-bit wrapped effective-address delta.  width_bytes==0
+// is a pointer-only LEA: the result only forms rt::addr32(&frame_buf[off]) and
+// is never dereferenced here, so off == D is the legal C++ one-past-end
+// pointer and only off > D aborts.  Other widths are real accesses and must
+// fit completely in [0, D].  The check is done in uint32 because D <= 0x10000
+// and the sign-extended offset and its uint32 wrap agree on the valid range.
+// Always call this before the unchecked frame_rd*/frame_wr* helpers.
+inline std::size_t frame_indexed_offset(std::uint32_t frame_bytes,
+                                        std::uint32_t index,
+                                        std::int32_t disp,
+                                        std::uint32_t scale,
+                                        std::uint32_t width_bytes) noexcept {
+    const std::uint32_t eff = index * scale + static_cast<std::uint32_t>(disp);
+    const std::uint32_t off = eff + frame_bytes;
+    const bool oob = (width_bytes == 0)
+        ? (off > frame_bytes)
+        : (frame_bytes < width_bytes || off > frame_bytes - width_bytes);
+    if (oob) [[unlikely]] {
+        detail::generated_runtime_abort("frame_indexed out of bounds");
+    }
+    return static_cast<std::size_t>(off);
 }
 
 inline div_result udiv32(std::uint32_t hi, std::uint32_t lo,

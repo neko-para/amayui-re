@@ -13,8 +13,10 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include "functions.hpp"
+#include "runtime/address_layout.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
 
@@ -48,6 +50,29 @@ void write_bytes(ProcessState& process, std::uint32_t address,
     for (std::size_t i = 0; i < size; ++i) {
         write_byte(process, static_cast<std::uint32_t>(address + i),
                    static_cast<std::uint8_t>(text[i]));
+    }
+}
+
+void write_u16(ProcessState& process, std::uint32_t address,
+               std::uint16_t value) {
+    check(process.memory().wr16(address, value), "write_u16: write succeeds");
+}
+
+std::uint16_t read_u16(ProcessState& process, std::uint32_t address) {
+    const auto value = process.memory().rd16(address);
+    check(value.has_value(), "read_u16: committed address");
+    return value.has_value() ? *value : 0u;
+}
+
+void write_u32(ProcessState& process, std::uint32_t address,
+               std::uint32_t value) {
+    check(process.memory().wr32(address, value), "write_u32: write succeeds");
+}
+
+void fill_bytes(ProcessState& process, std::uint32_t address, std::uint32_t n,
+                std::uint8_t value) {
+    for (std::uint32_t i = 0; i < n; ++i) {
+        write_byte(process, address + i, value);
     }
 }
 
@@ -143,6 +168,231 @@ void guard_memcpy_impl(const char* name, std::uint32_t (*fn)(std::uint32_t,
         }
     }
     check(crossing, "copy: page-boundary copy crosses into the next page");
+}
+
+void guard_strlen(ProcessState& process, std::uint32_t base) {
+    using age::generated::guest_fn_004F4620;
+    const std::uint32_t buf = base + 0xA00u;
+
+    // Empty string: the NUL at the start is still readable and returns 0.
+    write_byte(process, buf, 0u);
+    check(guest_fn_004F4620(buf) == 0u, "strlen: empty string returns 0");
+
+    // Scan length covers alignments 0..3, exercising the original's byte-wise
+    // prologue / aligned 4-byte loop boundaries.
+    for (std::uint32_t align = 0u; align < 4u; ++align) {
+        const std::uint32_t s = buf + align;
+        write_bytes(process, s, "hello", 5u);
+        write_byte(process, s + 5u, 0u);
+        check(guest_fn_004F4620(s) == 5u,
+              "strlen: returns length for each alignment");
+    }
+
+    // Embedded NUL: scanning stops at the first NUL; bytes behind it are
+    // never part of the length.
+    write_bytes(process, buf, "abc", 3u);
+    write_byte(process, buf + 3u, 0u);
+    write_bytes(process, buf + 4u, "defgh", 5u);
+    check(guest_fn_004F4620(buf) == 3u,
+          "strlen: stops at the first NUL, ignoring trailing bytes");
+
+    // String spanning two committed guest pages, with the NUL in the second.
+    const std::uint32_t edge = base + 0x1000u - 2u;
+    write_bytes(process, edge, "xy", 2u);
+    write_byte(process, edge + 2u, 'z');
+    write_byte(process, edge + 3u, 0u);
+    write_byte(process, edge + 4u, 0xCCu);
+    check(guest_fn_004F4620(edge) == 3u,
+          "strlen: scans across a page boundary");
+
+    // NUL as the last byte of the first page: no read into the next page is
+    // needed for the result and the untouched sentinel stays intact.
+    const std::uint32_t last = base + 0x1000u - 1u;
+    write_bytes(process, last - 3u, "abc", 3u);
+    write_byte(process, last, 0u);
+    write_byte(process, last + 1u, 0xCCu);
+    check(guest_fn_004F4620(last - 3u) == 3u &&
+              read_byte(process, last) == 0u &&
+              read_byte(process, last + 1u) == 0xCCu,
+          "strlen: NUL on the page edge stops exactly there");
+}
+
+// __initterm_e (0x004EE130) guard: host walks 4-byte slots in
+// [pfbegin, pfend), skips null slots, calls each non-null `u32 (void)` entry
+// and returns the first non-zero result.  0x0050FC0C is a generated guest
+// function with that exact signature whose body returns 2 without touching
+// memory.
+void guard_initterm_e(ProcessState& process, std::uint32_t base) {
+    using age::generated::guest_fn_004EE130;
+
+    // Empty intervals return 0 without touching any guest pointer slot.
+    check(guest_fn_004EE130(0u, 0u) == 0u,
+          "initterm_e: equal-begin-end at 0 returns 0");
+    check(guest_fn_004EE130(base + 0xC00u, base + 0xC00u) == 0u,
+          "initterm_e: empty interval returns 0");
+    check(guest_fn_004EE130(0xFFFFFFFFu, 0xFFFFFFFFu) == 0u,
+          "initterm_e: empty interval at an unmapped address returns 0");
+
+    const std::uint32_t table = base + 0xC00u;
+    write_u32(process, table, 0u);
+    write_u32(process, table + 4u, 0u);
+    write_u32(process, table + 8u, 0u);
+    check(guest_fn_004EE130(table, table + 12u) == 0u,
+          "initterm_e: NULL entries are skipped and return 0");
+
+    // A leading NULL is skipped, then the 0x0050FC0C entry is called and its
+    // return value (2) becomes the result.
+    write_u32(process, table, 0u);
+    write_u32(process, table + 4u, 0x0050FC0Cu);
+    check(guest_fn_004EE130(table, table + 8u) == 2u,
+          "initterm_e: skips NULL and calls the non-NULL u32(void) guest fn");
+
+    // The loop must stop after the first non-zero result: the second slot is
+    // not a generated entry and resolve_fn would abort if it were reached.
+    write_u32(process, table, 0x0050FC0Cu);
+    write_u32(process, table + 4u, 0xDEADBEEFu);
+    check(guest_fn_004EE130(table, table + 8u) == 2u,
+          "initterm_e: stops at the first non-zero result");
+}
+
+// Byte-faithful __IsNonwritableInCurrentImage (0x00505240) guard.  The
+// original instructions at 0x005052A7..0x005052AD are
+//   mov eax, [eax+0x24] ; shr eax, 0x1F ; mov eax, 1
+// so a matching section returns 1 regardless of IMAGE_SCN_MEM_WRITE.  The
+// synthetic PE32 image below has a read-only .rdata (0x40000040) and a
+// writable .data (0xC0000040); both must return 1, while addresses outside
+// every section and malformed/unmapped images return 0 without faulting.
+void guard_is_nonwritable_in_current_image(ProcessState& process) {
+    using age::runtime::MemoryProtection;
+    constexpr std::uint32_t kImageBase = age::runtime::layout::kImageBase;
+    constexpr std::uint32_t kImageBytes = 0x2000u;
+    constexpr std::uint32_t kPeOffset = 0x80u;
+    constexpr std::uint32_t kOptionalSize = 0xE0u;
+    constexpr std::uint32_t kSectionTable = kPeOffset + 0x18u + kOptionalSize;
+
+    struct Section {
+        const char* name;
+        std::uint32_t virtual_size;
+        std::uint32_t virtual_address;
+        std::uint32_t characteristics;
+    };
+    constexpr Section sections[] = {
+        {".text", 0x2000u, 0x1000u, 0x60000020u},
+        {".rdata", 0x0800u, 0x3000u, 0x40000040u},
+        {".data", 0x1000u, 0x4000u, 0xC0000040u},
+    };
+
+    std::vector<std::uint8_t> image(kImageBytes, 0u);
+    const auto put16 = [&](std::uint32_t offset, std::uint16_t value) {
+        image[offset] = static_cast<std::uint8_t>(value & 0xFFu);
+        image[offset + 1u] =
+            static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
+    };
+    const auto put32 = [&](std::uint32_t offset, std::uint32_t value) {
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            image[offset + i] = static_cast<std::uint8_t>(
+                (value >> (8u * i)) & 0xFFu);
+        }
+    };
+    put16(0x00u, 0x5A4Du);          // DOS signature "MZ"
+    put32(0x3Cu, kPeOffset);        // e_lfanew
+    put32(kPeOffset, 0x00004550u);  // "PE\0\0"
+    put16(kPeOffset + 4u, 0x014Cu); // Machine = IMAGE_FILE_MACHINE_I386
+    put16(kPeOffset + 6u, 3u);      // NumberOfSections
+    put16(kPeOffset + 0x14u, kOptionalSize);
+    put16(kPeOffset + 0x18u, 0x010Bu); // OptionalHeader.Magic = PE32
+    for (std::uint32_t i = 0; i < 3u; ++i) {
+        const std::uint32_t header = kSectionTable + i * 40u;
+        for (std::uint32_t j = 0; sections[i].name[j] != '\0'; ++j) {
+            image[header + j] =
+                static_cast<std::uint8_t>(sections[i].name[j]);
+        }
+        put32(header + 0x08u, sections[i].virtual_size);
+        put32(header + 0x0Cu, sections[i].virtual_address);
+        put32(header + 0x24u, sections[i].characteristics);
+    }
+
+    const auto stats_before = process.memory().stats();
+    const std::uint32_t mapped = process.memory().map_image_section(
+        kImageBase, image.data(), image.size(), MemoryProtection::ReadWrite);
+    check(mapped == kImageBase,
+          "IsNonwritable: synthetic PE32 image maps at 0x00400000");
+    if (mapped != kImageBase) return;
+
+    const auto expect = [&](std::uint32_t target, std::uint32_t expected,
+                            const char* label) {
+        const std::uint32_t got =
+            age::generated::guest_fn_00505240(target);
+        if (got != expected) {
+            std::printf("FAIL %s: target=0x%08X got=%u expected=%u\n", label,
+                        static_cast<unsigned>(target),
+                        static_cast<unsigned>(got),
+                        static_cast<unsigned>(expected));
+        }
+        check(got == expected, label);
+    };
+
+    expect(kImageBase + 0x1000u, 1u,
+           "IsNonwritable: .text first byte returns 1");
+    expect(kImageBase + 0x2FFFu, 1u,
+           "IsNonwritable: .text last byte returns 1");
+    expect(kImageBase + 0x3000u, 1u,
+           "IsNonwritable: .rdata (read-only) returns 1");
+    expect(kImageBase + 0x37FFu, 1u,
+           "IsNonwritable: .rdata last byte returns 1");
+    expect(kImageBase + 0x4000u, 1u,
+           "IsNonwritable: .data (writable) returns 1 (0x005052A7 shr+mov)");
+    expect(kImageBase + 0x4FFFu, 1u,
+           "IsNonwritable: .data last byte returns 1");
+    expect(kImageBase + 0x0000u, 0u,
+           "IsNonwritable: PE headers are outside sections -> 0");
+    expect(kImageBase + 0x0FFFu, 0u,
+           "IsNonwritable: gap before .text returns 0");
+    expect(kImageBase + 0x3800u, 0u,
+           "IsNonwritable: gap after .rdata returns 0");
+    expect(kImageBase + 0x5000u, 0u,
+           "IsNonwritable: just past .data returns 0");
+    expect(kImageBase - 1u, 0u,
+           "IsNonwritable: address below image base returns 0");
+    expect(0u, 0u, "IsNonwritable: null pointer returns 0");
+    expect(0xFFFFFFFFu, 0u,
+           "IsNonwritable: 0xFFFFFFFF returns 0");
+    expect(0x10000000u, 0u,
+           "IsNonwritable: dynamic-window address returns 0");
+
+    // Invalid image headers fail closed.  Every mutation is restored so the
+    // valid-image cases above remain the baseline for later checks.
+    write_u16(process, kImageBase + 0x00u, 0u);
+    expect(kImageBase + 0x1000u, 0u,
+           "IsNonwritable: bad DOS magic returns 0");
+    write_u16(process, kImageBase + 0x00u, 0x5A4Du);
+
+    write_u32(process, kImageBase + 0x3Cu, 0xFFFFFFFFu);
+    expect(kImageBase + 0x1000u, 0u,
+           "IsNonwritable: e_lfanew into unmapped/high memory returns 0");
+    write_u32(process, kImageBase + 0x3Cu, kPeOffset);
+
+    write_u16(process, kImageBase + kPeOffset + 0x18u, 0x020Bu);
+    expect(kImageBase + 0x1000u, 0u,
+           "IsNonwritable: PE32+ optional magic returns 0");
+    write_u16(process, kImageBase + kPeOffset + 0x18u, 0x010Bu);
+
+    write_u16(process, kImageBase + kPeOffset + 0x06u, 0u);
+    expect(kImageBase + 0x1000u, 0u,
+           "IsNonwritable: zero sections returns 0");
+    write_u16(process, kImageBase + kPeOffset + 0x06u, 3u);
+
+    check(process.memory().unmap_image_section(kImageBase),
+          "IsNonwritable: synthetic PE32 image unmaps");
+    expect(kImageBase + 0x1000u, 0u,
+           "IsNonwritable: unmapped image returns 0");
+
+    const auto stats_after = process.memory().stats();
+    check(stats_after.regions == stats_before.regions &&
+              stats_after.image_regions == stats_before.image_regions &&
+              stats_after.image_bytes == stats_before.image_bytes &&
+              stats_after.committed_pages == stats_before.committed_pages,
+          "IsNonwritable: synthetic image mapping is fully released");
 }
 
 void guard_memset(ProcessState& process, std::uint32_t base) {
@@ -323,6 +573,10 @@ std::int32_t read_guest_int(ProcessState& process, std::uint32_t address) {
 
 void guard_crt_math(ProcessState& process, std::uint32_t base) {
     using namespace age::generated;
+    // __setdefaultprecision is a successful no-op under the fixed CW=0x027F
+    // (IEEE-754 double / 53-bit) model: _controlfp_s(NULL, _PC_53, _MCW_PC).
+    check(guest_fn_004F2525() == 0u,
+          "__setdefaultprecision: host no-op returns 0u (controlfp_s success)");
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
     const double pi = 3.14159265358979323846264338327950288;
@@ -589,6 +843,231 @@ void guard_arena_ranges(ProcessState& process, std::uint32_t base) {
           "arena range: uncommitted address is rejected");
 }
 
+void guard_crt_locale(ProcessState& process, std::uint32_t base) {
+    using age::generated::guest_fn_004F9988;
+    using age::generated::guest_fn_004F9E68;
+    const std::uint32_t locinfo = base + 0x1500u;
+    const std::uint32_t locdata = base + 0x1520u;
+    const std::uint32_t src = base + 0x1600u;
+    const std::uint32_t dst = base + 0x1700u;
+    const std::uint32_t types = base + 0x1800u;
+
+    const auto set_locale = [&](std::uint32_t code_page) {
+        write_u32(process, locinfo, locdata);
+        write_u32(process, locdata + 4u, code_page);
+    };
+    const auto stats_before = process.memory().stats();
+
+    // GetStringTypeA: ANSI -> UTF-16 -> GetStringTypeW (CT_CTYPE1), explicit
+    // code page and exact write count.
+    set_locale(932u);
+    write_bytes(process, src, "A1 a", 4u);
+    fill_bytes(process, types, 12u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 1u, src, 4u, types, 932u, 0u) == 1u,
+          "GetStringTypeA: CT_CTYPE1 returns BOOL 1");
+    check(read_u16(process, types + 0u) == 0x0381u,
+          "GetStringTypeA: 'A' is upper|xdigit|alpha|defined");
+    check(read_u16(process, types + 2u) == 0x0284u,
+          "GetStringTypeA: '1' is digit|xdigit|defined");
+    check(read_u16(process, types + 4u) == 0x0248u,
+          "GetStringTypeA: space is space|blank|defined");
+    check(read_u16(process, types + 6u) == 0x0382u,
+          "GetStringTypeA: 'a' is lower|xdigit|alpha|defined");
+    check(read_u16(process, types + 8u) == 0xCCCCu,
+          "GetStringTypeA: does not write past cchSrc words");
+
+    // dwInfoType is passed through to GetStringTypeW (CT_CTYPE2 here).
+    write_bytes(process, src, "1", 1u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 2u, src, 1u, types, 932u, 0u) == 1u,
+          "GetStringTypeA: CT_CTYPE2 returns BOOL 1");
+    check(read_u16(process, types) == 0x0003u,
+          "GetStringTypeA: CT_CTYPE2 digit is EUROPENUMBER");
+    check(read_u16(process, types + 2u) == 0xCCCCu,
+          "GetStringTypeA: CT_CTYPE2 writes one word for one char");
+
+    // code_page == 0 resolves [localeinfo_struct]->code_page (+4) in guest
+    // memory instead of assuming CP932.
+    write_bytes(process, src, "A1", 2u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    set_locale(932u);
+    check(guest_fn_004F9988(locinfo, 1u, src, 2u, types, 0u, 0u) == 1u,
+          "GetStringTypeA: code_page 0 falls back to localeinfo_struct");
+    check(read_u16(process, types) == 0x0381u &&
+              read_u16(process, types + 2u) == 0x0284u &&
+              read_u16(process, types + 4u) == 0xCCCCu,
+          "GetStringTypeA: localeinfo code page classifies the input");
+
+    // cchSrc == -1 scans through the NUL terminator and classifies the NUL
+    // unit as well (control|defined).
+    write_bytes(process, src, "A", 1u);
+    write_byte(process, src + 1u, 0u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 1u, src, 0xFFFFFFFFu, types, 932u,
+                            0u) == 1u,
+          "GetStringTypeA: cchSrc == -1 succeeds");
+    check(read_u16(process, types) == 0x0381u &&
+              read_u16(process, types + 2u) == 0x0220u &&
+              read_u16(process, types + 4u) == 0xCCCCu,
+          "GetStringTypeA: cchSrc == -1 includes NUL in GetStringTypeW");
+
+    // Strict bError flag rejects a dangling CP932 lead byte in the sizing
+    // conversion; the output must remain untouched.
+    write_byte(process, src, 0x81u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 1u, src, 1u, types, 932u, 1u) == 0u,
+          "GetStringTypeA: bError rejects invalid CP932 sequence");
+    check(read_u16(process, types) == 0xCCCCu,
+          "GetStringTypeA: failed strict conversion leaves output untouched");
+
+    // cbMultiByte == 0 is invalid for MultiByteToWideChar sizing.
+    write_bytes(process, src, "A", 1u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 1u, src, 0u, types, 932u, 0u) == 0u,
+          "GetStringTypeA: cbMultiByte 0 returns 0");
+
+    // An unsupported dwInfoType fails in GetStringTypeW after conversion.
+    check(guest_fn_004F9988(locinfo, 8u, src, 1u, types, 932u, 0u) == 0u,
+          "GetStringTypeA: invalid dwInfoType returns 0");
+    check(read_u16(process, types) == 0xCCCCu,
+          "GetStringTypeA: invalid dwInfoType leaves output untouched");
+
+    // A NUL-only input must not bypass the shared MultiByteToWideChar
+    // code_page validation just because the NUL-splitting path never starts a
+    // conversion for it.
+    write_byte(process, src, 0u);
+    fill_bytes(process, types, 8u, 0xCCu);
+    check(guest_fn_004F9988(locinfo, 1u, src, 1u, types, 9999u, 0u) == 0u,
+          "GetStringTypeA: NUL-only input with unsupported code page returns 0");
+    check(read_u16(process, types) == 0xCCCCu,
+          "GetStringTypeA: rejected NUL-only input leaves output untouched");
+    check(guest_fn_004F9988(locinfo, 1u, src, 0xFFFFFFFFu, types, 9999u,
+                            0u) == 0u &&
+              read_u16(process, types) == 0xCCCCu,
+          "GetStringTypeA: NUL-only cchSrc == -1 with bad code page fails closed");
+
+    // LCMapStringA: cchDest == 0 is a sizing query and must not touch the
+    // supplied destination pointer even when it is non-null.
+    set_locale(932u);
+    write_bytes(process, src, "abc", 3u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 0u,
+                            932u, 0u) == 3u,
+          "LCMapStringA: UPPERCASE cchDest == 0 returns required bytes");
+    check(bytes_filled(process, dst, 0xAAu, 8u),
+          "LCMapStringA: cchDest == 0 does not write destination");
+
+    // Uppercase write; cchSrc = 3 excludes the terminator so only 3 bytes are
+    // written and the 4th guest byte stays untouched.
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 8u,
+                            932u, 0u) == 3u,
+          "LCMapStringA: UPPERCASE returns mapped byte count");
+    check(bytes_are(process, dst, "ABC", 3u) &&
+              read_byte(process, dst + 3u) == 0xAAu,
+          "LCMapStringA: UPPERCASE writes exactly the mapped bytes");
+
+    // Exact destination size succeeds.
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 3u,
+                            932u, 0u) == 3u &&
+              bytes_are(process, dst, "ABC", 3u) &&
+              read_byte(process, dst + 3u) == 0xAAu,
+          "LCMapStringA: exact cchDest succeeds without touching past it");
+
+    // cchSrc == -1 includes the NUL in the mapped output.
+    write_bytes(process, src, "AbC", 3u);
+    write_byte(process, src + 3u, 0u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000100u, src, 0xFFFFFFFFu,
+                            dst, 8u, 932u, 0u) == 4u,
+          "LCMapStringA: cchSrc == -1 returns mapped count including NUL");
+    check(bytes_are(process, dst, "abc", 3u) &&
+              read_byte(process, dst + 3u) == 0u &&
+              read_byte(process, dst + 4u) == 0xAAu,
+          "LCMapStringA: cchSrc == -1 lowercases and keeps the NUL");
+
+    // Positive cchSrc is clamped to first-NUL+1 just like the original scan:
+    // "Ab\0xy" with cchSrc 5 maps only "Ab\0" -> "ab\0" (3 bytes).
+    write_bytes(process, src, "Ab", 2u);
+    write_byte(process, src + 2u, 0u);
+    write_bytes(process, src + 3u, "xy", 2u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000100u, src, 5u, dst, 8u,
+                            932u, 0u) == 3u,
+          "LCMapStringA: positive cchSrc clamps at embedded NUL");
+    check(bytes_are(process, dst, "ab", 2u) &&
+              read_byte(process, dst + 2u) == 0u &&
+              read_byte(process, dst + 3u) == 0xAAu &&
+              read_byte(process, dst + 4u) == 0xAAu,
+          "LCMapStringA: clamped cchSrc ignores bytes after the NUL");
+
+    // CP932 double-byte round-trip: 0x82A0 (hiragana a) survives while ASCII
+    // 'A' lowercases to 'a' through the shared code-page tables.
+    write_byte(process, src, 0x82u);
+    write_byte(process, src + 1u, 0xA0u);
+    write_byte(process, src + 2u, 'A');
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000100u, src, 3u, dst, 8u,
+                            932u, 0u) == 3u,
+          "LCMapStringA: CP932 multibyte round-trip returns byte count");
+    check(read_byte(process, dst) == 0x82u &&
+              read_byte(process, dst + 1u) == 0xA0u &&
+              read_byte(process, dst + 2u) == 'a' &&
+              read_byte(process, dst + 3u) == 0xAAu,
+          "LCMapStringA: CP932 multibyte is preserved and ASCII is mapped");
+
+    // code_page == 0 resolves through localeinfo_struct for lcmap as well.
+    write_bytes(process, src, "AbC", 3u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    set_locale(932u);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 8u,
+                            0u, 0u) == 3u &&
+              bytes_are(process, dst, "ABC", 3u),
+          "LCMapStringA: code_page 0 uses localeinfo_struct");
+
+    // Too-small destination: WideCharToMultiByte fails with 0 and does not
+    // partially write the destination.
+    write_bytes(process, src, "abc", 3u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 2u,
+                            932u, 0u) == 0u,
+          "LCMapStringA: too-small cchDest returns 0");
+    check(bytes_filled(process, dst, 0xAAu, 8u),
+          "LCMapStringA: too-small cchDest leaves destination untouched");
+
+    // Unsupported code page / strict conversion failure / invalid map flags
+    // all fail closed with 0.
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 3u, dst, 8u,
+                            9999u, 0u) == 0u,
+          "LCMapStringA: unsupported code page returns 0");
+    write_byte(process, src, 0x81u);
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000200u, src, 1u, dst, 8u,
+                            932u, 1u) == 0u,
+          "LCMapStringA: bError rejects invalid CP932 sequence");
+    check(bytes_filled(process, dst, 0xAAu, 8u),
+          "LCMapStringA: failed strict conversion leaves destination untouched");
+    write_bytes(process, src, "abc", 3u);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000000u, src, 3u, dst, 8u,
+                            932u, 0u) == 0u,
+          "LCMapStringA: invalid dwMapFlags returns 0");
+    // The shared LCMapStringW shim only supports 0x100/0x200, so the
+    // LCMAP_SORTKEY flag fails closed there (no unreachable sort-key branch).
+    fill_bytes(process, dst, 8u, 0xAAu);
+    check(guest_fn_004F9E68(locinfo, 0x0411u, 0x00000400u, src, 3u, dst, 8u,
+                            932u, 0u) == 0u,
+          "LCMapStringA: LCMAP_SORTKEY returns 0");
+    check(bytes_filled(process, dst, 0xAAu, 8u),
+          "LCMapStringA: rejected LCMAP_SORTKEY leaves destination untouched");
+
+    // All temporary guest scratch regions must be released before returning.
+    const auto stats_after = process.memory().stats();
+    check(stats_after.regions == stats_before.regions &&
+              stats_after.reserved_bytes == stats_before.reserved_bytes,
+          "crt_locale: temporary guest scratch is released");
+}
+
 }  // namespace
 
 int main() {
@@ -601,7 +1080,11 @@ int main() {
     guard_arena_ranges(process, base);
     guard_itoa_s(process, base);
     guard_crt_math(process, base);
+    guard_crt_locale(process, base);
     guard_memset(process, base);
+    guard_strlen(process, base);
+    guard_initterm_e(process, base);
+    guard_is_nonwritable_in_current_image(process);
     guard_memcpy_impl("_memcpy: returns dst", &age::generated::guest_fn_004E74B0,
                       process, base);
     guard_memcpy_impl("_memcpy_0: returns dst",

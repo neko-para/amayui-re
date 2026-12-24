@@ -213,6 +213,19 @@ double guest_fn_004F2929(std::uint32_t arg0, std::uint32_t arg1,
     return std::pow(f64(arg0, arg1), f64(arg2, arg3));
 }
 
+std::uint32_t guest_fn_004F2525() {
+    // __setdefaultprecision: int __cdecl (void). The original executes
+    // _controlfp_s(NULL, _PC_53, _MCW_PC) and returns its errno_t.
+    //
+    // Current emitter model: guest floating point always runs as IEEE-754
+    // double, and the x87 control word is the fixed constant 0x027F
+    // (PC=10b = 53-bit precision); fldcw is structurally ignored and fnstcw
+    // always reads 0x027F. So the requested state is already in effect and
+    // this call is a no-op that succeeds, matching
+    // _controlfp_s(NULL, _PC_53, _MCW_PC) == 0.
+    return 0u;
+}
+
 // ---- one-input x87 intrinsic entry points (ST0 -> double) ----
 
 double guest_fn_004E7F70(double st0) {

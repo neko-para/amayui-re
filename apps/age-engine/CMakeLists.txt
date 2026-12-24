@@ -374,6 +374,8 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         src/runtime/host_fns/crt_memory.cpp
         src/runtime/host_fns/crt_conv.cpp
         src/runtime/host_fns/crt_math.cpp
+        src/runtime/host_fns/crt_locale.cpp
+        src/runtime/host_fns/crt_image.cpp
     )
     # The anchor is an INTERFACE source so every executable that links
     # age_engine_generated compiles it directly and its address-of references

@@ -360,6 +360,9 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                 break;
             case FlowClass::Return:
                 break;
+            case FlowClass::Trap:
+                // int3 is a noreturn terminal trap: no fallthrough edge.
+                break;
             case FlowClass::Call: {
                 // Near call (direct or indirect): only the fallthrough is a
                 // normal successor; the call target is not extent's business.
