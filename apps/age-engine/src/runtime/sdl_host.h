@@ -24,6 +24,7 @@
 struct SDL_Window;
 struct SDL_Renderer;
 struct SDL_Texture;
+struct SDL_Cursor;
 
 namespace age::runtime {
 
@@ -84,6 +85,18 @@ public:
     bool get_cursor_pos(int* x, int* y) const;
     bool set_cursor_pos(int x, int y);
 
+    // Cursor shape / visibility (`SetCursor` / `ShowCursor` shims).  SDL only
+    // gets touched while a real SDL window is active and shown; without video
+    // or in hidden mode these are safe no-ops (return true).
+    bool set_cursor_visible(bool visible);
+    bool set_cursor_shape(std::uint32_t cursor_handle);
+
+    // System dialog (`MessageBoxA` shim): SDL_ShowSimpleMessageBox.  Hidden
+    // windows return false without touching SDL (callers never block in
+    // automation mode).
+    bool show_simple_message_box(std::uint32_t u_type, const std::string& title,
+                                 const std::string& text);
+
     // Present an ARGB8888 frame whose memory layout is B,G,R,A per pixel
     // (little-endian 0xAARRGGBB, i.e. D3D9 A8R8G8B8 memory order).  The
     // renderer is created lazily from an existing SDL_Window and the
@@ -120,6 +133,7 @@ private:
     std::array<std::uint8_t, 256> key_pressed_{};
     std::array<std::uint8_t, 8> mouse_down_{};
     std::string last_error_;
+    SDL_Cursor* system_cursor_ = nullptr;
     std::unique_ptr<GpuRaster> gpu_raster_;
     bool gpu_raster_attempted_ = false;
 };

@@ -32,15 +32,21 @@
 //     table that GetAsyncKeyState and TranslateMessage observe in pure memory
 //     mode.  With an SDL window active, GetAsyncKeyState / GetCursorPos /
 //     SetCursorPos read and drive the live SDL host state instead.
+//     ShowCursor / SetCursor mirror their state to the SDL cursor
+//     (SDL_ShowCursor / SDL_HideCursor / SDL_SetCursor) once a visible SDL
+//     window exists; without video or in hidden mode they are safe no-ops.
 //   * GetSystemMetrics reports the fixed 1280x720 virtual screen and the
 //     deterministic caption / frame / icon / cursor / menu / min metrics used
 //     by the existing emulator-lift shim.  SystemParametersInfoA implements
 //     SPI_GETSELECTIONFADE, SPI_SETSELECTIONFADE and
 //     SPI_GETWINDOWSEXTENSION; other actions fail with FALSE (no silent
 //     true-ish success).
-//   * MessageBoxA is headless: it returns the deterministic default button for
-//     uType without blocking or creating a dialog (MB_YESNO defaults to IDNO,
-//     matching the established project contract).
+//   * MessageBoxA in hidden mode (--present hidden) never blocks: it returns
+//     IDOK without creating a dialog.  In window mode it reads the guest
+//     caption/text (CP932), converts them to UTF-8 and calls
+//     SDL_ShowSimpleMessageBox (returns IDOK; if SDL cannot show the box it
+//     falls back to the deterministic default button for uType, with the
+//     historical MB_YESNO -> IDNO contract).
 //   * SetRect / SetRectEmpty write 16-byte guest RECTs.  ScreenToClient /
 //     ClientToScreen validate a non-zero HWND and an 8-byte POINT; until a
 //     window-state backend exists, the virtual primary window is full-screen at
@@ -70,6 +76,7 @@
 #include <utility>
 
 #include "user32_internal.h"
+#include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime {
@@ -1288,17 +1295,28 @@ std::uint32_t SetCursorPos(ThreadCtx& thread, std::uint32_t x,
 }
 
 std::uint32_t ShowCursor(ThreadCtx& thread, std::uint32_t bShow) {
-    (void)thread;
-    std::lock_guard<std::mutex> lock(g_input_mutex);
-    g_input.show_count += (bShow != 0u) ? 1 : -1;
-    return static_cast<std::uint32_t>(g_input.show_count);
+    std::int32_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        g_input.show_count += (bShow != 0u) ? 1 : -1;
+        count = g_input.show_count;
+    }
+    if (thread.process != nullptr) {
+        thread.process->host().set_cursor_visible(count >= 0);
+    }
+    return static_cast<std::uint32_t>(count);
 }
 
 std::uint32_t SetCursor(ThreadCtx& thread, std::uint32_t hCursor) {
-    (void)thread;
-    std::lock_guard<std::mutex> lock(g_input_mutex);
-    const std::uint32_t old = g_input.cursor_handle;
-    g_input.cursor_handle = hCursor;
+    std::uint32_t old = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        old = g_input.cursor_handle;
+        g_input.cursor_handle = hCursor;
+    }
+    if (thread.process != nullptr) {
+        thread.process->host().set_cursor_shape(hCursor);
+    }
     return old;
 }
 
@@ -1397,11 +1415,26 @@ std::uint32_t SystemParametersInfoA(ThreadCtx& thread,
 std::uint32_t MessageBoxA(ThreadCtx& thread, std::uint32_t hWnd,
                           std::uint32_t lpText, std::uint32_t lpCaption,
                           std::uint32_t uType) {
-    (void)thread;
     (void)hWnd;
-    (void)lpText;
-    (void)lpCaption;
-    return message_box_default_result(uType);
+    constexpr std::uint32_t kIdOk = 1;
+    if (thread.process == nullptr) {
+        return kIdOk;
+    }
+    SdlHost& host = thread.process->host();
+    if (!host.show_window_enabled()) {
+        // Hidden / automation mode: never block on a system dialog.  The
+        // deterministic IDOK result matches SDL_ShowSimpleMessageBox's single
+        // OK button.
+        return kIdOk;
+    }
+    std::string text;
+    std::string caption;
+    (void)read_guest_ansi(thread, lpText, &text);
+    (void)read_guest_ansi(thread, lpCaption, &caption);
+    const bool shown = host.show_simple_message_box(
+        uType, kernel32::cp932_text_to_utf8(caption),
+        kernel32::cp932_text_to_utf8(text));
+    return shown ? kIdOk : message_box_default_result(uType);
 }
 
 // ===========================================================================

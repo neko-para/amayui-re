@@ -16,15 +16,15 @@
 //     fonts select the deterministic default font description; stock
 //     brushes / pens / palette only record their token.  DeleteObject refuses
 //     stock objects, DCs, font-memory handles, and still-selected objects.
-//   * There is no host FreeType raster backend in age-engine yet.  Font
-//     metrics, glyph advances and text extents therefore come from a clean
-//     deterministic model driven by the full LOGFONT description (height,
-//     width, weight, italic/underline/strike-out, charset, precision,
-//     quality, pitch/family and face name).  The model's caches are keyed by
-//     the complete description (plus the glyph code / text bytes) and never
-//     by HDC.  GetGlyphOutlineA answers GGO_METRICS and packs a deterministic
-//     filled-box bitmap for GGO_BITMAP / GGO_GRAY4 / GGO_GRAY8; other formats
-//     and non-identity transforms return GDI_ERROR.
+//   * Font glyphs / metrics come from the host FreeType backend
+//     (`age::runtime::FontEngine`, loaded with the Amayui CN font) when it is
+//     available.  GGO_METRICS and GGO_BITMAP / GGO_GRAY2 / GGO_GRAY4 /
+//     GGO_GRAY8 are packed from real FreeType coverage, honouring baseline
+//     compensation and `lfWidth` horizontal scaling.  When the host font is
+//     unavailable (pure in-memory / asset-free runs) gdi32 falls back to the
+//     previous deterministic model driven by the full LOGFONT description.
+//     Both paths are keyed by the complete description (plus the glyph code /
+//     text bytes) and never by HDC.
 //   * TextOutA validates its arguments and records the call / glyph counts on
 //     the DC but writes no pixels: age-engine has no DC surface yet.
 //   * Region construction / boolean operations use the same canonical
@@ -32,9 +32,10 @@
 //     ellipse and odd-even polygon scanlines, y-band boolean algebra,
 //     RGNDATA layout, half-open hit tests).  WINDING polygon fill is refused
 //     (NULL) rather than silently treated as ALTERNATE.
-//   * AddFontMemResourceEx records a readable guest font image as an opaque
-//     memory-font token (not parsed without a font backend); Remove frees the
-//     token in O(1).  *pNumFonts is written as 1 on success and 0 on failure.
+//   * AddFontMemResourceEx registers a readable guest font image with the
+//     host FontEngine as a missing-glyph fallback (the main face stays Amayui
+//     CN); Remove releases it in O(1).  *pNumFonts is written as 1 on success
+//     and 0 on failure.
 //   * EnumFontFamiliesExA validates the DC and callback; age-engine currently
 //     has no guest-callback dispatch (the generated `call_indirect` helper
 //     aborts), so no callback can be invoked and the call reports failure (0)
@@ -58,6 +59,8 @@
 #include <utility>
 #include <vector>
 
+#include "kernel32_cp932.h"
+#include "runtime/font_engine.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::gdi32 {
@@ -109,6 +112,7 @@ constexpr std::size_t kMaxPolygonPoints = 1u << 20;
 
 constexpr std::uint32_t kGgoMetrics = 0u;
 constexpr std::uint32_t kGgoBitmap = 1u;
+constexpr std::uint32_t kGgoGray2 = 4u;
 constexpr std::uint32_t kGgoGray4 = 5u;
 constexpr std::uint32_t kGgoGray8 = 6u;
 constexpr std::uint32_t kGgoUnhinted = 0x0100u;
@@ -819,6 +823,9 @@ struct GlyphModel {
     std::int32_t origin_x = 0;
     std::int32_t origin_y = 0;
     std::int32_t advance = 0;
+    // Real FreeType glyph coverage (empty for the deterministic fallback;
+    // the fallback path keeps its historical filled-box packing).
+    std::vector<std::uint8_t> coverage;
 };
 
 bool is_utf8_face(const FontDesc& desc) {
@@ -936,6 +943,275 @@ GlyphModel compute_glyph(const FontDesc& desc, const FontModel& model,
     glyph.origin_x = 0;
     glyph.origin_y = model.ascent;
     return glyph;
+}
+
+// ---------------------------------------------------------------------------
+// Host FreeType font bridge (used when FontEngine is available; otherwise
+// every helper falls back to the deterministic model above)
+// ---------------------------------------------------------------------------
+int font_pixel_size(const FontDesc& desc) {
+    std::int64_t height = desc.height < 0
+                              ? -static_cast<std::int64_t>(desc.height)
+                              : static_cast<std::int64_t>(desc.height);
+    if (height == 0) height = 16;
+    if (height < 1) height = 1;
+    if (height > 512) height = 512;
+    return static_cast<int>(height);
+}
+
+bool font_is_bold(const FontDesc& desc) { return desc.weight >= 700; }
+
+// lift `gdiHalfEmReferenceRequest`: MS Gothic + |lfWidth| == |lfHeight|/2 is a
+// neutral reference request on real GDI; skip lfWidth scaling for it.
+bool half_em_reference_request(const FontDesc& desc) {
+    if (desc.width == 0 || desc.height == 0) return false;
+    const long long h =
+        desc.height < 0 ? -static_cast<long long>(desc.height) : desc.height;
+    const long long w =
+        desc.width < 0 ? -static_cast<long long>(desc.width) : desc.width;
+    if (h <= 0 || w * 2 != h) return false;
+    static const char kMsGothic[] =
+        "\x82\x6C\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4E";
+    constexpr std::size_t kMsGothicLen = sizeof(kMsGothic) - 1;
+    const std::string& name = desc.face_name;
+    if (name.size() == kMsGothicLen &&
+        name.compare(0, kMsGothicLen, kMsGothic) == 0) {
+        return true;
+    }
+    if (name.size() == kMsGothicLen + 1 && name[0] == '@' &&
+        name.compare(1, kMsGothicLen, kMsGothic) == 0) {
+        return true;
+    }
+    std::string lower;
+    lower.reserve(name.size());
+    for (const char c : name) {
+        lower.push_back(static_cast<char>(
+            c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c));
+    }
+    return lower == "ms gothic" || lower == "@ms gothic";
+}
+
+// A-version `uChar` → Unicode codepoint for the host FreeType face.
+char32_t engine_codepoint(const FontDesc& desc, std::uint32_t uchar) {
+    if (is_utf8_face(desc)) return static_cast<char32_t>(uchar);
+    return static_cast<char32_t>(
+        kernel32::cp932_uchar_to_unicode(uchar));
+}
+
+// A-version text bytes → Unicode codepoints (CP932 unless the UTF-8 sentinel
+// face was requested; invalid UTF-8 bytes become U+FFFD).
+bool decode_engine_text(const FontDesc& desc, std::string_view text,
+                        std::vector<char32_t>* out) {
+    out->clear();
+    if (is_utf8_face(desc)) {
+        std::size_t i = 0;
+        while (i < text.size()) {
+            const std::uint8_t b0 =
+                static_cast<std::uint8_t>(text[i]);
+            if (b0 < 0x80u) {
+                out->push_back(static_cast<char32_t>(b0));
+                ++i;
+                continue;
+            }
+            std::size_t need = 0;
+            char32_t cp = 0;
+            char32_t min = 0;
+            if (b0 >= 0xC2u && b0 <= 0xDFu) {
+                need = 1;
+                cp = b0 & 0x1Fu;
+                min = 0x80u;
+            } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+                need = 2;
+                cp = b0 & 0x0Fu;
+                min = 0x800u;
+            } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+                need = 3;
+                cp = b0 & 0x07u;
+                min = 0x10000u;
+            }
+            bool ok = need != 0 && i + need < text.size();
+            for (std::size_t k = 1; ok && k <= need; ++k) {
+                const std::uint8_t cont =
+                    static_cast<std::uint8_t>(text[i + k]);
+                if ((cont & 0xC0u) != 0x80u) {
+                    ok = false;
+                    break;
+                }
+                cp = (cp << 6) | (cont & 0x3Fu);
+            }
+            if (ok) {
+                ok = cp >= min && cp <= 0x10FFFFu &&
+                     !(cp >= 0xD800u && cp <= 0xDFFFu);
+            }
+            if (!ok) {
+                out->push_back(0xFFFDu);
+                ++i;
+                continue;
+            }
+            out->push_back(cp);
+            i += need + 1;
+        }
+        return true;
+    }
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const std::uint8_t b0 = static_cast<std::uint8_t>(text[i]);
+        if (is_cp932_lead(b0) && i + 1 < text.size()) {
+            const std::uint8_t b1 =
+                static_cast<std::uint8_t>(text[i + 1]);
+            if (is_cp932_trail(b1)) {
+                const std::uint32_t uchar =
+                    (static_cast<std::uint32_t>(b0) << 8) | b1;
+                out->push_back(static_cast<char32_t>(
+                    kernel32::cp932_uchar_to_unicode(uchar)));
+                i += 2;
+                continue;
+            }
+        }
+        out->push_back(static_cast<char32_t>(
+            kernel32::cp932_uchar_to_unicode(b0)));
+        ++i;
+    }
+    return true;
+}
+
+FontEngine* font_engine_if_available(ThreadCtx& thread) {
+    if (thread.process == nullptr) return nullptr;
+    FontEngine& fonts = thread.process->fonts();
+    return fonts.available() ? &fonts : nullptr;
+}
+
+bool real_glyph(FontEngine& fonts, const FontDesc& desc, char32_t cp,
+                GlyphModel* out) {
+    const int size = font_pixel_size(desc);
+    const bool bold = font_is_bold(desc);
+    GlyphMask mask;
+    if (!fonts.glyph(cp, size, bold, &mask)) return false;
+    if (desc.width != 0 && !half_em_reference_request(desc)) {
+        int natural_num = 0;
+        int natural_den = 0;
+        if (fonts.naturalAverageWidth(size, bold, &natural_num,
+                                      &natural_den)) {
+            GlyphMask scaled;
+            fontWidthScaleGlyph(mask, natural_num, natural_den, desc.width,
+                                &scaled);
+            mask = std::move(scaled);
+        }
+    }
+    GlyphModel glyph;
+    glyph.black_box_x =
+        static_cast<std::uint32_t>(std::max(0, mask.black_box_x));
+    glyph.black_box_y =
+        static_cast<std::uint32_t>(std::max(0, mask.black_box_y));
+    glyph.origin_x = mask.origin_x;
+    glyph.origin_y = mask.origin_y;
+    glyph.advance = mask.advance;
+    glyph.coverage = std::move(mask.coverage);
+    *out = std::move(glyph);
+    return true;
+}
+
+bool real_text_metrics(FontEngine& fonts, const FontDesc& desc,
+                       FontModel* out) {
+    const int size = font_pixel_size(desc);
+    const bool bold = font_is_bold(desc);
+    HostTextMetrics tm;
+    if (!fonts.metrics(size, bold, &tm)) return false;
+    FontModel model;
+    model.height = tm.height;
+    model.ascent = tm.ascent;
+    model.descent = tm.descent;
+    model.internal_leading = tm.internal_leading;
+    model.external_leading = tm.external_leading;
+    model.ave_char_width = static_cast<std::uint32_t>(
+        std::max(0, tm.ave_char_width));
+    model.max_char_width = static_cast<std::uint32_t>(
+        std::max(0, tm.max_char_width));
+    if (desc.width != 0) {
+        const long long width =
+            desc.width < 0 ? -static_cast<long long>(desc.width) : desc.width;
+        const int requested =
+            width > 0x7FFFFFFFll ? 0x7FFFFFFF : static_cast<int>(width);
+        if (!half_em_reference_request(desc)) {
+            int natural_num = 0;
+            int natural_den = 0;
+            int max_char_width =
+                static_cast<int>(model.max_char_width);
+            if (fonts.naturalAverageWidth(size, bold, &natural_num,
+                                          &natural_den)) {
+                max_char_width = fontWidthScaleValue(
+                    max_char_width, natural_num, natural_den, desc.width);
+            } else {
+                max_char_width = fontWidthScaleValue(
+                    max_char_width,
+                    static_cast<int>(model.ave_char_width), 1, desc.width);
+            }
+            if (max_char_width < requested) max_char_width = requested;
+            model.max_char_width = static_cast<std::uint32_t>(
+                std::max(0, max_char_width));
+        }
+        model.ave_char_width = static_cast<std::uint32_t>(requested);
+    }
+    model.weight = desc.weight;
+    model.italic = desc.italic;
+    model.underlined = desc.underline;
+    model.struck_out = desc.strike_out;
+    model.charset = desc.charset;
+    model.pitch_and_family = desc.pitch_and_family;
+    *out = model;
+    return true;
+}
+
+// Pack a real FreeType glyph's continuous coverage into the GGO buffer
+// layout: BITMAP = 1bpp rows DWORD-aligned; GRAY2/4/8 = byte-per-pixel
+// arrays (values 0..4 / 0..16 / 0..64) with rows DWORD-aligned.
+bool pack_real_glyph(const GlyphModel& glyph, std::uint32_t format,
+                     std::vector<std::uint8_t>* out) {
+    const int width = static_cast<int>(glyph.black_box_x);
+    const int height = static_cast<int>(glyph.black_box_y);
+    if (width < 0 || height < 0) return false;
+    std::uint32_t pitch = 0;
+    if (format == kGgoBitmap) {
+        pitch = static_cast<std::uint32_t>(((width + 31) >> 5) << 2);
+    } else if (format == kGgoGray2 || format == kGgoGray4 ||
+               format == kGgoGray8) {
+        pitch = static_cast<std::uint32_t>((width + 3) & ~3);
+    } else {
+        return false;
+    }
+    const std::uint64_t total =
+        static_cast<std::uint64_t>(pitch) * static_cast<std::uint64_t>(height);
+    if (total > 0xFFFFFFFFULL) return false;
+    out->assign(static_cast<std::size_t>(total), 0);
+    if (width == 0 || height == 0) return true;
+    if (glyph.coverage.size() <
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height)) {
+        return false;
+    }
+    const std::uint32_t max_level =
+        format == kGgoGray2 ? kGray2MaxLevel
+                            : (format == kGgoGray4 ? kGray4MaxLevel
+                                                   : kGray8MaxLevel);
+    for (int row = 0; row < height; ++row) {
+        std::uint8_t* dst = out->data() + static_cast<std::size_t>(row) * pitch;
+        for (int col = 0; col < width; ++col) {
+            const std::uint8_t coverage =
+                glyph.coverage[static_cast<std::size_t>(row) * width + col];
+            if (format == kGgoBitmap) {
+                if (coverage >= 128u) {
+                    dst[col >> 3] |= static_cast<std::uint8_t>(
+                        0x80u >> (col & 7));
+                }
+            } else {
+                const std::uint32_t level =
+                    (static_cast<std::uint32_t>(coverage) * max_level + 127u) /
+                    255u;
+                dst[col] = static_cast<std::uint8_t>(
+                    std::min(level, max_level));
+            }
+        }
+    }
+    return true;
 }
 
 class GdiMetricsCache {
@@ -1069,6 +1345,7 @@ struct GdiObject {
     FontDesc font;
     GdiRegion region;
     std::uint32_t font_mem_bytes = 0;
+    std::uint32_t font_mem_id = 0;  // FontEngine memory-font id (0 = none)
 };
 
 struct GdiStore {
@@ -1459,17 +1736,32 @@ std::uint32_t AddFontMemResourceEx(ThreadCtx& thread, std::uint32_t arg0,
         !guest_range_readable(thread, arg0, arg1)) {
         return 0u;
     }
+    std::vector<std::uint8_t> bytes;
+    if (!read_guest_bytes(thread, arg0, arg1, &bytes)) {
+        return 0u;
+    }
+    // Register with the host FreeType engine as a missing-glyph fallback
+    // (main face stays Amayui CN).  Invalid font bytes fail loudly with 0.
+    std::string family;
+    const std::uint32_t font_id =
+        thread.process->fonts().addMemoryFont(bytes.data(), bytes.size(), &family);
+    if (font_id == 0u) {
+        return 0u;
+    }
     GdiObject object;
     object.kind = GdiKind::FontMem;
     object.font_mem_bytes = arg1;
+    object.font_mem_id = font_id;
     const std::uint32_t handle = create_object(std::move(object));
     if (handle == 0u) {
+        thread.process->fonts().removeMemoryFont(font_id);
         return 0u;
     }
     if (!write_guest_u32(thread, arg3, 1u)) {
         GdiStore& s = store();
         std::lock_guard<std::mutex> lock(s.mutex);
         s.objects.erase(handle);
+        thread.process->fonts().removeMemoryFont(font_id);
         return 0u;
     }
     return handle;
@@ -1586,8 +1878,35 @@ std::uint32_t GetTextExtentPoint32A(ThreadCtx& thread, std::uint32_t arg0,
     if (arg3 == 0u || arg3 > 0xFFFFFFFFu - 7u) {
         return 0u;
     }
-    const FontModel model = metrics_cache().model(desc);
-    const Extent extent = metrics_cache().extent(desc, model, text);
+    Extent extent;
+    bool have_extent = false;
+    if (FontEngine* fonts = font_engine_if_available(thread)) {
+        std::vector<char32_t> codepoints;
+        decode_engine_text(desc, text, &codepoints);
+        std::int64_t pen = 0;
+        bool ok = true;
+        for (const char32_t cp : codepoints) {
+            GlyphModel glyph;
+            if (!real_glyph(*fonts, desc, cp, &glyph)) {
+                ok = false;
+                break;
+            }
+            pen += glyph.advance;
+            if (pen > 0x7FFFFFFFLL) pen = 0x7FFFFFFFLL;
+        }
+        HostTextMetrics tm;
+        if (ok &&
+            fonts->metrics(font_pixel_size(desc), font_is_bold(desc), &tm)) {
+            extent.width = static_cast<std::uint32_t>(pen);
+            extent.height = static_cast<std::uint32_t>(
+                std::max(0, tm.height));
+            have_extent = true;
+        }
+    }
+    if (!have_extent) {
+        const FontModel model = metrics_cache().model(desc);
+        extent = metrics_cache().extent(desc, model, text);
+    }
     if (!write_guest_u32(thread, arg3, extent.width)) {
         return 0u;
     }
@@ -1603,7 +1922,14 @@ std::uint32_t GetTextMetricsA(ThreadCtx& thread, std::uint32_t arg0,
     if (!copy_dc_font(thread, arg0, &desc)) {
         return 0u;
     }
-    const FontModel model = metrics_cache().model(desc);
+    FontModel model;
+    bool have_model = false;
+    if (FontEngine* fonts = font_engine_if_available(thread)) {
+        have_model = real_text_metrics(*fonts, desc, &model);
+    }
+    if (!have_model) {
+        model = metrics_cache().model(desc);
+    }
     if (!write_text_metric(thread, arg1, model)) {
         return 0u;
     }
@@ -1629,30 +1955,48 @@ std::uint32_t GetGlyphOutlineA(ThreadCtx& thread, std::uint32_t arg0,
         format &= ~kGgoUnhinted;
     }
     if (format != kGgoMetrics && format != kGgoBitmap &&
-        format != kGgoGray4 && format != kGgoGray8) {
+        format != kGgoGray2 && format != kGgoGray4 &&
+        format != kGgoGray8) {
         return kGdiError;
     }
-    const GlyphModel glyph = metrics_cache().glyph(desc, arg1);
+    GlyphModel glyph;
+    bool used_engine = false;
+    if (FontEngine* fonts = font_engine_if_available(thread)) {
+        const char32_t cp = engine_codepoint(desc, arg1);
+        used_engine = real_glyph(*fonts, desc, cp, &glyph);
+    }
+    if (!used_engine) {
+        glyph = metrics_cache().glyph(desc, arg1);
+    }
     if (!write_glyph_metrics(thread, arg3, glyph)) {
         return kGdiError;
     }
     if (format == kGgoMetrics) {
         return 1u;
     }
-    std::uint32_t row_bytes = 0;
-    if (format == kGgoBitmap) {
-        row_bytes = ((glyph.black_box_x + 31u) / 32u) * 4u;
-    } else if (format == kGgoGray4) {
-        row_bytes = ((glyph.black_box_x + 1u) / 2u + 3u) / 4u * 4u;
-    } else {
-        row_bytes = (glyph.black_box_x + 3u) / 4u * 4u;
-    }
-    const std::uint64_t needed64 =
-        static_cast<std::uint64_t>(row_bytes) * glyph.black_box_y;
-    if (needed64 > 0xFFFFFFFFULL) {
+    std::vector<std::uint8_t> packed;
+    if (used_engine && !pack_real_glyph(glyph, format, &packed)) {
         return kGdiError;
     }
-    const std::uint32_t needed = static_cast<std::uint32_t>(needed64);
+    std::uint32_t row_bytes = 0;
+    std::uint32_t needed = 0;
+    if (used_engine) {
+        needed = static_cast<std::uint32_t>(packed.size());
+    } else {
+        if (format == kGgoBitmap) {
+            row_bytes = ((glyph.black_box_x + 31u) / 32u) * 4u;
+        } else if (format == kGgoGray4) {
+            row_bytes = ((glyph.black_box_x + 1u) / 2u + 3u) / 4u * 4u;
+        } else {
+            row_bytes = (glyph.black_box_x + 3u) / 4u * 4u;
+        }
+        const std::uint64_t needed64 =
+            static_cast<std::uint64_t>(row_bytes) * glyph.black_box_y;
+        if (needed64 > 0xFFFFFFFFULL) {
+            return kGdiError;
+        }
+        needed = static_cast<std::uint32_t>(needed64);
+    }
     if (needed == 0u) {
         return 0u;
     }
@@ -1667,12 +2011,20 @@ std::uint32_t GetGlyphOutlineA(ThreadCtx& thread, std::uint32_t arg0,
             (std::uint64_t{1} << 32)) {
         return kGdiError;
     }
-    const std::uint8_t fill =
-        format == kGgoGray4 ? 0x11u : 0xFFu;
     auto& memory = thread.process->memory();
-    for (std::uint32_t i = 0; i < needed; ++i) {
-        if (!memory.wr8(arg5 + i, fill)) {
-            return kGdiError;
+    if (used_engine) {
+        for (std::uint32_t i = 0; i < needed; ++i) {
+            if (!memory.wr8(arg5 + i, packed[i])) {
+                return kGdiError;
+            }
+        }
+    } else {
+        const std::uint8_t fill =
+            format == kGgoGray2 ? 0x04u : (format == kGgoGray4 ? 0x11u : 0xFFu);
+        for (std::uint32_t i = 0; i < needed; ++i) {
+            if (!memory.wr8(arg5 + i, fill)) {
+                return kGdiError;
+            }
         }
     }
     return needed;
@@ -1734,13 +2086,20 @@ std::uint32_t RemoveFontMemResourceEx(ThreadCtx& thread,
     if (thread.process == nullptr) {
         return 0u;
     }
-    GdiStore& s = store();
-    std::lock_guard<std::mutex> lock(s.mutex);
-    const auto it = s.objects.find(arg0);
-    if (it == s.objects.end() || it->second.kind != GdiKind::FontMem) {
-        return 0u;
+    std::uint32_t font_id = 0;
+    {
+        GdiStore& s = store();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.objects.find(arg0);
+        if (it == s.objects.end() || it->second.kind != GdiKind::FontMem) {
+            return 0u;
+        }
+        font_id = it->second.font_mem_id;
+        s.objects.erase(it);
     }
-    s.objects.erase(it);
+    if (font_id != 0u) {
+        thread.process->fonts().removeMemoryFont(font_id);
+    }
     return 1u;
 }
 

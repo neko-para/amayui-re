@@ -26,6 +26,26 @@ find_package(ZLIB REQUIRED)
 # out of public headers; the static runtime/shims targets still carry the link
 # dependency so every consumer of the runtime resolves SDL3::SDL3.
 find_package(SDL3 3.4 CONFIG REQUIRED)
+# FreeType host font rasterizer (GDI/GetGlyphOutlineA real glyphs).  Linked
+# only into age_engine_runtime; public headers keep FreeType types out.
+find_package(Freetype REQUIRED)
+
+# Default host font (Amayui CN).  The file is a read-only in-repo corpus asset;
+# when it is missing the runtime FontEngine reports unavailable and the GDI
+# shim keeps its deterministic fallback metrics.
+set(AGE_ENGINE_HOST_FONT_PATH
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/fonts/Amayui-CN_cnjp.ttf"
+    CACHE FILEPATH "Default host font for the GDI FreeType backend")
+file(TO_CMAKE_PATH "${AGE_ENGINE_HOST_FONT_PATH}" AGE_ENGINE_HOST_FONT_PATH_CMAKE)
+if(EXISTS "${AGE_ENGINE_HOST_FONT_PATH}")
+    set(AGE_ENGINE_HOST_FONT_PRESENT TRUE)
+    message(STATUS "age-engine: host font ${AGE_ENGINE_HOST_FONT_PATH}")
+else()
+    set(AGE_ENGINE_HOST_FONT_PRESENT FALSE)
+    message(STATUS
+        "age-engine: host font not found at ${AGE_ENGINE_HOST_FONT_PATH}; "
+        "GDI GetGlyphOutlineA keeps the deterministic fallback metrics")
+endif()
 
 # Real AGE asset for the asset-gated ABI-only prototype. Default is the
 # read-only in-repo corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH.
@@ -43,6 +63,8 @@ endif()
 # FP contract: no fast-math, no FMA contraction.
 if(MSVC)
     add_compile_options(/fp:precise)
+    # Source comments / strings contain CJK text.
+    add_compile_options(/utf-8)
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     add_compile_options(-ffp-contract=off -fno-fast-math)
@@ -268,12 +290,25 @@ add_library(age_engine_runtime STATIC
     src/runtime/sdl_gpu_raster.cpp
     src/runtime/critical_sections.cpp
     src/runtime/audio.cpp
+    src/runtime/font_engine.cpp
+    src/runtime/clipboard.cpp
 )
 target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
-target_link_libraries(age_engine_runtime PUBLIC Threads::Threads PRIVATE SDL3::SDL3)
+target_link_libraries(age_engine_runtime
+    PUBLIC Threads::Threads
+    PRIVATE SDL3::SDL3
+            Freetype::Freetype
+)
+if(AGE_ENGINE_HOST_FONT_PRESENT)
+    target_compile_definitions(age_engine_runtime PRIVATE
+        "AGE_ENGINE_HOST_FONT_PATH=\"${AGE_ENGINE_HOST_FONT_PATH_CMAKE}\"")
+else()
+    target_compile_definitions(age_engine_runtime PRIVATE
+        "AGE_ENGINE_HOST_FONT_PATH=\"\"")
+endif()
 if(WIN32)
     target_link_libraries(age_engine_runtime PRIVATE d3dcompiler)
 endif()

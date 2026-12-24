@@ -8,6 +8,7 @@
 
 #include "com.h"
 #include "dynamic_dispatch.h"
+#include "font_engine.h"
 #include "guest_heap.h"
 #include "handle_table.h"
 #include "memory_arena.h"
@@ -185,6 +186,13 @@ public:
     SdlHost& host() noexcept { return host_; }
     const SdlHost& host() const noexcept { return host_; }
 
+    // Host font / GDI glyph raster layer (FreeType).  Lazy: no FreeType
+    // library or font file is touched until the GDI shim first asks for a
+    // glyph/metric; pure in-memory callers fall back to the deterministic
+    // metric model without any host font dependency.
+    FontEngine& fonts() noexcept { return fonts_; }
+    const FontEngine& fonts() const noexcept { return fonts_; }
+
     // Audio host layer (SDL3 audio subsystem + DirectSound feeder / mixer).
     // Does not touch SDL or start threads until begin() is called; pure
     // in-memory callers see an inert engine.  ~ProcessState shuts it down
@@ -233,6 +241,7 @@ private:
     MemoryArena memory_;
     ComRegistry com_;
     Vfs vfs_;
+    FontEngine fonts_;
     SdlHost host_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;

@@ -217,6 +217,10 @@ SdlHost::~SdlHost() {
     gpu_raster_.reset();
     std::lock_guard<std::mutex> lock(mutex_);
     destroy_renderer_locked();
+    if (system_cursor_ != nullptr) {
+        SDL_DestroyCursor(system_cursor_);
+        system_cursor_ = nullptr;
+    }
     for (auto& entry : windows_) {
         if (entry.second != nullptr) {
             SDL_DestroyWindow(entry.second);
@@ -482,6 +486,71 @@ bool SdlHost::set_cursor_pos(int x, int y) {
         return false;
     }
     return SDL_WarpMouseGlobal(static_cast<float>(x), static_cast<float>(y));
+}
+
+bool SdlHost::set_cursor_visible(bool visible) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!video_inited_ || !show_window_enabled_ || windows_.empty()) {
+        return true;  // no real window / hidden mode: safe no-op
+    }
+    return visible ? SDL_ShowCursor() : SDL_HideCursor();
+}
+
+bool SdlHost::set_cursor_shape(std::uint32_t cursor_handle) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!video_inited_ || !show_window_enabled_ || windows_.empty()) {
+        return true;  // no real window / hidden mode: safe no-op
+    }
+    if (cursor_handle == 0u) {
+        // Win32 SetCursor(NULL) removes the cursor glyph; SDL has no remove
+        // operation, so reset to the default cursor (closest portable
+        // behavior; hidden/headless callers never come here).
+        SDL_SetCursor(nullptr);
+        return true;
+    }
+    if (system_cursor_ == nullptr) {
+        system_cursor_ = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
+        if (system_cursor_ == nullptr) {
+            last_error_ = SDL_GetError();
+            return false;
+        }
+    }
+    if (!SDL_SetCursor(system_cursor_)) {
+        last_error_ = SDL_GetError();
+        return false;
+    }
+    return true;
+}
+
+bool SdlHost::show_simple_message_box(std::uint32_t u_type,
+                                      const std::string& title,
+                                      const std::string& text) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!show_window_enabled_) {
+            return false;  // hidden automation mode: never block on a dialog
+        }
+    }
+    SDL_MessageBoxFlags flags = SDL_MESSAGEBOX_INFORMATION;
+    switch (u_type & 0xF0u) {
+        case 0x10u:  // MB_ICONERROR
+            flags = SDL_MESSAGEBOX_ERROR;
+            break;
+        case 0x30u:  // MB_ICONWARNING
+            flags = SDL_MESSAGEBOX_WARNING;
+            break;
+        case 0x20u:  // MB_ICONQUESTION (no SDL question flag)
+        case 0x40u:  // MB_ICONINFORMATION
+        default:
+            flags = SDL_MESSAGEBOX_INFORMATION;
+            break;
+    }
+    if (!SDL_ShowSimpleMessageBox(flags, title.c_str(), text.c_str(), nullptr)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_error_ = SDL_GetError();
+        return false;
+    }
+    return true;
 }
 
 bool SdlHost::present_argb32(const std::uint8_t* bgra_pixels, int width,

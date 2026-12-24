@@ -81,6 +81,7 @@
 #include <vector>
 
 #include "runtime/address_layout.h"
+#include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -3199,6 +3200,75 @@ bool encode_multibyte(std::uint32_t code_page,
 }
 
 }  // namespace
+
+namespace {
+
+void append_utf8(std::string* out, std::uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out->push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+}
+
+}  // namespace
+
+std::uint32_t cp932_uchar_to_unicode(std::uint32_t uchar) {
+    // 与 lift `gdiCp932Char` 同一口径：<=0xFF 是单字节，>0xFF 是 (lead<<8)|trail。
+    if (uchar <= 0xFFu) {
+        const std::uint16_t unit = cp932_single(static_cast<std::uint8_t>(uchar));
+        if (unit != 0u) return unit;
+        return uchar;
+    }
+    const std::uint8_t lead = static_cast<std::uint8_t>((uchar >> 8) & 0xFFu);
+    const std::uint8_t trail = static_cast<std::uint8_t>(uchar & 0xFFu);
+    if (is_lead_byte_932(lead)) {
+        const std::uint16_t unit = cp932_pair(lead, trail);
+        if (unit != 0u) return unit;
+    }
+    return uchar;
+}
+
+std::string cp932_text_to_utf8(std::string_view bytes) {
+    std::string out;
+    out.reserve(bytes.size());
+    std::size_t index = 0u;
+    while (index < bytes.size()) {
+        const std::uint8_t b0 = static_cast<std::uint8_t>(bytes[index]);
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<char>(b0));
+            ++index;
+            continue;
+        }
+        if (is_lead_byte_932(b0) && index + 1u < bytes.size()) {
+            const std::uint8_t b1 = static_cast<std::uint8_t>(bytes[index + 1u]);
+            const std::uint16_t unit = cp932_pair(b0, b1);
+            if (unit != 0u) {
+                append_utf8(&out, unit);
+                index += 2u;
+                continue;
+            }
+        }
+        const std::uint16_t unit = cp932_single(b0);
+        if (unit != 0u) {
+            append_utf8(&out, unit);
+        } else {
+            append_utf8(&out, 0xFFFDu);
+        }
+        ++index;
+    }
+    return out;
+}
 
 std::uint32_t MultiByteToWideChar(ThreadCtx& thread, std::uint32_t arg0,
                                   std::uint32_t arg1, std::uint32_t arg2,
