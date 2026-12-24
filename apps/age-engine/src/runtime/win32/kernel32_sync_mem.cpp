@@ -67,6 +67,8 @@
 #include <vector>
 
 #include "runtime/address_layout.h"
+#include "runtime/audio.h"
+#include "runtime/critical_sections.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -217,51 +219,20 @@ bool heap_free(ThreadCtx& thread, std::uint32_t pointer) {
 }
 
 // ---- CRITICAL_SECTION side table -----------------------------------------
-
-std::mutex g_critical_section_mutex;
-std::unordered_map<std::uint32_t, std::shared_ptr<std::recursive_mutex>>
-    g_critical_sections;
-
-std::shared_ptr<std::recursive_mutex> lookup_critical_section(
-    std::uint32_t address) {
-    std::lock_guard<std::mutex> lock(g_critical_section_mutex);
-    const auto it = g_critical_sections.find(address);
-    return it == g_critical_sections.end() ? nullptr : it->second;
-}
-
-// Creates a table entry if missing.  The table lock is released before the
-// returned recursive_mutex can be locked by the caller.
-std::shared_ptr<std::recursive_mutex> get_or_create_critical_section(
-    std::uint32_t address) {
-    std::lock_guard<std::mutex> lock(g_critical_section_mutex);
-    auto& slot = g_critical_sections[address];
-    if (!slot) {
-        slot = std::make_shared<std::recursive_mutex>();
-    }
-    return slot;
-}
-
-void reset_critical_section_entry(std::uint32_t address) {
-    std::lock_guard<std::mutex> lock(g_critical_section_mutex);
-    g_critical_sections[address] = std::make_shared<std::recursive_mutex>();
-}
+//
+// The shared side table lives in runtime/critical_sections.{h,cpp} so the
+// audio feeder and this shim serialize on the same mutex for a guest EA.
 
 void initialize_critical_section(ThreadCtx& thread, std::uint32_t address,
                                  std::uint32_t spin_count, const char* api) {
-    if (thread.process == nullptr || address == 0u ||
-        address > 0xFFFFFFFFu - (kCriticalSectionSize - 1u)) {
+    if (thread.process == nullptr) {
         shim_abort(api, "invalid lpCriticalSection", address);
     }
-    auto& memory = thread.process->memory();
-    for (std::uint32_t offset = 0u; offset < kCriticalSectionSize; offset += 4u) {
-        if (!memory.wr32(address + offset, 0u)) {
-            shim_abort(api, "cannot clear lpCriticalSection", address);
-        }
+    std::string err;
+    if (!critical_sections::initialize(thread.process->memory(), address,
+                                       spin_count, &err)) {
+        shim_abort(api, err.c_str(), address);
     }
-    if (!memory.wr32(address + kCsSpinCount, spin_count)) {
-        shim_abort(api, "cannot write SpinCount", address);
-    }
-    reset_critical_section_entry(address);
 }
 
 // ---- events / waits -------------------------------------------------------
@@ -581,71 +552,37 @@ std::uint32_t InitializeCriticalSectionAndSpinCount(ThreadCtx& thread,
 
 std::uint32_t EnterCriticalSection(ThreadCtx& thread, std::uint32_t arg0) {
     const char* const api = "EnterCriticalSection";
-    if (thread.process == nullptr || arg0 == 0u ||
-        arg0 > 0xFFFFFFFFu - (kCriticalSectionSize - 1u)) {
+    if (thread.process == nullptr) {
         shim_abort(api, "invalid lpCriticalSection", arg0);
     }
-    const std::shared_ptr<std::recursive_mutex> mutex =
-        get_or_create_critical_section(arg0);
-    // The table mutex is no longer held; blocking here is safe.
-    mutex->lock();
-    auto& memory = thread.process->memory();
-    const auto recursion = memory.rd32(arg0 + kCsRecursionCount);
-    if (!recursion.has_value()) {
-        shim_abort(api, "cannot read RecursionCount", arg0);
-    }
-    if (*recursion == 0u) {
-        if (!memory.wr32(arg0 + kCsOwningThread, guest_thread_id(thread))) {
-            shim_abort(api, "cannot write OwningThread", arg0);
-        }
-    }
-    const std::uint32_t next = *recursion + 1u;
-    if (!memory.wr32(arg0 + kCsRecursionCount, next) ||
-        !memory.wr32(arg0 + kCsLockCount, next - 1u)) {
-        shim_abort(api, "cannot update critical section counts", arg0);
+    std::string err;
+    if (!critical_sections::enter_as(thread.process->memory(), arg0,
+                                     guest_thread_id(thread), &err)) {
+        shim_abort(api, err.c_str(), arg0);
     }
     return 0u;
 }
 
 std::uint32_t LeaveCriticalSection(ThreadCtx& thread, std::uint32_t arg0) {
     const char* const api = "LeaveCriticalSection";
-    if (thread.process == nullptr || arg0 == 0u ||
-        arg0 > 0xFFFFFFFFu - (kCriticalSectionSize - 1u)) {
+    if (thread.process == nullptr) {
         shim_abort(api, "invalid lpCriticalSection", arg0);
     }
-    const std::shared_ptr<std::recursive_mutex> mutex =
-        lookup_critical_section(arg0);
-    if (!mutex) {
-        shim_abort(api, "lpCriticalSection was not initialized", arg0);
+    std::string err;
+    if (!critical_sections::leave_as(thread.process->memory(), arg0,
+                                     guest_thread_id(thread), &err)) {
+        shim_abort(api, err.c_str(), arg0);
     }
-    auto& memory = thread.process->memory();
-    const auto recursion = memory.rd32(arg0 + kCsRecursionCount);
-    const auto owner = memory.rd32(arg0 + kCsOwningThread);
-    if (!recursion.has_value() || !owner.has_value()) {
-        shim_abort(api, "cannot read critical section state", arg0);
-    }
-    const std::uint32_t thread_id = guest_thread_id(thread);
-    if (*recursion == 0u || *owner != thread_id) {
-        shim_abort(api, "unbalanced or foreign-thread LeaveCriticalSection",
-                   arg0);
-    }
-    const std::uint32_t next = *recursion - 1u;
-    if (!memory.wr32(arg0 + kCsRecursionCount, next) ||
-        !memory.wr32(arg0 + kCsLockCount, next - 1u)) {
-        shim_abort(api, "cannot update critical section counts", arg0);
-    }
-    if (next == 0u &&
-        !memory.wr32(arg0 + kCsOwningThread, 0u)) {
-        shim_abort(api, "cannot clear OwningThread", arg0);
-    }
-    mutex->unlock();
     return 0u;
 }
 
 std::uint32_t DeleteCriticalSection(ThreadCtx& thread, std::uint32_t arg0) {
     const char* const api = "DeleteCriticalSection";
-    if (thread.process == nullptr || arg0 == 0u ||
-        arg0 > 0xFFFFFFFFu - (kCriticalSectionSize - 1u)) {
+    if (thread.process == nullptr) {
+        shim_abort(api, "invalid lpCriticalSection", arg0);
+    }
+    if (arg0 == 0u ||
+        arg0 > 0xFFFFFFFFu - (critical_sections::kSize - 1u)) {
         shim_abort(api, "invalid lpCriticalSection", arg0);
     }
     auto& memory = thread.process->memory();
@@ -654,10 +591,7 @@ std::uint32_t DeleteCriticalSection(ThreadCtx& thread, std::uint32_t arg0) {
             shim_abort(api, "cannot clear lpCriticalSection", arg0);
         }
     }
-    {
-        std::lock_guard<std::mutex> lock(g_critical_section_mutex);
-        g_critical_sections.erase(arg0);
-    }
+    critical_sections::erase(arg0);
     return 0u;
 }
 
@@ -764,6 +698,8 @@ std::uint32_t SetEvent(ThreadCtx& thread, std::uint32_t arg0) {
         return 0u;
     }
     signal_event(*state);
+    // Audio feeder quit event hook (Sound+0x514): the feeder wakes and exits.
+    thread.process->audio().noteEventSet(arg0);
     return 1u;
 }
 
@@ -790,6 +726,12 @@ std::uint32_t WaitForSingleObject(ThreadCtx& thread, std::uint32_t arg0,
     if (thread.process == nullptr) {
         thread.last_error = kErrorInvalidHandle;
         return kWaitFailed;
+    }
+    if (thread.process->audio().isFeederHandle(arg0)) {
+        // Win32 waits on the feeder thread handle: join the host feeder thread
+        // and report a signaled object (lift kernel32_sync::waitOne hook).
+        thread.process->audio().joinFeeder();
+        return kWaitObject0;
     }
     const auto state =
         thread.process->handles().lookup<EventState>(arg0, HandleTag::Event);
@@ -856,6 +798,13 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
             thread.last_error = kErrorInvalidParameter;
             return kWaitFailed;
         }
+        if (thread.process->audio().isFeederHandle(*raw)) {
+            // Treat the feeder thread handle as an already-signaled object
+            // after joining it (same hook as WaitForSingleObject).
+            thread.process->audio().joinFeeder();
+            states.push_back(nullptr);
+            continue;
+        }
         const auto state =
             thread.process->handles().lookup<EventState>(*raw,
                                                          HandleTag::Event);
@@ -877,6 +826,10 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
     for (;;) {
         if (!wait_all) {
             for (std::size_t index = 0u; index < states.size(); ++index) {
+                if (!states[index]) {
+                    return kWaitObject0 +
+                           static_cast<std::uint32_t>(index);
+                }
                 std::lock_guard<std::mutex> state_lock(states[index]->mutex);
                 if (states[index]->signaled) {
                     if (!states[index]->manual_reset) {
@@ -892,7 +845,7 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
                 std::vector<EventState*> unique_states;
                 unique_states.reserve(states.size());
                 for (const auto& state : states) {
-                    unique_states.push_back(state.get());
+                    if (state) unique_states.push_back(state.get());
                 }
                 std::sort(unique_states.begin(), unique_states.end());
                 unique_states.erase(
@@ -905,6 +858,7 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
                 }
                 all_signaled = true;
                 for (const auto& state : states) {
+                    if (!state) continue;
                     if (!state->signaled) {
                         all_signaled = false;
                         break;
@@ -912,6 +866,7 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
                 }
                 if (all_signaled) {
                     for (const auto& state : states) {
+                        if (!state) continue;
                         if (!state->manual_reset) {
                             state->signaled = false;
                         }

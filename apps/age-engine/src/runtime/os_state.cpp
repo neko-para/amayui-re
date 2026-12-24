@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "audio.h"
+
 namespace age::runtime {
 
 ThreadCtx::ThreadCtx(ProcessState& owner) : process(&owner) {
@@ -54,9 +56,16 @@ bool ProcessState::SlotTable::in_use(std::uint32_t index) const {
 }
 
 ProcessState::ProcessState(std::uint32_t heap_base, std::uint32_t heap_size)
-    : heap_(heap_base, heap_size) {}
+    : heap_(heap_base, heap_size) {
+    audio_ = std::make_unique<AudioEngine>(*this);
+}
 
-ProcessState::~ProcessState() = default;
+ProcessState::~ProcessState() {
+    // Stop the audio mixer/feeder before any other member (memory, COM,
+    // handles) is torn down: the feeder executes guest code that touches
+    // guest memory and COM state.
+    if (audio_) audio_->shutdown();
+}
 
 std::unique_ptr<ThreadCtx> ProcessState::create_thread() {
     return std::make_unique<ThreadCtx>(*this);

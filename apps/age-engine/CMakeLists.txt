@@ -265,6 +265,8 @@ add_library(age_engine_runtime STATIC
     src/runtime/com.cpp
     src/runtime/pe_resource.cpp
     src/runtime/sdl_host.cpp
+    src/runtime/critical_sections.cpp
+    src/runtime/audio.cpp
 )
 target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -303,6 +305,7 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/d3dx9_mesh.cpp
     src/runtime/win32/d3d9.cpp
     src/runtime/win32/d3d9_com.cpp
+    src/runtime/win32/dsound.cpp
     src/runtime/d3dx9_x.cpp
     src/runtime/dynamic_dispatch.cpp
     shim/generated/win32_dynamic_exports.cpp

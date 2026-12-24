@@ -17,6 +17,7 @@
 namespace age::runtime {
 
 class ProcessState;
+class AudioEngine;
 struct MessageQueue;
 struct ThreadCtx;
 
@@ -184,6 +185,13 @@ public:
     SdlHost& host() noexcept { return host_; }
     const SdlHost& host() const noexcept { return host_; }
 
+    // Audio host layer (SDL3 audio subsystem + DirectSound feeder / mixer).
+    // Does not touch SDL or start threads until begin() is called; pure
+    // in-memory callers see an inert engine.  ~ProcessState shuts it down
+    // before any other member is destroyed.
+    AudioEngine& audio() noexcept { return *audio_; }
+    const AudioEngine& audio() const noexcept { return *audio_; }
+
     // Per-process TLS/FLS slot registries.  Each registry has its own lock.
     // These functions never call guest code.
     std::uint32_t tls_alloc();
@@ -229,6 +237,7 @@ private:
     SlotTable tls_slots_;
     SlotTable fls_slots_;
     dynamic_dispatch::GuestFnLookup guest_fn_lookup_ = nullptr;
+    std::unique_ptr<AudioEngine> audio_;
 };
 
 }  // namespace age::runtime

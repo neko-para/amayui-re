@@ -12,6 +12,10 @@
 
 namespace age::generated::rt {
 
+std::uint32_t dyn_shim_DirectSoundCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::dsound::DirectSoundCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
+}
+
 std::uint32_t dyn_shim_DecodePointer(std::uint32_t arg0) {
     return ::age::runtime::win32::kernel32::DecodePointer(::age::runtime::current_thread(), arg0);
 }
@@ -45,6 +49,7 @@ std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1) {
 namespace age::runtime::dynamic_dispatch {
 
 const DynamicShimEntry kDynamicShimEntries[] = {
+    {"dsound", "DirectSoundCreate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_DirectSoundCreate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"kernel32", "DecodePointer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_DecodePointer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"kernel32", "EncodePointer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_EncodePointer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"kernel32", "FlsAlloc", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_FlsAlloc), make_signature_tag(RetTag::U32, {ArgTag::U32})},

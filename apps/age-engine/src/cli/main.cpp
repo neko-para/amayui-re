@@ -22,6 +22,8 @@
 #include "functions.hpp"
 #include "loader/pe_image.h"
 #include "runtime/arena_stack.h"
+#include "runtime/audio.h"
+#include "runtime/audio_policy.h"
 #include "runtime/boot_loader.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
@@ -32,12 +34,19 @@ namespace fs = std::filesystem;
 
 constexpr const char* kUsage =
     "usage: age_engine_cli --appdata <path> [--present window|hidden]\n"
+    "                           [--audio off|sdl] [--sound]\n"
+    "                           [--audio-dump <path>]\n"
     "\n"
     "  --appdata <path>   writable appdata overlay root (required; also\n"
     "                     accepted as --appdata=<path>)\n"
     "  --present <mode>   window (default): create and show the SDL window;\n"
     "                     hidden: create the SDL window but keep it hidden\n"
     "                     (also accepted as --present=<mode>)\n"
+    "  --audio <mode>     off (default): no audio output; sdl: SDL3 audio\n"
+    "                     device output (also accepted as --audio=<mode>)\n"
+    "  --sound            unmute the audio delivery point (default muted)\n"
+    "  --audio-dump <p>   write a 48 kHz/S16/2ch WAV to <p> (device-free path;\n"
+    "                     also accepted as --audio-dump=<p>)\n"
     "  -h, --help         print this usage and exit\n";
 
 void print_usage(std::FILE* stream) {
@@ -112,6 +121,10 @@ int main(int argc, char** argv) {
     std::string appdata_arg;
     bool have_present = false;
     bool present_window = true;
+    age::runtime::AudioMode audio_mode = age::runtime::AudioMode::Off;
+    bool sound = false;
+    std::string dump_path;
+    bool have_dump = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -156,6 +169,47 @@ int main(int argc, char** argv) {
                 return usage_error("--present must be window or hidden");
             }
             have_present = true;
+            continue;
+        }
+        if (arg == "--audio" || arg.starts_with("--audio=")) {
+            std::string value;
+            if (arg == "--audio") {
+                if (i + 1 >= argc) {
+                    return usage_error("--audio requires off or sdl");
+                }
+                value = argv[++i];
+            } else {
+                value = arg.substr(std::string_view("--audio=").size());
+            }
+            const age::runtime::AudioModeParse parsed =
+                age::runtime::parseAudioMode(value.c_str());
+            if (!parsed.ok) {
+                return usage_error(parsed.error != nullptr ? parsed.error
+                                                           : "invalid --audio value");
+            }
+            audio_mode = parsed.mode;
+            continue;
+        }
+        if (arg == "--sound") {
+            sound = true;
+            continue;
+        }
+        if (arg == "--audio-dump" || arg.starts_with("--audio-dump=")) {
+            if (have_dump) {
+                return usage_error("duplicate --audio-dump");
+            }
+            if (arg == "--audio-dump") {
+                if (i + 1 >= argc || std::string_view(argv[i + 1]).starts_with("--")) {
+                    return usage_error("--audio-dump requires a path");
+                }
+                dump_path = argv[++i];
+            } else {
+                dump_path = arg.substr(std::string_view("--audio-dump=").size());
+            }
+            if (dump_path.empty()) {
+                return usage_error("--audio-dump requires a non-empty path");
+            }
+            have_dump = true;
             continue;
         }
         constexpr std::string_view kAppdataEquals = "--appdata=";
@@ -337,8 +391,21 @@ int main(int argc, char** argv) {
                 present_window ? "window" : "hidden");
     std::fflush(stdout);
 
+    std::string audio_error;
+    if (!process.audio().configure(audio_mode, dump_path, sound, &audio_error)) {
+        return fatal("audio configure failed", audio_error);
+    }
+    if (!process.audio().begin(&audio_error)) {
+        return fatal("audio begin failed", audio_error);
+    }
+
     BootContext context;
     stack->run(*thread, &boot_entry, &context);
+    process.audio().end();
+    if (process.audio().audioRequested()) {
+        process.audio().dumpSummary(stderr);
+        std::fflush(stderr);
+    }
     if (context.returned) {
         std::printf("age_engine_cli: PE entry returned 0x%08X\n",
                     static_cast<unsigned>(context.result));

@@ -194,6 +194,38 @@ std::uint32_t com_ID3DXSprite_SetTransform(ThreadCtx& thread, std::uint32_t self
 
 }  // namespace age::runtime::win32::d3dx9_43
 
+namespace age::runtime::win32::dsound {
+
+std::uint32_t com_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirectSound8_CreateSoundBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirectSound8_DuplicateSoundBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectSound8_GetCaps(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSound8_GetSpeakerConfig(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSound8_SetCooperativeLevel(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectSound8_SetSpeakerConfig(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_GetCaps(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_GetCurrentPosition(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectSoundBuffer8_GetFormat(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirectSoundBuffer8_GetFrequency(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_GetPan(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_GetStatus(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_GetVolume(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_Lock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6);
+std::uint32_t com_IDirectSoundBuffer8_Play(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirectSoundBuffer8_Restore(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirectSoundBuffer8_SetCurrentPosition(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_SetFormat(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_SetFrequency(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_SetPan(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_SetVolume(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectSoundBuffer8_Stop(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirectSoundBuffer8_Unlock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IDirectSoundNotify_SetNotificationPositions(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_Release(ThreadCtx& thread, std::uint32_t self);
+
+}  // namespace age::runtime::win32::dsound
+
 // ---- COM vtable specs ----
 
 namespace age::generated::com {

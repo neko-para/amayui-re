@@ -1823,6 +1823,180 @@ std::uint32_t com_method_IDirect3DVertexBuffer9_Unlock(std::uint32_t self) {
     std::abort();
 }
 
+std::uint32_t com_method_IDirectSound8_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSound8_CreateSoundBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_CreateSoundBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IDirectSound8_DuplicateSoundBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_DuplicateSoundBuffer(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSound8_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_GetCaps(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSound8_GetSpeakerConfig(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_GetSpeakerConfig(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSound8_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSound8_Release(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSound8_SetCooperativeLevel(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_SetCooperativeLevel(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSound8_SetSpeakerConfig(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSound8_SetSpeakerConfig(::age::runtime::current_thread(), self, arg0);
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSound8_24(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSound8", "unsupported+0x24", 0x24u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSound8_28(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSound8", "unsupported+0x28", 0x28u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetCaps(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetCurrentPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetCurrentPosition(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetFormat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetFormat(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetFrequency(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetFrequency(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetPan(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetPan(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetStatus(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetStatus(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_GetVolume(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetVolume(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Play(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Play(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Release(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Restore(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Restore(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_SetCurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetCurrentPosition(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_SetFormat(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetFormat(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_SetFrequency(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetFrequency(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_SetPan(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetPan(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_SetVolume(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetVolume(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Stop(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Stop(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundBuffer8_Unlock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Unlock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSoundBuffer8_28(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSoundBuffer8", "unsupported+0x28", 0x28u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSoundBuffer8_54(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSoundBuffer8", "unsupported+0x54", 0x54u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSoundBuffer8_58(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSoundBuffer8", "unsupported+0x58", 0x58u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectSoundBuffer8_5C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectSoundBuffer8", "unsupported+0x5C", 0x5Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+std::uint32_t com_method_IDirectSoundNotify_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundNotify_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectSoundNotify_Release(std::uint32_t self) {
+    return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectSoundNotify_SetNotificationPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::dsound::com_IDirectSoundNotify_SetNotificationPositions(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
 std::uint32_t com_method_IUnknown_AddRef(std::uint32_t self) {
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
@@ -2177,6 +2351,45 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IDirect3DVertexBuffer9", "unsupported+0x1C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirect3DVertexBuffer9_1C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IDirect3DVertexBuffer9", "unsupported+0x20", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirect3DVertexBuffer9_20), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IDirect3DVertexBuffer9", "unsupported+0x24", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirect3DVertexBuffer9_24), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSound8", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSound8", "CreateSoundBuffer", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_CreateSoundBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "DuplicateSoundBuffer", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_DuplicateSoundBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "GetCaps", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_GetCaps), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "GetSpeakerConfig", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_GetSpeakerConfig), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSound8", "SetCooperativeLevel", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_SetCooperativeLevel), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "SetSpeakerConfig", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_SetSpeakerConfig), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSound8", "unsupported+0x24", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSound8_24), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSound8", "unsupported+0x28", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSound8_28), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetCaps", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetCaps), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetCurrentPosition", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetCurrentPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetFormat", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetFrequency", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetFrequency), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetPan", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetPan), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetStatus", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetStatus), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "GetVolume", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_GetVolume), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Lock", 8u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Lock), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Play", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Play), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Restore", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Restore), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "SetCurrentPosition", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_SetCurrentPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "SetFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_SetFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "SetFrequency", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_SetFrequency), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "SetPan", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_SetPan), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "SetVolume", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_SetVolume), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Stop", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Stop), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "Unlock", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundBuffer8_Unlock), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundBuffer8", "unsupported+0x28", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSoundBuffer8_28), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "unsupported+0x54", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSoundBuffer8_54), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "unsupported+0x58", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSoundBuffer8_58), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundBuffer8", "unsupported+0x5C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectSoundBuffer8_5C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundNotify", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundNotify", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectSoundNotify", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectSoundNotify", "SetNotificationPositions", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_SetNotificationPositions), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IUnknown", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
@@ -2552,10 +2765,58 @@ const ::age::runtime::ComVtableSlot kComVtable_IDirect3DVertexBuffer9[] = {
     {0x34u, 0x7E901420u},
 };
 
-const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
-    {0x00u, 0x7E901500u},
+const ::age::runtime::ComVtableSlot kComVtable_IDirectSound8[] = {
+    {0x00u, 0x7E901540u},
     {0x04u, 0x7E9014F0u},
-    {0x08u, 0x7E901510u},
+    {0x08u, 0x7E901550u},
+    {0x0Cu, 0x7E901500u},
+    {0x10u, 0x7E901520u},
+    {0x14u, 0x7E901510u},
+    {0x18u, 0x7E901560u},
+    {0x1Cu, 0x7E901530u},
+    {0x20u, 0x7E901570u},
+    {0x24u, 0x7E901580u},
+    {0x28u, 0x7E901590u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundBuffer8[] = {
+    {0x00u, 0x7E901640u},
+    {0x04u, 0x7E9015A0u},
+    {0x08u, 0x7E901650u},
+    {0x0Cu, 0x7E9015B0u},
+    {0x10u, 0x7E9015C0u},
+    {0x14u, 0x7E9015D0u},
+    {0x18u, 0x7E901610u},
+    {0x1Cu, 0x7E9015F0u},
+    {0x20u, 0x7E9015E0u},
+    {0x24u, 0x7E901600u},
+    {0x28u, 0x7E9016E0u},
+    {0x2Cu, 0x7E901620u},
+    {0x30u, 0x7E901630u},
+    {0x34u, 0x7E901670u},
+    {0x38u, 0x7E901680u},
+    {0x3Cu, 0x7E9016B0u},
+    {0x40u, 0x7E9016A0u},
+    {0x44u, 0x7E901690u},
+    {0x48u, 0x7E9016C0u},
+    {0x4Cu, 0x7E9016D0u},
+    {0x50u, 0x7E901660u},
+    {0x54u, 0x7E9016F0u},
+    {0x58u, 0x7E901700u},
+    {0x5Cu, 0x7E901710u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundNotify[] = {
+    {0x00u, 0x7E901730u},
+    {0x04u, 0x7E901720u},
+    {0x08u, 0x7E901740u},
+    {0x0Cu, 0x7E901750u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
+    {0x00u, 0x7E901770u},
+    {0x04u, 0x7E901760u},
+    {0x08u, 0x7E901780u},
 };
 
 const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXEffect = {"ID3DXEffect", kComVtable_ID3DXEffect, 79u};
@@ -2568,6 +2829,9 @@ const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DSurface9 = {"IDirect
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DSwapChain9 = {"IDirect3DSwapChain9", kComVtable_IDirect3DSwapChain9, 10u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DTexture9 = {"IDirect3DTexture9", kComVtable_IDirect3DTexture9, 22u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DVertexBuffer9 = {"IDirect3DVertexBuffer9", kComVtable_IDirect3DVertexBuffer9, 14u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSound8 = {"IDirectSound8", kComVtable_IDirectSound8, 11u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundBuffer8 = {"IDirectSoundBuffer8", kComVtable_IDirectSoundBuffer8, 24u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundNotify = {"IDirectSoundNotify", kComVtable_IDirectSoundNotify, 4u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IUnknown = {"IUnknown", kComVtable_IUnknown, 3u};
 
 const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept {
@@ -2583,6 +2847,9 @@ const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept
         &kComVtableSpec_IDirect3DSwapChain9,
         &kComVtableSpec_IDirect3DTexture9,
         &kComVtableSpec_IDirect3DVertexBuffer9,
+        &kComVtableSpec_IDirectSound8,
+        &kComVtableSpec_IDirectSoundBuffer8,
+        &kComVtableSpec_IDirectSoundNotify,
         &kComVtableSpec_IUnknown,
     };
     for (const ::age::runtime::ComVtableSpec* spec : kSpecs) {

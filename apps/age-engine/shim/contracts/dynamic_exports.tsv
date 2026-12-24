@@ -14,3 +14,4 @@ kernel32	FlsFree	1	u32	kernel32::FlsFree	implemented	free FLS slot; invalid inde
 kernel32	FlsGetValue	1	u32	kernel32::FlsGetValue	implemented	per-thread FLS value; valid read clears last_error
 kernel32	FlsSetValue	2	u32	kernel32::FlsSetValue	implemented	per-thread FLS value; invalid index -> 0 + 87
 kernel32	GetProcAddress	2	u32	kernel32::GetProcAddress	implemented	module handle + export name -> dynamic shim handle; miss 0 + 127
+dsound	DirectSoundCreate	3	u32	dsound::DirectSoundCreate	implemented	dynamic DSOUND.DLL!DirectSoundCreate (LoadLibraryA + GetProcAddress); returns IDirectSound8

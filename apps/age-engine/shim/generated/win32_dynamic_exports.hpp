@@ -15,6 +15,12 @@
 
 // ---- semantic declarations for dynamic-only exports ----
 
+namespace age::runtime::win32::dsound {
+
+std::uint32_t DirectSoundCreate(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+
+}  // namespace age::runtime::win32::dsound
+
 namespace age::runtime::win32::kernel32 {
 
 std::uint32_t FlsAlloc(ThreadCtx& thread, std::uint32_t arg0);
@@ -28,6 +34,7 @@ std::uint32_t FlsSetValue(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
 
 namespace age::generated::rt {
 
+std::uint32_t dyn_shim_DirectSoundCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t dyn_shim_DecodePointer(std::uint32_t arg0);
 std::uint32_t dyn_shim_EncodePointer(std::uint32_t arg0);
 std::uint32_t dyn_shim_FlsAlloc(std::uint32_t arg0);

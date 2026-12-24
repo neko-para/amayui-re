@@ -188,3 +188,36 @@ ID3DXMesh	0x4C	GetAttributeTable	2	u32	d3dx9_43::com_ID3DXMesh_GetAttributeTable
 ID3DXMesh	0x60	LockAttributeBuffer	2	u32	d3dx9_43::com_ID3DXMesh_LockAttributeBuffer	locks per-face attribute buffer
 ID3DXMesh	0x64	UnlockAttributeBuffer	0	u32	d3dx9_43::com_ID3DXMesh_UnlockAttributeBuffer	unlock attribute buffer
 ID3DXMesh	0x70	SetAttributeTable	2	u32	d3dx9_43::com_ID3DXMesh_SetAttributeTable	replaces D3DXATTRIBUTERANGE table
+IDirectSound8	0x00	QueryInterface	2	u32	dsound::com_QueryInterface	IUnknown QI accepts IDirectSound8/IDirectSound/IUnknown
+IDirectSound8	0x04	AddRef	0	u32	dsound::com_AddRef	IUnknown AddRef returns new refcount
+IDirectSound8	0x08	Release	0	u32	dsound::com_Release	IUnknown Release; frees state at zero
+IDirectSound8	0x0C	CreateSoundBuffer	3	u32	dsound::com_IDirectSound8_CreateSoundBuffer	creates IDirectSoundBuffer8 COM object + guest PCM block
+IDirectSound8	0x10	GetCaps	1	u32	dsound::com_IDirectSound8_GetCaps	DSBCAPS-like deterministic silent-device caps
+IDirectSound8	0x14	DuplicateSoundBuffer	2	u32	dsound::com_IDirectSound8_DuplicateSoundBuffer	duplicates buffer with an independent PCM copy
+IDirectSound8	0x18	SetCooperativeLevel	2	u32	dsound::com_IDirectSound8_SetCooperativeLevel	records hwnd/level
+IDirectSound8	0x1C	GetSpeakerConfig	1	u32	dsound::com_IDirectSound8_GetSpeakerConfig	returns recorded speaker configuration
+IDirectSound8	0x20	SetSpeakerConfig	1	u32	dsound::com_IDirectSound8_SetSpeakerConfig	records speaker configuration
+IDirectSoundBuffer8	0x00	QueryInterface	2	u32	dsound::com_QueryInterface	buffer QI accepts Notify/Buffer8/Buffer/IUnknown
+IDirectSoundBuffer8	0x04	AddRef	0	u32	dsound::com_AddRef	IUnknown AddRef
+IDirectSoundBuffer8	0x08	Release	0	u32	dsound::com_Release	IUnknown Release; removes buffer and frees guest blocks
+IDirectSoundBuffer8	0x0C	GetCaps	1	u32	dsound::com_IDirectSoundBuffer8_GetCaps	DSBCAPS layout from recorded flags/bytes
+IDirectSoundBuffer8	0x10	GetCurrentPosition	2	u32	dsound::com_IDirectSoundBuffer8_GetCurrentPosition	AudioEngine played cursor or unlock byte counter
+IDirectSoundBuffer8	0x14	GetFormat	3	u32	dsound::com_IDirectSoundBuffer8_GetFormat	returns recorded WAVEFORMATEX
+IDirectSoundBuffer8	0x18	GetVolume	1	u32	dsound::com_IDirectSoundBuffer8_GetVolume	returns recorded 1/100 dB volume
+IDirectSoundBuffer8	0x1C	GetPan	1	u32	dsound::com_IDirectSoundBuffer8_GetPan	returns recorded pan
+IDirectSoundBuffer8	0x20	GetFrequency	1	u32	dsound::com_IDirectSoundBuffer8_GetFrequency	returns recorded sample rate
+IDirectSoundBuffer8	0x24	GetStatus	1	u32	dsound::com_IDirectSoundBuffer8_GetStatus	returns PLAYING/LOOPING bits from state
+IDirectSoundBuffer8	0x2C	Lock	7	u32	dsound::com_IDirectSoundBuffer8_Lock	hands out real guest PCM memory windows
+IDirectSoundBuffer8	0x30	Play	3	u32	dsound::com_IDirectSoundBuffer8_Play	AudioEngine play + state update
+IDirectSoundBuffer8	0x34	SetCurrentPosition	1	u32	dsound::com_IDirectSoundBuffer8_SetCurrentPosition	AudioEngine setPosition + state update
+IDirectSoundBuffer8	0x38	SetFormat	1	u32	dsound::com_IDirectSoundBuffer8_SetFormat	records WAVEFORMATEX + audio setFormat
+IDirectSoundBuffer8	0x3C	SetVolume	1	u32	dsound::com_IDirectSoundBuffer8_SetVolume	AudioEngine setVolume + state update
+IDirectSoundBuffer8	0x40	SetPan	1	u32	dsound::com_IDirectSoundBuffer8_SetPan	AudioEngine setPan + state update
+IDirectSoundBuffer8	0x44	SetFrequency	1	u32	dsound::com_IDirectSoundBuffer8_SetFrequency	records sample rate
+IDirectSoundBuffer8	0x48	Stop	0	u32	dsound::com_IDirectSoundBuffer8_Stop	AudioEngine stop + state update
+IDirectSoundBuffer8	0x4C	Unlock	4	u32	dsound::com_IDirectSoundBuffer8_Unlock	validates windows and records PCM byte totals
+IDirectSoundBuffer8	0x50	Restore	0	u32	dsound::com_IDirectSoundBuffer8_Restore	counts Restore calls
+IDirectSoundNotify	0x00	QueryInterface	2	u32	dsound::com_QueryInterface	IUnknown QI accepts IDirectSoundNotify/IUnknown
+IDirectSoundNotify	0x04	AddRef	0	u32	dsound::com_AddRef	IUnknown AddRef
+IDirectSoundNotify	0x08	Release	0	u32	dsound::com_Release	IUnknown Release; frees notify state block
+IDirectSoundNotify	0x0C	SetNotificationPositions	2	u32	dsound::com_IDirectSoundNotify_SetNotificationPositions	records 4 notification offsets and arms AudioEngine setNotify

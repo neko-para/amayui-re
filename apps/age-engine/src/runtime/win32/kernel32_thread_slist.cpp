@@ -64,6 +64,7 @@
 #include <utility>
 
 #include "runtime/os_state.h"
+#include "runtime/audio.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -486,6 +487,35 @@ std::uint32_t wait_semaphore_state(SemaphoreState& state,
 
 // ---- thread scheduling side state -----------------------------------------
 
+struct GuestThreadState {
+    std::uint32_t id = 0u;
+    std::uint32_t start = 0u;
+    std::uint32_t param = 0u;
+    std::uint32_t suspend_count = 0u;
+    std::int32_t priority = kThreadPriorityNormal;
+    std::uint64_t creation_filetime = 0u;
+};
+
+std::mutex g_thread_id_mutex;
+std::unordered_map<ProcessState*, std::uint32_t> g_next_thread_id;
+
+std::uint32_t alloc_guest_thread_id(ProcessState* process) {
+    std::lock_guard<std::mutex> lock(g_thread_id_mutex);
+    std::uint32_t& next = g_next_thread_id[process];
+    if (next == 0u) next = 0x1008u;
+    const std::uint32_t id = next;
+    next += 4u;
+    if (next == 0u) next = 4u;
+    return id;
+}
+
+std::shared_ptr<GuestThreadState> lookup_thread(
+    ThreadCtx& thread, std::uint32_t handle) {
+    if (thread.process == nullptr || handle == 0u) return nullptr;
+    return thread.process->handles().lookup<GuestThreadState>(
+        handle, HandleTag::Thread);
+}
+
 struct ThreadSchedulingState {
     std::int32_t priority = kThreadPriorityNormal;
     std::uint64_t creation_filetime = 0u;
@@ -495,20 +525,33 @@ std::mutex g_thread_scheduling_mutex;
 std::unordered_map<ThreadCtx*, ThreadSchedulingState> g_thread_scheduling;
 
 bool is_valid_thread_handle(ThreadCtx& thread, std::uint32_t handle) {
-    return thread.process != nullptr && handle == kCurrentThreadPseudoHandle;
+    return thread.process != nullptr &&
+           (handle == kCurrentThreadPseudoHandle ||
+            lookup_thread(thread, handle) != nullptr);
 }
 
 std::int32_t get_thread_priority(ThreadCtx& thread, std::uint32_t handle,
                                  bool* valid) {
-    *valid = is_valid_thread_handle(thread, handle);
-    if (!*valid) {
+    if (thread.process == nullptr) {
+        *valid = false;
         return kThreadPriorityErrorReturn;
     }
-    std::lock_guard<std::mutex> lock(g_thread_scheduling_mutex);
-    const auto found = g_thread_scheduling.find(&thread);
-    return found == g_thread_scheduling.end()
-               ? kThreadPriorityNormal
-               : found->second.priority;
+    if (handle == kCurrentThreadPseudoHandle) {
+        *valid = true;
+        std::lock_guard<std::mutex> lock(g_thread_scheduling_mutex);
+        const auto found = g_thread_scheduling.find(&thread);
+        return found == g_thread_scheduling.end()
+                   ? kThreadPriorityNormal
+                   : found->second.priority;
+    }
+    const std::shared_ptr<GuestThreadState> state =
+        lookup_thread(thread, handle);
+    if (!state) {
+        *valid = false;
+        return kThreadPriorityErrorReturn;
+    }
+    *valid = true;
+    return state->priority;
 }
 
 bool priority_is_valid(std::int32_t priority) {
@@ -842,6 +885,16 @@ std::uint32_t SetThreadPriority(ThreadCtx& thread, std::uint32_t hThread,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    if (hThread != kCurrentThreadPseudoHandle) {
+        const std::shared_ptr<GuestThreadState> state =
+            lookup_thread(thread, hThread);
+        if (!state) {
+            thread.last_error = kErrorInvalidHandle;
+            return 0u;
+        }
+        state->priority = priority;
+        return 1u;
+    }
     std::lock_guard<std::mutex> lock(g_thread_scheduling_mutex);
     g_thread_scheduling[&thread].priority = priority;
     return 1u;
@@ -904,7 +957,21 @@ std::uint32_t GetThreadTimes(ThreadCtx& thread, std::uint32_t hThread,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
-    const std::uint64_t creation = get_thread_creation_filetime(thread);
+    std::uint64_t creation = 0u;
+    if (hThread == kCurrentThreadPseudoHandle) {
+        creation = get_thread_creation_filetime(thread);
+    } else {
+        const std::shared_ptr<GuestThreadState> state =
+            lookup_thread(thread, hThread);
+        if (!state) {
+            thread.last_error = kErrorInvalidHandle;
+            return 0u;
+        }
+        if (state->creation_filetime == 0u) {
+            state->creation_filetime = current_filetime();
+        }
+        creation = state->creation_filetime;
+    }
     // Exit time is zero for a live thread.  There is no per-guest-thread CPU
     // clock here, so kernel and user time are reported as zero rather than as
     // invented durations.
@@ -933,7 +1000,6 @@ std::uint32_t CreateThread(ThreadCtx& thread,
                            std::uint32_t lpThreadId) {
     (void)lpThreadAttributes;
     (void)dwStackSize;
-    (void)lpParameter;
     if (thread.process == nullptr || lpStartAddress == 0u ||
         (dwCreationFlags & ~kCreateThreadAllowedFlags) != 0u) {
         thread.last_error = kErrorInvalidParameter;
@@ -941,16 +1007,44 @@ std::uint32_t CreateThread(ThreadCtx& thread,
     }
     if (lpThreadId != 0u) {
         if (!guest_range_valid(lpThreadId, 4u) ||
-            !thread.process->memory().wr32(lpThreadId, 0u)) {
+            !thread.process->memory().range_writable(lpThreadId, 4u)) {
             thread.last_error = kErrorInvalidParameter;
             return 0u;
         }
+        (void)thread.process->memory().wr32(lpThreadId, 0u);
     }
-    // Valid requests reach here, but no second guest thread can be scheduled
-    // and no real thread handle can be issued yet.  Fail explicitly instead of
-    // fabricating a handle to an object that will never run.
-    thread.last_error = kErrorCallNotImplemented;
-    return 0u;
+    auto state = std::make_shared<GuestThreadState>();
+    state->id = alloc_guest_thread_id(thread.process);
+    state->start = lpStartAddress;
+    state->param = lpParameter;
+    state->suspend_count =
+        (dwCreationFlags & kCreateSuspended) != 0u ? 1u : 0u;
+    state->creation_filetime = current_filetime();
+    const std::uint32_t handle =
+        thread.process->handles().add(HandleTag::Thread, state);
+    if (handle == 0u) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return 0u;
+    }
+    if (lpThreadId != 0u &&
+        !thread.process->memory().wr32(lpThreadId, state->id)) {
+        (void)thread.process->handles().close(handle, HandleTag::Thread);
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    auto& audio = thread.process->audio();
+    if (audio.shouldOwnThread(lpStartAddress)) {
+        // Audio feeder thread (start routine 0x004B5AA0): do not execute the
+        // guest thread body.  Record the Sound* + handle; ResumeThread (or the
+        // initial non-suspended state) starts the host feeder thread.
+        audio.setFeederTemplate(thread);
+        if (audio.registerFeeder(lpStartAddress, lpParameter, state->id,
+                                 handle) &&
+            state->suspend_count == 0u) {
+            audio.resumeFeeder();
+        }
+    }
+    return handle;
 }
 
 std::uint32_t ExitThread(ThreadCtx& thread, std::uint32_t dwExitCode) {
@@ -962,14 +1056,27 @@ std::uint32_t ExitThread(ThreadCtx& thread, std::uint32_t dwExitCode) {
 }
 
 std::uint32_t ResumeThread(ThreadCtx& thread, std::uint32_t hThread) {
-    if (thread.process == nullptr ||
-        !is_valid_thread_handle(thread, hThread)) {
+    if (thread.process == nullptr) {
         thread.last_error = kErrorInvalidHandle;
         return kInvalidHandleValue;
     }
-    // CreateThread never creates a suspended thread; the current thread's
-    // previous suspend count is therefore zero.
-    return 0u;
+    if (hThread == kCurrentThreadPseudoHandle) {
+        // The calling (main) thread is never suspended.
+        return 0u;
+    }
+    const std::shared_ptr<GuestThreadState> state =
+        lookup_thread(thread, hThread);
+    if (!state) {
+        thread.last_error = kErrorInvalidHandle;
+        return kInvalidHandleValue;
+    }
+    const std::uint32_t previous = state->suspend_count;
+    if (state->suspend_count > 0u) --state->suspend_count;
+    auto& audio = thread.process->audio();
+    if (audio.isFeederHandle(hThread) && state->suspend_count == 0u) {
+        audio.resumeFeeder();
+    }
+    return previous;
 }
 
 // ==========================================================================
