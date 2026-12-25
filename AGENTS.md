@@ -586,12 +586,7 @@ git config --get core.hooksPath                     # 应打印 .githooks ——
 `.tmp/<主题>/handoff.md`（现状 / 已改文件 / 读数 / 剩余项 / 坑 / 第一条命令）→ **新 subagent 以读它开头**。
 ⛔ 不要让一个会话靠 fork 背着前面所有轮次一直干下去；也⛔ 不要把“续跑被瞬时中断的同一任务”当成“换面”。
 
-★ **subagent 模型选择（2026-12-22 起）**：
-- **默认模型**：不传 `provider`/`model` 时默认使用 `deepseek-account/deepseek-flash`（DeepSeek-V4.1-Flash），适合具体评估、采样、常规实现与单点复审任务。
-- **高层次分析 / 复杂设计 / 深度复审**：需要更强推理与全局判断时，可显式指定 `provider: "opencode"`, `model: "gemini-4-hydrogen"`（Gemini 4 Hydrogen）。
-- 可用路由随时以 `list_subagent_models` 返回为准。
-
-★ 本节与 §14 的分派判据**正交**：§14 判"放哪棵树"，本节判"交给哪种会话与模型"。
+★ 本节与 §14 的分派判据**正交**：§14 判"放哪棵树"，本节判"交给哪种会话"。
 
 ---
 
