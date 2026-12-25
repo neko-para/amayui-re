@@ -22277,7 +22277,7 @@
   },
   "SC0190.BIN": {
    "baseSha": "b673d36f3249c2cf2da14d3eefbc50641858bf7c10ee896cce8a2cddf2d68fd0",
-   "resultSha": "5d2dcc0c2e4c6598589d1e86d2c26ded5c2b913332a0072c843c3f58de679fcc",
+   "resultSha": "a2562ca13fe1cd4cbba9ac57c5b4fb059a9e78c3e355c16a7071fed424473bea",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -22959,7 +22959,9 @@
     {"op":"replace-line","i":22323,"sha8":"620f391c","line":"show-text 0 \"「呵呵，何等宽广的器量。希乌凯托尔留下的种子，竟能\""},
     {"op":"replace-line","i":22324,"sha8":"6f068f51","line":"end-text-line 0"},
     {"op":"replace-line","i":22325,"sha8":"95f82b38","line":"show-text 0 \"长得如此坚韧顽强吗……」\""},
-    {"op":"replace-line","i":22418,"sha8":"24508d48","line":"show-text 0 \"「未能看穿这一点的我的浅薄，恐怕也是罪孽深重吧」\""},
+    {"op":"replace-line","i":22418,"sha8":"24508d48","line":"show-text 0 \"「没能看透你的器量，\""},
+    {"op":"insert-after","i":22418,"instr":"end-text-line 0"},
+    {"op":"insert-after","i":22418,"instr":"show-text 0 \"是我还不够成熟——想来这也是一种罪过吧。」\""},
     {"op":"replace-line","i":22511,"sha8":"46743250","line":"show-text 0 \"「我愿以此命侍奉御主，卡特利特大人。我发誓，至死都\""},
     {"op":"replace-line","i":22512,"sha8":"cee9d18a","line":"end-text-line 0"},
     {"op":"replace-line","i":22513,"sha8":"187277a0","line":"show-text 0 \"在您的麾下支撑龙族」\""},
