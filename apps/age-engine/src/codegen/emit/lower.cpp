@@ -867,15 +867,11 @@ bool is_disp_below_zero(const DecodedInsn& insn) {
 // breaking the scan (fail-closed).
 constexpr std::size_t kMaxEpilogueInterludes = 32;
 
-bool is_epilogue_return_value_write(const DecodedInsn& insn) {
-    if (insn.op != Op::Mov && insn.op != Op::Xor) return false;
-    if (insn.operand_count != 2) return false;
-    const Operand& dst = insn.operands[0];
-    return dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
-           dst.reg.index == 0;  // eax: return value
-}
-
-bool is_epilogue_interlude(const DecodedInsn& insn) {
+// Stack-neutral epilogue interlude base: no control flow, no push/pop/call/
+// leave/ESP update and no write to ESP or EBP. Everything else is lowered
+// normally; only the backwards epilogue scan steps over such instructions
+// while looking for the restored callee-saved pops.
+bool is_stack_neutral_interlude(const DecodedInsn& insn) {
     if (insn.op == Op::Push || insn.op == Op::Pop || insn.op == Op::Call ||
         insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
         insn.op == Op::Leave || is_mov_esp_ebp(insn) ||
@@ -887,11 +883,24 @@ bool is_epilogue_interlude(const DecodedInsn& insn) {
     }
     if (insn.lock || insn.rep != 0 || insn.fp_or_vector) return false;
     if ((insn.gpr_write_mask & (gpr_bit(4) | gpr_bit(5))) != 0) return false;
-    if (insn.op == Op::Nop || is_self_mov_noop_insn(insn) ||
-        is_self_lea_noop_insn(insn)) {
-        return true;
-    }
-    return is_epilogue_return_value_write(insn);
+    if (is_unmodeled_stack_effect(insn)) return false;
+    return true;
+}
+
+// Pure predicate used by the GS-cookie matcher and anywhere a single
+// instruction must be proven safe without scanning context: stack-neutral
+// interludes must also leave every callee-saved register untouched.
+bool is_epilogue_noop(const DecodedInsn& insn) {
+    return insn.op == Op::Nop || is_self_mov_noop_insn(insn) ||
+           is_self_lea_noop_insn(insn);
+}
+
+bool is_epilogue_interlude(const DecodedInsn& insn) {
+    if (!is_stack_neutral_interlude(insn)) return false;
+    if (is_epilogue_noop(insn)) return true;
+    const u8 kCalleeSaveMask = static_cast<u8>(
+        gpr_bit(3) | gpr_bit(6) | gpr_bit(7));
+    return (insn.gpr_write_mask & kCalleeSaveMask) == 0;
 }
 
 // GS cookie check: `mov r32,[ebp+neg]; xor r32,ebp; call direct`.
@@ -1495,6 +1504,10 @@ struct CleanupSlot {
     std::size_t push_index = kNpos;
     bool ambiguous = false;
     bool incoming = false;
+    // A slot left by a call-site-inferred (auto_inferred) indirect call: the
+    // callee-cleanup contract is not proven, so only a volatile-register pop
+    // (or a stack-pointer cleanup adjustment) may consume it.
+    bool tentative = false;
 };
 
 bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
@@ -1502,7 +1515,8 @@ bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i].push_index != b[i].push_index ||
-            a[i].ambiguous != b[i].ambiguous) {
+            a[i].ambiguous != b[i].ambiguous ||
+            a[i].tentative != b[i].tentative) {
             return false;
         }
     }
@@ -2446,6 +2460,11 @@ private:
     // must be dead, and the value is discarded instead of reading a snapshot
     // that may come from a different predecessor.
     std::vector<bool> caller_cleanup_discard_;
+    // For each structural `add esp, imm`: whether the adjustment is fully
+    // covered by pending + caller-cleanup slots, and how many pending words
+    // it consumes before falling through to the cleanup stack.
+    std::vector<bool> esp_cleanup_ok_;
+    std::vector<std::size_t> esp_pending_take_;
     std::vector<bool> push_needed_;
     std::vector<bool> push_cross_;
     std::vector<bool> is_branch_target_;
@@ -3748,6 +3767,18 @@ void Lowerer::structural_analysis() {
             // the following push ebx/esi/edi enter prologue_saved.
             bool at_prologue_head = true;
             std::int64_t esp_depth = 0;
+            const u8 kSaveMask = static_cast<u8>(
+                gpr_bit(3) | gpr_bit(6) | gpr_bit(7));
+            // Registers visibly written inside the entry straight-line
+            // segment. A later `push r` of a written register is an argument
+            // push, not the function's entry-value save push.
+            u8 prologue_written = 0;
+            for (const std::size_t index : candidate) {
+                if (states_[index].structural_noop) continue;
+                prologue_written = static_cast<u8>(
+                    prologue_written |
+                    (insns_[index].gpr_write_mask & kSaveMask));
+            }
             while (ok && i != kNpos && i < insns_.size()) {
                 if (at_prologue_head) {
                     u8 ecx_reg = 0;
@@ -3829,6 +3860,12 @@ void Lowerer::structural_analysis() {
                         gs_shape = shape;
                         gs_recognized = true;
                         gs_slots.push_back(shape.slot);
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            if (states_[i + k].structural_noop) continue;
+                            prologue_written = static_cast<u8>(
+                                prologue_written |
+                                (insns_[i + k].gpr_write_mask & kSaveMask));
+                        }
                         i = next_contiguous(i + 2);
                         continue;
                     }
@@ -3844,12 +3881,40 @@ void Lowerer::structural_analysis() {
                 if (is_push_reg(insns_[i], &reg) &&
                     (reg == 3 || reg == 6 || reg == 7)) {
                     esp_depth += 4;
-                    candidate.push_back(i);
-                    saved_regs.insert(reg);
+                    if ((prologue_written & gpr_bit(reg)) == 0) {
+                        candidate.push_back(i);
+                        saved_regs.insert(reg);
+                    }
                     i = next_contiguous(i);
                     continue;
                 }
-                break;
+                // Ordinary straight-line instructions (loads, moves,
+                // arithmetic, ...) between the frame setup and the first
+                // branch / call / stack instruction do not end the prologue
+                // segment. Continue scanning to the first terminator while
+                // tracking callee-saved writes and refusing any stack or
+                // frame-pointer modification.
+                const DecodedInsn& prologue_insn = insns_[i];
+                if (prologue_insn.op == Op::Push ||
+                    prologue_insn.op == Op::Pop ||
+                    prologue_insn.op == Op::Leave ||
+                    prologue_insn.op == Op::Ret ||
+                    prologue_insn.op == Op::Unclassified ||
+                    prologue_insn.flow != FlowClass::None ||
+                    is_unmodeled_stack_effect(prologue_insn) ||
+                    (prologue_insn.gpr_write_mask &
+                     (gpr_bit(4) | gpr_bit(5))) != 0) {
+                    break;
+                }
+                if (states_[i].structural_noop) {
+                    i = next_contiguous(i);
+                    continue;
+                }
+                prologue_written = static_cast<u8>(
+                    prologue_written |
+                    (prologue_insn.gpr_write_mask & kSaveMask));
+                i = next_contiguous(i);
+                continue;
             }
         } else if (frame == abi::BodyFrameKind::EhEbp) {
             u8 reg = 0;
@@ -3889,6 +3954,15 @@ void Lowerer::structural_analysis() {
                 }
             }
             std::int64_t esp_depth = ok ? 12 : 0;
+            const u8 kSaveMask = static_cast<u8>(
+                gpr_bit(3) | gpr_bit(6) | gpr_bit(7));
+            u8 prologue_written = 0;
+            for (const std::size_t index : candidate) {
+                if (states_[index].structural_noop) continue;
+                prologue_written = static_cast<u8>(
+                    prologue_written |
+                    (insns_[index].gpr_write_mask & kSaveMask));
+            }
             while (ok && i != kNpos && i < insns_.size()) {
                 if (is_sub_add_esp_imm(insns_[i])) {
                     esp_depth += esp_imm_delta(insns_[i]);
@@ -3918,20 +3992,24 @@ void Lowerer::structural_analysis() {
                     break;
                 }
                 if (is_push_reg(insns_[i], &reg) && reg != 4 && reg != 5) {
-                    if (gs_recognized && !gs_shape.push_form &&
-                        reg == gs_shape.reg && reg != 3 && reg != 6 &&
-                        reg != 7) {
-                        const std::int32_t copy_slot =
-                            static_cast<std::int32_t>(-(esp_depth + 4));
-                        if (std::find(gs_slots.begin(), gs_slots.end(),
-                                      copy_slot) == gs_slots.end()) {
-                            gs_slots.push_back(copy_slot);
+                    const bool is_save =
+                        reg == 3 || reg == 6 || reg == 7;
+                    if (!is_save ||
+                        (prologue_written & gpr_bit(reg)) == 0) {
+                        if (gs_recognized && !gs_shape.push_form &&
+                            reg == gs_shape.reg && !is_save) {
+                            const std::int32_t copy_slot =
+                                static_cast<std::int32_t>(-(esp_depth + 4));
+                            if (std::find(gs_slots.begin(), gs_slots.end(),
+                                          copy_slot) == gs_slots.end()) {
+                                gs_slots.push_back(copy_slot);
+                            }
                         }
-                    }
-                    esp_depth += 4;
-                    candidate.push_back(i);
-                    if (reg == 3 || reg == 6 || reg == 7) {
-                        saved_regs.insert(reg);
+                        esp_depth += 4;
+                        candidate.push_back(i);
+                        if (is_save) saved_regs.insert(reg);
+                    } else {
+                        esp_depth += 4;
                     }
                     i = next_contiguous(i);
                     continue;
@@ -3960,13 +4038,39 @@ void Lowerer::structural_analysis() {
                         gs_shape = shape;
                         gs_recognized = true;
                         gs_slots.push_back(shape.slot);
+                        for (std::size_t k = 0; k < 3; ++k) {
+                            if (states_[i + k].structural_noop) continue;
+                            prologue_written = static_cast<u8>(
+                                prologue_written |
+                                (insns_[i + k].gpr_write_mask & kSaveMask));
+                        }
                         // GS cookie / saved-slot structural triple.
                         eh_structural_slot = true;
                         i = next_contiguous(i + 2);
                         continue;
                     }
                 }
-                break;
+                const DecodedInsn& prologue_insn = insns_[i];
+                if (prologue_insn.op == Op::Push ||
+                    prologue_insn.op == Op::Pop ||
+                    prologue_insn.op == Op::Leave ||
+                    prologue_insn.op == Op::Ret ||
+                    prologue_insn.op == Op::Unclassified ||
+                    prologue_insn.flow != FlowClass::None ||
+                    is_unmodeled_stack_effect(prologue_insn) ||
+                    (prologue_insn.gpr_write_mask &
+                     (gpr_bit(4) | gpr_bit(5))) != 0) {
+                    break;
+                }
+                if (states_[i].structural_noop) {
+                    i = next_contiguous(i);
+                    continue;
+                }
+                prologue_written = static_cast<u8>(
+                    prologue_written |
+                    (prologue_insn.gpr_write_mask & kSaveMask));
+                i = next_contiguous(i);
+                continue;
             }
         } else {
             ok = false;
@@ -4059,6 +4163,12 @@ void Lowerer::structural_analysis() {
                         break;
                     }
                     if (!is_gs_interlude(insns_[p])) break;
+                    // The cookie check value in ECX must not be clobbered
+                    // between the xor and the helper call.
+                    if (!is_epilogue_noop(insns_[p]) &&
+                        (insns_[p].gpr_write_mask & gpr_bit(1)) != 0) {
+                        return false;
+                    }
                     cursor = p;
                 }
                 if (xor_index == kNpos) return false;
@@ -4076,6 +4186,12 @@ void Lowerer::structural_analysis() {
                         break;
                     }
                     if (!is_gs_interlude(insns_[p])) break;
+                    // The loaded cookie value in ECX must survive from the
+                    // mov to the xor.
+                    if (!is_epilogue_noop(insns_[p]) &&
+                        (insns_[p].gpr_write_mask & gpr_bit(1)) != 0) {
+                        return false;
+                    }
                     cursor = p;
                 }
                 if (mov_index == kNpos) return false;
@@ -4292,6 +4408,9 @@ void Lowerer::structural_analysis() {
             // the dependency (e.g. the cookie check rewrites ECX).
             std::size_t interlude_steps = 0;
             u8 interlude_live = 0;
+            // Callee-saved registers already restored by an epilogue pop
+            // seen later in forward order (already walked over backwards).
+            u8 restored_save_mask = 0;
             bool current_interlude = false;
             while (j > 0) {
                 const std::size_t prev = j - 1;
@@ -4352,40 +4471,36 @@ void Lowerer::structural_analysis() {
                 if (!epilogue) {
                     bool skipped = false;
                     // Paired structural GS cookie check: the pre-pass already
-                    // proved the shape and the cookie slot pairing. Step the
-                    // epilogue scan over the whole triple so the pops before
-                    // it are still matched; the triple itself is structural.
+                    // proved the shape and the cookie slot pairing. Each
+                    // matched part is stepped over as an individual
+                    // interlude so callee-save pops / harmless interludes
+                    // that split the triple are still matched normally.
                     if (gs_keep) {
-                        const GsEpilogueMatch* gm = nullptr;
+                        bool gs_part = false;
                         for (const GsEpilogueMatch& match : gs_matches) {
-                            if (match.call == prev) {
-                                gm = &match;
+                            if (match.mov == prev ||
+                                match.xor_index == prev ||
+                                match.call == prev) {
+                                gs_part = true;
                                 break;
                             }
                         }
-                        if (gm != nullptr &&
-                            block_of_insn(gm->mov) ==
-                                block_of_insn(current) &&
+                        if (gs_part &&
                             block_of_insn(prev) ==
                                 block_of_insn(current)) {
-                            const std::size_t range =
-                                gm->call - gm->mov + 1;
-                            if (interlude_steps + range >
+                            if (interlude_steps >=
                                 kMaxEpilogueInterludes) {
                                 break;
                             }
-                            for (std::size_t k = gm->call + 1;
-                                 k-- > gm->mov;) {
-                                const DecodedInsn& part = insns_[k];
-                                interlude_live = static_cast<u8>(
-                                    (interlude_live &
-                                     ~part.gpr_write_mask) |
-                                    part.gpr_read_mask);
-                            }
-                            interlude_steps += range;
-                            current = gm->mov;
+                            const DecodedInsn& part = insns_[prev];
+                            interlude_live = static_cast<u8>(
+                                (interlude_live &
+                                 ~part.gpr_write_mask) |
+                                part.gpr_read_mask);
+                            ++interlude_steps;
+                            current = prev;
                             current_interlude = true;
-                            j = gm->mov;
+                            j = prev;
                             skipped = true;
                         }
                     }
@@ -4419,14 +4534,29 @@ void Lowerer::structural_analysis() {
                         current_interlude = true;
                         j = prev - 2;
                         skipped = true;
-                    } else if (is_epilogue_interlude(insn)) {
+                    } else if (is_stack_neutral_interlude(insn)) {
+                        const u8 kCalleeSaveMask = static_cast<u8>(
+                            gpr_bit(3) | gpr_bit(6) | gpr_bit(7));
+                        const u8 written =
+                            static_cast<u8>(insn.gpr_write_mask &
+                                            kCalleeSaveMask);
+                        // A callee-saved register may only be written once
+                        // its restore pop has already been matched later in
+                        // forward order.
+                        const bool noop = is_epilogue_noop(insn);
+                        if (!noop &&
+                            (written & ~restored_save_mask) != 0) {
+                            break;
+                        }
                         if (interlude_steps >= kMaxEpilogueInterludes) break;
                         if (block_of_insn(prev) != block_of_insn(current)) {
                             break;
                         }
-                        interlude_live = static_cast<u8>(
-                            (interlude_live & ~insn.gpr_write_mask) |
-                            insn.gpr_read_mask);
+                        if (!noop) {
+                            interlude_live = static_cast<u8>(
+                                (interlude_live & ~insn.gpr_write_mask) |
+                                insn.gpr_read_mask);
+                        }
                         ++interlude_steps;
                         current = prev;
                         current_interlude = true;
@@ -4436,6 +4566,17 @@ void Lowerer::structural_analysis() {
                     }
                     if (!skipped) break;
                     continue;
+                }
+                if (insn.op == Op::Pop && insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[0].reg.cls == RegClass::Gpr32) {
+                    const u8 reg = insn.operands[0].reg.index;
+                    restored_save_mask = static_cast<u8>(
+                        restored_save_mask | gpr_bit(reg));
+                    if (reg == 3 || reg == 6 || reg == 7) {
+                        states_[prev].save_pop = true;
+                        states_[prev].save_pop_reg = reg;
+                    }
                 }
                 mark(prev, true);
                 current = prev;
@@ -11139,6 +11280,8 @@ void Lowerer::compute_push_usage() {
     insn_push_temp_.assign(count, kNpos);
     caller_cleanup_push_.assign(count, kNpos);
     caller_cleanup_discard_.assign(count, false);
+    esp_cleanup_ok_.assign(count, false);
+    esp_pending_take_.assign(count, 0);
     push_counter_ = 0;
     if (pending_in_.size() != blocks_.size()) return;
 
@@ -11197,6 +11340,99 @@ void Lowerer::compute_push_usage() {
             }
             return true;
         };
+    // Call-site-inferred live indirect plans (AutoInferred / CallSiteInfer)
+    // do not prove a caller-cleanup ABI, but their consumed argument pushes
+    // stay on the guest stack in the common cdecl shape.  Keep them as
+    // tentative cleanup slots: they may only be consumed by a volatile
+    // register pop (eax/ecx/edx), binding the original push snapshot when it
+    // is concrete and falling back to a proven-dead discard otherwise.
+    const auto indirect_tentative_cleanup =
+        [&](std::size_t index, const IndirectPlan& plan) {
+            if (index >= insns_.size() || index >= states_.size()) {
+                return false;
+            }
+            if (states_[index].manual_pre) return false;
+            if (!plan.live || plan.has_override) return false;
+            if (plan.status != IndirectStatus::AutoInferred) return false;
+            if (plan.abi_source != TargetAbiSource::CallSiteInfer) {
+                return false;
+            }
+            return true;
+        };
+    const auto append_tentative_cleanup =
+        [&](const std::vector<PendingRef>& pending, std::size_t take,
+            std::vector<CleanupSlot>& cleanup) {
+            if (take == 0) return;
+            const std::size_t first = pending.size() - take;
+            for (std::size_t k = first; k < pending.size(); ++k) {
+                const PendingRef& ref = pending[k];
+                CleanupSlot slot;
+                slot.tentative = true;
+                if (ref.kind == PendingRef::Kind::Push &&
+                    ref.push_index < insns_.size() &&
+                    insns_[ref.push_index].op == Op::Push &&
+                    !states_[ref.push_index].structural &&
+                    !states_[ref.push_index].manual_pre &&
+                    push_width_at(ref.push_index) == 32) {
+                    slot.push_index = ref.push_index;
+                } else {
+                    slot.push_index = kNpos;
+                    slot.ambiguous = true;
+                }
+                cleanup.push_back(slot);
+            }
+        };
+    // A plain r32 pop consumes the top cleanup slot only for a volatile
+    // register (eax/ecx/edx).  Callee-saved restore pops (ebx/esi/edi/ebp)
+    // must never be paired with a cleanup slot.
+    const auto consume_cleanup_pop =
+        [&](std::size_t index, const DecodedInsn& insn,
+            std::vector<CleanupSlot>& cleanup, bool record) {
+            if (cleanup.empty()) return;
+            u8 reg = 0xFF;
+            if (!is_plain_r32_pop(insn, &reg) || reg > 2) return;
+            const CleanupSlot slot = cleanup.back();
+            const bool concrete = !slot.incoming && !slot.ambiguous &&
+                                  slot.push_index != kNpos;
+            if (concrete) {
+                cleanup.pop_back();
+                if (record) {
+                    caller_cleanup_push_[index] = slot.push_index;
+                    push_needed_[slot.push_index] = true;
+                }
+                return;
+            }
+            if (register_dead_after(index, reg)) {
+                cleanup.pop_back();
+                if (record) caller_cleanup_discard_[index] = true;
+            }
+        };
+    // `add esp, imm` first removes pending slots, then older cleanup slots.
+    // Returns false when the adjustment cannot be covered by tracked slots;
+    // the caller must then clear both stacks (fail closed).
+    const auto consume_add_esp =
+        [&](const DecodedInsn& insn, std::vector<PendingRef>& pending,
+            std::vector<CleanupSlot>& cleanup, std::size_t* pending_take) {
+            std::size_t words = 0;
+            if (!plain_add_esp_cleanup_delta(insn, &words)) return false;
+            const std::size_t total_pending = pending.size();
+            std::size_t take = words;
+            if (take < total_pending) {
+                if (!try_pop_pending_words(pending, take)) return false;
+                if (pending_take != nullptr) *pending_take = take;
+                return true;
+            }
+            take = total_pending;
+            if (take > 0 &&
+                !try_pop_pending_words(pending, take)) {
+                return false;
+            }
+            const std::size_t remaining = words - take;
+            if (remaining > cleanup.size()) return false;
+            cleanup.resize(cleanup.size() - remaining);
+            if (pending_take != nullptr) *pending_take = take;
+            return true;
+        };
     if (entry_block_ != kNpos) {
         const auto cleanup_equal = [](const std::vector<CleanupSlot>& a,
                                       const std::vector<CleanupSlot>& b) {
@@ -11220,6 +11456,7 @@ void Lowerer::compute_push_usage() {
             in.resize(size);
             for (std::size_t k = 0; k < size; ++k) {
                 bool ambiguous = false;
+                bool tentative = false;
                 std::size_t source = kNpos;
                 bool first = true;
                 for (const std::size_t p : block_preds_[b]) {
@@ -11228,6 +11465,7 @@ void Lowerer::compute_push_usage() {
                     if (slot.ambiguous || slot.push_index == kNpos) {
                         ambiguous = true;
                     }
+                    if (slot.tentative) tentative = true;
                     if (first) {
                         source = slot.push_index;
                         first = false;
@@ -11239,6 +11477,7 @@ void Lowerer::compute_push_usage() {
                 slot.push_index = ambiguous ? kNpos : source;
                 slot.ambiguous = ambiguous;
                 slot.incoming = true;
+                slot.tentative = tentative;
                 in[k] = slot;
             }
             return in;
@@ -11253,13 +11492,12 @@ void Lowerer::compute_push_usage() {
                 for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
                      ++i) {
                     if (states_[i].structural) {
-                        cleanup.clear();
                         if (states_[i].clears_pending) {
-                            std::size_t words = 0;
-                            if (!(plain_add_esp_cleanup_delta(insns_[i],
-                                                              &words) &&
-                                  try_pop_pending_words(pending, words))) {
+                            std::size_t take = 0;
+                            if (!consume_add_esp(insns_[i], pending, cleanup,
+                                                 &take)) {
                                 pending.clear();
+                                cleanup.clear();
                             }
                         }
                         if (states_[i].reserve_slots > 0) {
@@ -11269,7 +11507,6 @@ void Lowerer::compute_push_usage() {
                     }
                     const DecodedInsn& insn = insns_[i];
                     if (insn.op == Op::Push) {
-                        cleanup.clear();
                         pending.push_back(pending_ref_from_push(i));
                         continue;
                     }
@@ -11282,10 +11519,7 @@ void Lowerer::compute_push_usage() {
                             pending.pop_back();
                             continue;
                         }
-                        if (!cleanup.empty() &&
-                            is_plain_r32_pop(insn, nullptr)) {
-                            cleanup.pop_back();
-                        }
+                        consume_cleanup_pop(i, insn, cleanup, false);
                         continue;
                     }
                     if (states_[i].manual_pre) cleanup.clear();
@@ -11295,23 +11529,26 @@ void Lowerer::compute_push_usage() {
                                 i < indirect_plans_.size()
                                     ? indirect_plans_[i]
                                     : IndirectPlan{};
-                            cleanup.clear();
-                            if (plan.live) {
-                                const std::size_t take = std::min<std::size_t>(
-                                    plan.stack_args, pending.size());
-                                if (indirect_cleanup_slots(i, plan, pending)) {
-                                    for (std::size_t k = pending.size() - take;
-                                         k < pending.size(); ++k) {
-                                        CleanupSlot slot;
-                                        slot.push_index = pending[k].push_index;
-                                        cleanup.push_back(slot);
-                                    }
-                                }
-                                for (std::size_t k = 0; k < take; ++k) {
-                                    pending.pop_back();
-                                }
-                            } else {
+                            if (!plan.live) {
+                                cleanup.clear();
                                 pending.clear();
+                                continue;
+                            }
+                            const std::size_t take = std::min<std::size_t>(
+                                plan.stack_args, pending.size());
+                            if (indirect_cleanup_slots(i, plan, pending)) {
+                                for (std::size_t k = pending.size() - take;
+                                     k < pending.size(); ++k) {
+                                    CleanupSlot slot;
+                                    slot.push_index = pending[k].push_index;
+                                    cleanup.push_back(slot);
+                                }
+                            } else if (indirect_tentative_cleanup(i, plan)) {
+                                append_tentative_cleanup(pending, take,
+                                                         cleanup);
+                            }
+                            for (std::size_t k = 0; k < take; ++k) {
+                                pending.pop_back();
                             }
                             continue;
                         }
@@ -11326,15 +11563,16 @@ void Lowerer::compute_push_usage() {
                         const DirectPendingEffect effect =
                             direct_pending_effect(i, gate, pending.size());
                         if (effect == DirectPendingEffect::PopSlots) {
-                            cleanup.clear();
                             if (!try_pop_pending_words(pending, gate.slots)) {
                                 pending.clear();
+                                cleanup.clear();
                             }
                         } else if (effect == DirectPendingEffect::KeepAll) {
-                            cleanup.clear();
+                            // Surplus caller-cleanup / zero-slot callee: the
+                            // pending stack is unchanged and older cleanup
+                            // slots below it stay live.
                         } else {
                             if (direct_caller_cleanup_call(i, pending)) {
-                                cleanup.clear();
                                 for (const PendingRef& ref : pending) {
                                     CleanupSlot slot;
                                     slot.push_index = ref.push_index;
@@ -11405,12 +11643,15 @@ void Lowerer::compute_push_usage() {
         }
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural) {
-                cleanup.clear();
                 if (states_[i].clears_pending) {
-                    std::size_t words = 0;
-                    if (!(plain_add_esp_cleanup_delta(insns_[i], &words) &&
-                          try_pop_pending_words(pending, words))) {
+                    std::size_t take = 0;
+                    if (consume_add_esp(insns_[i], pending, cleanup,
+                                        &take)) {
+                        esp_cleanup_ok_[i] = true;
+                        esp_pending_take_[i] = take;
+                    } else {
                         pending.clear();
+                        cleanup.clear();
                     }
                 }
                 if (states_[i].reserve_slots > 0) {
@@ -11430,7 +11671,6 @@ void Lowerer::compute_push_usage() {
                 }
             }
             if (insn.op == Op::Push) {
-                cleanup.clear();
                 pending.push_back(pending_ref_from_push(i));
                 continue;
             }
@@ -11448,33 +11688,12 @@ void Lowerer::compute_push_usage() {
                 // A live direct caller-cleanup call leaves its consumed
                 // stack slots in the pending order; each following plain
                 // `pop r32` takes one from the top.
-                if (!cleanup.empty()) {
-                    u8 dst_reg = 0;
-                    if (is_plain_r32_pop(insn, &dst_reg)) {
-                        const CleanupSlot slot = cleanup.back();
-                        if (!slot.incoming) {
-                            cleanup.pop_back();
-                            caller_cleanup_push_[i] = slot.push_index;
-                            push_needed_[slot.push_index] = true;
-                        } else if ((dst_reg == 0 || dst_reg == 1 ||
-                                    dst_reg == 2) &&
-                                   register_dead_after(i, dst_reg)) {
-                            // A cross-block slot may come from different
-                            // predecessor pushes. It is only safe to pop as
-                            // pure stack cleanup when the value is dead.
-                            cleanup.pop_back();
-                            caller_cleanup_discard_[i] = true;
-                        }
-                        // Otherwise leave the slot and fail closed in the
-                        // emitter (PopWithoutPush).
-                    }
-                }
+                consume_cleanup_pop(i, insn, cleanup, true);
                 continue;
             }
             if (states_[i].manual_pre) cleanup.clear();
             if (insn.op == Op::Call) {
                 if (insn.branch != BranchKind::Direct) {
-                    cleanup.clear();
                     const IndirectPlan plan =
                         i < indirect_plans_.size() ? indirect_plans_[i]
                                                    : IndirectPlan{};
@@ -11491,11 +11710,14 @@ void Lowerer::compute_push_usage() {
                                 slot.push_index = pending[k].push_index;
                                 cleanup.push_back(slot);
                             }
+                        } else if (indirect_tentative_cleanup(i, plan)) {
+                            append_tentative_cleanup(pending, take, cleanup);
                         }
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
                         }
                     } else {
+                        cleanup.clear();
                         pending.clear();
                     }
                     continue;
@@ -11522,15 +11744,14 @@ void Lowerer::compute_push_usage() {
                 const DirectPendingEffect effect =
                     direct_pending_effect(i, gate, pending.size());
                 if (effect == DirectPendingEffect::PopSlots) {
-                    cleanup.clear();
                     if (!try_pop_pending_words(pending, gate.slots)) {
                         pending.clear();
+                        cleanup.clear();
                     }
                 } else if (effect == DirectPendingEffect::KeepAll) {
-                    cleanup.clear();
+                    // keep both stacks
                 } else {
                     if (direct_caller_cleanup_call(i, pending)) {
-                        cleanup.clear();
                         for (const PendingRef& ref : pending) {
                             CleanupSlot slot;
                             slot.push_index = ref.push_index;
@@ -16967,8 +17188,20 @@ void Lowerer::emit_body(std::string* body) {
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
                     std::size_t words = 0;
-                    if (!(plain_add_esp_cleanup_delta(insn, &words) &&
-                          try_pop_pending_words(pending_, words))) {
+                    if (i < esp_cleanup_ok_.size() && esp_cleanup_ok_[i]) {
+                        const std::size_t take =
+                            i < esp_pending_take_.size()
+                                ? esp_pending_take_[i]
+                                : 0;
+                        if (take > 0 &&
+                            !try_pop_pending_words(pending_, take)) {
+                            clear_pending_with_spots(
+                                insn.ea,
+                                "pending push cleared by stack update",
+                                block_text);
+                        }
+                    } else if (!(plain_add_esp_cleanup_delta(insn, &words) &&
+                                 try_pop_pending_words(pending_, words))) {
                         clear_pending_with_spots(
                             insn.ea, "pending push cleared by stack update",
                             block_text);

@@ -1843,6 +1843,8 @@ void guard_save_push_recovery() {
     }
 
     // Negative 2: entry value passed as the only argument, never rewritten.
+    // The caller-cleanup slot left by the call must never be paired with a
+    // callee-saved restore pop (ebx/esi/edi/ebp).
     {
         BodyAbiResolution callee = make_callee(1, false);
         auto index_holder = make_index(&callee);
@@ -1856,10 +1858,11 @@ void guard_save_push_recovery() {
             emit_bytes(code, frameless, make_abi(), &index);
         check(r.definition.find("guest_fn_00401100(") != std::string::npos,
               "save recovery negative argument: call live");
-        check(!has_spot_at(r, 0x00401006u, Reason::PopWithoutPush),
-              "save recovery negative argument: pop ebx lowered from cleanup");
-        check(r.definition.find("ebx = p0;") != std::string::npos,
-              "save recovery negative argument: pop ebx is not a save restore");
+        check(has_spot_at(r, 0x00401006u, Reason::PopWithoutPush),
+              "save recovery negative argument: callee-save pop does not "
+              "consume a cleanup slot");
+        check(r.definition.find("ebx = p0;") == std::string::npos,
+              "save recovery negative argument: no cleanup snapshot assigned");
         check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
               "save recovery negative argument: pop stays manual");
         remember("save recovery negative argument", r.definition);
@@ -2206,7 +2209,11 @@ void guard_save_push_recovery() {
         });
         call_direct(code, callee_ea);
         code.insert(code.end(), {0x5B,        // pop ebx
-                                 0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+                                 // Writes an unrestored callee-saved register,
+                                 // so the broadened epilogue interlude scan
+                                 // stops before pop ebx and the token-pass
+                                 // dual-use guard remains the decider.
+                                 0xBF, 0x01, 0x00, 0x00, 0x00,  // mov edi, 1
                                  0xC9, 0xC3});  // leave; ret
         const EmitResult r = emit_bytes(code, standard, make_abi(), &index);
         check(has_spot(r, Reason::PopWithoutPush),
@@ -9446,6 +9453,36 @@ void guard_caller_cleanup_pop_r32() {
         remember("caller cleanup consecutive pop ecx", r.definition);
     }
 
+    // Positive 3b: two consecutive cdecl calls, each with one argument, and a
+    // delayed pop ecx pair. The cleanup slots are a persistent stack below
+    // pending: the second call's argument push does not discard the first
+    // call's cleanup slot, and the two pops drain top (p1) then bottom (p0).
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        push_imm8(code, 0x22);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x59, 0xC3});  // pop ecx; pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup consecutive calls delayed pop");
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush) &&
+                  !has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                               Reason::PopWithoutPush),
+              "caller cleanup consecutive calls delayed pop: both pops lowered");
+        const std::size_t first = r.definition.find("ecx = p1;");
+        const std::size_t second = r.definition.find("ecx = p0;");
+        check(first != std::string::npos && second != std::string::npos &&
+                  first < second,
+              "caller cleanup consecutive calls delayed pop: LIFO order");
+        remember("caller cleanup consecutive calls delayed pop", r.definition);
+    }
+
     // Negative 1: callee-cleanup must not leave a caller-cleanup stack.
     {
         BodyAbiResolution callee = make_callee(2, CleanupOwner::Callee);
@@ -9557,7 +9594,9 @@ void guard_caller_cleanup_pop_r32() {
         remember("caller cleanup cross-block live target", r.definition);
     }
 
-    // Negative 5: a push after the call invalidates the retained stack.
+    // Positive 6: a push after the call sits above the retained cleanup
+    // stack. Pops consume pending first and then continue into the older
+    // caller-cleanup slots (the cleanup stack is persistent under pending).
     {
         BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller);
         std::vector<EmitAbiEntry> entries;
@@ -9570,13 +9609,12 @@ void guard_caller_cleanup_pop_r32() {
         const std::size_t pop_off = code.size();
         code.insert(code.end(), {0x59, 0x59, 0xC3});
         const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
-        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
-                           Reason::PopWithoutPush),
-              "caller cleanup push invalidates: first pop takes the new push");
-        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
-                          Reason::PopWithoutPush),
-              "caller cleanup push invalidates: second pop fails closed");
-        remember("caller cleanup push invalidates", r.definition);
+        require_no_manual(r, "caller cleanup push keeps cleanup");
+        check(r.definition.find("ecx = p2;") != std::string::npos &&
+                  r.definition.find("ecx = p1;") != std::string::npos,
+              "caller cleanup push keeps cleanup: first pop takes the new "
+              "push, second pop the older cleanup slot");
+        remember("caller cleanup push keeps cleanup", r.definition);
     }
 
     // Positive 5: two predecessors reach a join with one caller-cleanup slot
@@ -9874,6 +9912,143 @@ void guard_gs_cookie_pairing() {
                   std::string::npos,
               "gs cookie negative slot read: call stays lowered");
         remember("gs cookie negative slot read", r.definition);
+    }
+}
+
+// 32b4) Prologue straight-line scan / split GS cookie epilogue:
+// - ordinary non-stack instructions between the frame setup and the first
+//   branch/call do not end the StandardEbp prologue scan, so later
+//   push ebx/esi/edi are still recognized as save pushes;
+// - a register written before `push r` is an argument push, not a save push;
+// - an epilogue GS cookie check split by callee-saved pops and harmless
+//   stack-neutral interludes still pairs the restore pops structurally.
+void guard_prologue_epilogue_scan_extensions() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const guest_ea helper_ea = 0x00401100u;
+    const auto append_call = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t rel =
+            static_cast<std::int64_t>(target) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+    };
+
+    // Positive 1: ordinary loads / moves are interleaved between the save
+    // pushes (but never write ebx/esi/edi before their save push).
+    {
+        const std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x10,              // sub esp, 0x10
+            0x8B, 0x45, 0xF8,              // mov eax, [ebp-8]
+            0x53,                          // push ebx (save)
+            0x8B, 0x55, 0xF4,              // mov edx, [ebp-0xc]
+            0x56,                          // push esi (save)
+            0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+            0x57,                          // push edi (save)
+            0x8B, 0x45, 0xF0,              // mov eax, [ebp-0x10]
+            0x5F, 0x5E, 0x5B,              // pop edi; pop esi; pop ebx
+            0x8B, 0xE5, 0x5D, 0xC3,        // mov esp,ebp; pop ebp; ret
+        });
+        const EmitResult r = emit_bytes(code, standard, abi);
+        require_no_manual(r, "prologue interleaved save pushes");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos &&
+                  r.definition.find("\n    esi = 0;\n") != std::string::npos &&
+                  r.definition.find("\n    edi = 0;\n") != std::string::npos,
+              "prologue interleaved save pushes: all restore pops structural");
+        check(r.definition.find("std::uint32_t p") == std::string::npos,
+              "prologue interleaved save pushes: no pending snapshots");
+        remember("prologue interleaved save pushes", r.definition);
+    }
+
+    // Negative 1: `mov ebx, eax; push ebx` is an argument push because ebx
+    // was written first. The call must receive its one stack argument.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = CleanupOwner::Caller;
+        callee.ret_imm_bytes = 0;
+        callee.return_kind = ReturnKind::U32;
+        BodyStackArg arg;
+        arg.stack_off = 0;
+        arg.width_bits = 32;
+        callee.stack_params = {arg};
+        callee.stack_offsets = {0};
+        std::vector<EmitAbiEntry> entries = {
+            EmitAbiEntry{helper_ea, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x10,        // sub esp, 0x10
+            0x89, 0xC3,              // mov ebx, eax (writes ebx first)
+            0x53,                    // push ebx (argument, not save)
+        });
+        append_call(code, helper_ea);
+        code.insert(code.end(), {0x83, 0xC4, 0x04,        // add esp, 4
+                                 0x8B, 0xE5, 0x5D, 0xC3});  // epilogue
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        require_no_manual(r, "prologue argument push after write");
+        check(r.definition.find("guest_fn_00401100(p0)") !=
+                  std::string::npos,
+              "prologue argument push after write: call receives push tx");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "prologue argument push after write: not a save push");
+        remember("prologue argument push after write", r.definition);
+    }
+
+    // Positive 2: the GS prologue triple is paired with an epilogue check
+    // whose mov / xor / call are split by pop edi / pop esi / xor eax,eax /
+    // pop ebx. The body rewrites all three callee-saved registers so the
+    // token pass alone cannot pair the restore pops; the epilogue scan must.
+    {
+        BodyAbiResolution helper_abi = make_abi();
+        std::vector<EmitAbiEntry> entries = {
+            EmitAbiEntry{helper_ea, &helper_abi, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x10,                    // sub esp, 0x10
+            0xA1, 0x68, 0x9A, 0x55, 0x00,        // mov eax, [0x00559A68]
+            0x33, 0xC5,                          // xor eax, ebp
+            0x89, 0x45, 0xFC,                    // mov [ebp-4], eax
+            0x53, 0x56, 0x57,                    // push ebx; push esi; push edi
+            0x89, 0xC3,                          // mov ebx, eax
+            0x89, 0xCE,                          // mov esi, ecx
+            0x89, 0xD7,                          // mov edi, edx
+            0x8B, 0x4D, 0xFC,                    // mov ecx, [ebp-4]
+            0x5F, 0x5E,                          // pop edi; pop esi
+            0x33, 0xCD,                          // xor ecx, ebp
+            0x33, 0xC0,                          // xor eax, eax
+            0x5B,                                // pop ebx
+        });
+        append_call(code, helper_ea);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        require_no_manual(r, "split gs cookie epilogue");
+        check(r.definition.find("guest_fn_00401100(") ==
+                  std::string::npos,
+              "split gs cookie epilogue: cookie call structural");
+        check(r.definition.find("\n    edi = 0;\n") != std::string::npos &&
+                  r.definition.find("\n    esi = 0;\n") != std::string::npos &&
+                  r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "split gs cookie epilogue: restore pops structural");
+        remember("split gs cookie epilogue", r.definition);
     }
 }
 
@@ -12212,6 +12387,33 @@ void guard_indirect_caller_cleanup_slots() {
                   TargetResolution::GroupFunction,
           "indirect caller cleanup: target-resolved live record");
     remember("indirect caller cleanup pop ecx", r.definition);
+
+    // Auto-inferred (CallSiteInfer) live indirect call: the unresolved target
+    // leaves the consumed argument push as a tentative cleanup slot. A later
+    // volatile pop ecx may bind the original push snapshot.
+    {
+        GuardTargets unresolved_targets;
+        const EmitTargetIndex unresolved_target_index =
+            unresolved_targets.target();
+        const EmitIndex unresolved_index = unresolved_targets.index();
+        // 6A 2A                    push 0x2A
+        // FF 15 40 00 60 00        call dword ptr [0x00600040] (unresolved)
+        // 59                       pop ecx
+        // C3                       ret
+        const std::vector<u8> auto_code = bytes_of(
+            {0x6A, 0x2A, 0xFF, 0x15, 0x40, 0x00, 0x60, 0x00, 0x59, 0xC3});
+        const EmitResult ar = emit_bytes(
+            auto_code, facts, caller_abi, &unresolved_index, false, true, {},
+            {}, &unresolved_target_index);
+        require_no_manual(ar, "auto inferred indirect cleanup pop ecx");
+        check(ar.indirect.size() == 1 &&
+                  ar.indirect[0].status == IndirectStatus::AutoInferred &&
+                  ar.indirect[0].stack_args == 1,
+              "auto inferred indirect cleanup: live auto record");
+        check(ar.definition.find("ecx = p0;") != std::string::npos,
+              "auto inferred indirect cleanup: tentative slot binds p0");
+        remember("auto inferred indirect cleanup pop ecx", ar.definition);
+    }
 
     // Surplus pending negative: three pushes with a two-slot cdecl call leave
     // one surplus push below the two arguments. The call must not build
@@ -15697,6 +15899,7 @@ int main() {
     guard_pop_without_push_interludes();
     guard_caller_cleanup_pop_r32();
     guard_gs_cookie_pairing();
+    guard_prologue_epilogue_scan_extensions();
     guard_frame_register_saved_esp_store();
     guard_determinism();
     guard_return_kind_emission();
