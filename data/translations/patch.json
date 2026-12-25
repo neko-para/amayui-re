@@ -18698,7 +18698,7 @@
   },
   "SC0070.BIN": {
    "baseSha": "ec8ef04cc81af5a6f15b79fa45888008ce097101d14e502481732fc6abdc7a8b",
-   "resultSha": "6100b615ccae916bd8b17464578409b7a7a08d4db2f90515f32dc45e01c2d042",
+   "resultSha": "38e2d28c1ca4ac4bc5f3b4611cc2bc45b6e33067ae86bebf0173d7c5d3a8c45a",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -19275,7 +19275,7 @@
     {"op":"delete","i":18645,"sha8":"702f2520"},
     {"op":"delete","i":18646,"sha8":"d9161fd3"},
     {"op":"replace-line","i":18739,"sha8":"c48a537f","line":"show-text 0 \"「请听我说……」\""},
-    {"op":"replace-line","i":18832,"sha8":"2f962961","line":"show-text 0 \"「我们，一直相信着您……相信您是拥有统御我族龙族的\""},
+    {"op":"replace-line","i":18832,"sha8":"2f962961","line":"show-text 0 \"「我们，一直相信着您……相信您是拥有统御我等龙族的\""},
     {"op":"replace-line","i":18833,"sha8":"9c6d1ab2","line":"end-text-line 0"},
     {"op":"replace-line","i":18834,"sha8":"5a724785","line":"show-text 0 \"相应力量之人……」\""},
     {"op":"replace-line","i":18927,"sha8":"1820e2e8","line":"show-text 0 \"「……」\""},
@@ -22277,7 +22277,7 @@
   },
   "SC0190.BIN": {
    "baseSha": "b673d36f3249c2cf2da14d3eefbc50641858bf7c10ee896cce8a2cddf2d68fd0",
-   "resultSha": "a2562ca13fe1cd4cbba9ac57c5b4fb059a9e78c3e355c16a7071fed424473bea",
+   "resultSha": "7ce0a318ff1d21edd62732793c4af55638e6a0480f2c449baa12bb533c688ee1",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -22382,7 +22382,7 @@
     {"op":"replace-line","i":3826,"sha8":"525ae165","line":"show-text 0 \"「无论如何，都不能放他们通过这里。既然他们要来，就\""},
     {"op":"insert-after","i":3826,"instr":"end-text-line 0"},
     {"op":"insert-after","i":3826,"instr":"show-text 0 \"必须加以阻止」\""},
-    {"op":"replace-line","i":3919,"sha8":"12209b01","line":"show-text 0 \"「确实，正如您所说。这不过是遵循我族龙族的职\""},
+    {"op":"replace-line","i":3919,"sha8":"12209b01","line":"show-text 0 \"「确实，正如您所说。这不过是遵循我等龙族的职\""},
     {"op":"insert-after","i":3919,"instr":"end-text-line 0"},
     {"op":"insert-after","i":3919,"instr":"show-text 0 \"责罢了」\""},
     {"op":"replace-line","i":4012,"sha8":"fb3d38fd","line":"show-text 0 \"「无论那个男人多么警惕，凭我等的力量，他们根\""},
@@ -22611,7 +22611,7 @@
     {"op":"insert-after","i":9478,"instr":"show-text 0 \"入战场的自觉」\""},
     {"op":"replace-line","i":9571,"sha8":"e58378d0","line":"show-text 0 \"「而且在地面上爬来爬去地侦察，毫无意义。就让你们好\""},
     {"op":"replace-line","i":9572,"sha8":"bca7ea14","line":"end-text-line 0"},
-    {"op":"replace-line","i":9573,"sha8":"0cb2fa32","line":"show-text 0 \"好领教一下，我族龙族是怎样的种族吧」\""},
+    {"op":"replace-line","i":9573,"sha8":"0cb2fa32","line":"show-text 0 \"好领教一下，我等龙族是怎样的种族吧」\""},
     {"op":"replace-line","i":9677,"sha8":"a00aed45","line":"show-text 0 \"「我乃卡尔梅尔格。为你们送终的高傲龙族之长的\""},
     {"op":"insert-after","i":9677,"instr":"end-text-line 0"},
     {"op":"insert-after","i":9677,"instr":"show-text 0 \"就是我」\""},
@@ -23167,7 +23167,7 @@
     {"op":"replace-line","i":29510,"sha8":"6931cbe8","line":"show-text 0 \"「城砦，是过去的人类族制造的吗……！？」\""},
     {"op":"replace-line","i":29603,"sha8":"be1c3ac0","line":"show-text 0 \"「正是如此。为了不容许它的存在，菲优希亚大人\""},
     {"op":"insert-after","i":29603,"instr":"end-text-line 0"},
-    {"op":"insert-after","i":29603,"instr":"show-text 0 \"、仙灵族、我族龙族，以及站到我方的人类族，共\""},
+    {"op":"insert-after","i":29603,"instr":"show-text 0 \"、仙灵族、我等龙族，以及站到我方的人类族，共\""},
     {"op":"insert-after","i":29603,"instr":"end-text-line 0"},
     {"op":"insert-after","i":29603,"instr":"show-text 0 \"同将其毁灭了」\""},
     {"op":"replace-line","i":29696,"sha8":"b7197774","line":"show-text 0 \"「要拯救沦为禁忌存在的神明与精灵，唯有连同兵器一起\""},
@@ -31300,7 +31300,7 @@
   },
   "SC0680.BIN": {
    "baseSha": "35383c9334a60856a426428cfb6570728e689730d4b8a5dbca8c68f6226c2346",
-   "resultSha": "1b738739bb5bf43ee1a2ecc7e26eccaa4be7fd99a0cb0d6a4bcf4d5ea2852b7d",
+   "resultSha": "fd5f20d7416952f37825f448bd1aa68732cac24ef25efacbf7304f1113be0bc9",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -31760,7 +31760,7 @@
     {"op":"replace-line","i":15027,"sha8":"5b8a9473","line":"show-text 0 \"也要能赢得战斗才算数」\""},
     {"op":"replace-line","i":15120,"sha8":"879a89d6","line":"show-text 0 \"「胜者常为正，胜者书写历史——正因如此，这场战斗也\""},
     {"op":"insert-after","i":15120,"instr":"end-text-line 0"},
-    {"op":"insert-after","i":15120,"instr":"show-text 0 \"将证明，我族龙族才是正确的一方」\""},
+    {"op":"insert-after","i":15120,"instr":"show-text 0 \"将证明，我等龙族才是正确的一方」\""},
     {"op":"replace-line","i":15213,"sha8":"9a506856","line":"show-text 0 \"「我等绝不能败给这等孤注一掷的计策。阿瓦罗啊，就作\""},
     {"op":"insert-after","i":15213,"instr":"end-text-line 0"},
     {"op":"insert-after","i":15213,"instr":"show-text 0 \"为败者，把名字刻进我等的历史吧！」\""},
@@ -48498,7 +48498,7 @@
   },
   "SC2190.BIN": {
    "baseSha": "2560bca656e4ab7116458b447c2daf37ca23b13bf1476e9bd93420efe02a1071",
-   "resultSha": "b342184c9ecc8d83c303e3fa1d106818940d0b3ae24f42ed15bb10cbbae4eea8",
+   "resultSha": "ac8af343e4a53f5a2c5b504076370b06dfa38a65f69f3ce3b940b03c4ec4a44c",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -48516,7 +48516,7 @@
     {"op":"insert-after","i":1080,"instr":"show-text 0 \"己还能战斗。\""},
     {"op":"replace-line","i":1173,"sha8":"01cc5fa8","line":"show-text 0 \"「公主殿下，若蒙应允，请尽管差遣此身。您正是\""},
     {"op":"insert-after","i":1173,"instr":"end-text-line 0"},
-    {"op":"insert-after","i":1173,"instr":"show-text 0 \"指引我族龙族的真命之主，这一点已在先前的战斗\""},
+    {"op":"insert-after","i":1173,"instr":"show-text 0 \"指引我等龙族的真命之主，这一点已在先前的战斗\""},
     {"op":"insert-after","i":1173,"instr":"end-text-line 0"},
     {"op":"insert-after","i":1173,"instr":"show-text 0 \"中得到了证明」\""},
     {"op":"replace-line","i":1266,"sha8":"0c9e139f","line":"show-text 0 \"「即便此身并非完好无损，也定能成为您的盾牌」\""},
@@ -48559,7 +48559,7 @@
     {"op":"insert-after","i":2636,"instr":"show-text 0 \"阿瓦罗说明的」\""},
     {"op":"replace-line","i":2729,"sha8":"4e65efe9","line":"show-text 0 \"「……好、好的。我明白了」\""},
     {"op":"replace-line","i":2750,"sha8":"67ca81fb","line":"show-text 0 \"看到这番对话的龙族，说出了思虑周全的行动方针。\""},
-    {"op":"replace-line","i":2888,"sha8":"712e4144","line":"show-text 0 \"「公主殿下目前正投身于与我族龙族的战斗之中吧」\""},
+    {"op":"replace-line","i":2888,"sha8":"712e4144","line":"show-text 0 \"「公主殿下目前正投身于与我等龙族的战斗之中吧」\""},
     {"op":"replace-line","i":2981,"sha8":"6153b0a8","line":"show-text 0 \"「我等也会尽量不引人注目，暗中支援殿下」\""},
     {"op":"replace-line","i":3084,"sha8":"91dbf777","line":"show-text 0 \"「……这场战斗迟早会分出胜负。在那之后，大家就能堂\""},
     {"op":"insert-after","i":3084,"instr":"end-text-line 0"},
