@@ -1506,18 +1506,20 @@ struct PendingEntry {
     bool depth_known = false;
     std::int64_t depth = 0;
     bool save_like = false;
+    bool is_addr_slot = false;
 };
 
 // Identity of a pending stack slot. Baseline dataflow propagates only when
 // every predecessor has the exact same slot identities. The merge pass may
 // replace an equal-arity join with Phi slots (one per stack position).
 struct PendingRef {
-    enum class Kind { Push, Phi, Reserve, Reuse };
+    enum class Kind { Push, Phi, Reserve, Reuse, EspSlot };
     Kind kind = Kind::Push;
     std::size_t push_index = kNpos;  // Kind::Push
     std::size_t block = kNpos;       // Kind::Phi: join block index
     std::size_t slot = kNpos;        // Kind::Phi: stack slot from bottom 0
     std::size_t reserve_index = kNpos;  // Kind::Reserve: sub esp index
+    std::size_t esp_alloc_index = kNpos;  // Kind::EspSlot: esp_slot_allocs_ index
     // Kind::Reuse: a write to a caller-cleanup residual slot reactivated the
     // slot as an active pending argument. The value is bound to the written
     // dword (lane 0 = low dword at the write address, lane 1 = high dword).
@@ -1528,6 +1530,7 @@ struct PendingRef {
     bool depth_known = false;
     std::int64_t depth = 0;
     bool save_like = false;
+    bool is_addr_slot = false;
 };
 
 bool pending_ref_same_identity(const PendingRef& a, const PendingRef& b) {
@@ -1540,6 +1543,9 @@ bool pending_ref_same_identity(const PendingRef& a, const PendingRef& b) {
     }
     if (a.kind == PendingRef::Kind::Reuse) {
         return a.reuse_index == b.reuse_index && a.reuse_lane == b.reuse_lane;
+    }
+    if (a.kind == PendingRef::Kind::EspSlot) {
+        return a.esp_alloc_index == b.esp_alloc_index && a.slot == b.slot;
     }
     return a.block == b.block && a.slot == b.slot;
 }
@@ -1645,7 +1651,17 @@ bool pending_ref_is_32bit_source(const PendingRef& ref) {
     if (ref.kind == PendingRef::Kind::Reuse) {
         return ref.width_bits == 32 && ref.reuse_index != kNpos;
     }
+    if (ref.kind == PendingRef::Kind::EspSlot) {
+        return ref.width_bits == 32 && ref.esp_alloc_index != kNpos;
+    }
     return false;
+}
+
+std::string pending_entry_value_expr(const PendingEntry& entry) {
+    if (entry.is_addr_slot && !entry.value.empty()) {
+        return "rt::rd32(" + entry.value + ")";
+    }
+    return entry.value;
 }
 
 bool pending_entry_is_32bit_source(const PendingEntry& entry) {
@@ -1653,7 +1669,8 @@ bool pending_entry_is_32bit_source(const PendingEntry& entry) {
     // Phi / reserve entries carry no push index; push entries must name a
     // decoded push.
     return entry.push_index != kNpos || entry.mnemonic == "phi" ||
-           entry.mnemonic == "reserve" || entry.mnemonic == "reuse";
+           entry.mnemonic == "reserve" || entry.mnemonic == "reuse" ||
+           entry.is_addr_slot;
 }
 
 bool pending_ref_all_32(const std::vector<PendingRef>& pending) {
@@ -2453,6 +2470,9 @@ private:
                                       std::size_t lane) const;
     void append_reserve_refs(std::vector<PendingRef>& pending,
                              std::size_t reserve_index) const;
+    void append_esp_slot_refs(std::vector<PendingRef>& pending,
+                              std::size_t alloc_index) const;
+    void materialize_esp_slots(std::size_t alloc_index);
     std::size_t classify_arg_reserve(std::size_t index) const;
     void invalidate_reserve_candidates();
     bool reserve_block_consumed(std::size_t sub_index) const;
@@ -9598,17 +9618,25 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             integer ? int_bits(width, value)
                     : (width == 32 ? float_bits(value) : double_bits(value));
         if (plan.kind == X87MemPlan::Kind::PendingSlot) {
+            const auto emit_slot_write = [&](std::size_t idx,
+                                             const std::string& rhs) {
+                if (pending_[idx].is_addr_slot) {
+                    emit("rt::wr32(" + pending_[idx].value + ", " + rhs + ")");
+                } else {
+                    emit(pending_[idx].value + " = " + rhs);
+                }
+            };
             if (width == 32) {
-                emit(pending_[plan.pending_slot_index].value + " = " + bits);
+                emit_slot_write(plan.pending_slot_index, bits);
             } else if (width == 64) {
                 const std::string tmp = new_temp();
                 emit("std::uint64_t " + tmp +
                      " = static_cast<std::uint64_t>(" + bits + ")");
-                emit(pending_[plan.pending_slot_index].value +
-                     " = static_cast<std::uint32_t>(" + tmp + ")");
-                emit(pending_[plan.pending_slot_high_index].value +
-                     " = static_cast<std::uint32_t>(" + tmp +
-                     " >> 0x00000020u)");
+                emit_slot_write(plan.pending_slot_index,
+                                "static_cast<std::uint32_t>(" + tmp + ")");
+                emit_slot_write(plan.pending_slot_high_index,
+                                "static_cast<std::uint32_t>(" + tmp +
+                                " >> 0x00000020u)");
             }
             return;
         }
@@ -10469,7 +10497,12 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
             *fail_detail = "pending stack slot is not writable";
             return false;
         }
-        code += kIndent + entry.value + " = " + value_expr + ";\n";
+        if (entry.is_addr_slot) {
+            code += kIndent + "rt::wr32(" + entry.value + ", " + value_expr +
+                    ");\n";
+        } else {
+            code += kIndent + entry.value + " = " + value_expr + ";\n";
+        }
         return true;
     }
     if (plan.kind == MemPlan::Kind::Segment) {
@@ -11878,6 +11911,34 @@ void Lowerer::append_reserve_refs(std::vector<PendingRef>& pending,
     }
 }
 
+void Lowerer::append_esp_slot_refs(std::vector<PendingRef>& pending,
+                                   std::size_t alloc_index) const {
+    if (alloc_index >= esp_slot_allocs_.size()) return;
+    const EspSlotAlloc& alloc = esp_slot_allocs_[alloc_index];
+    const std::size_t words = alloc.bytes / 4;
+    for (std::size_t q = words; q-- > 0;) {
+        PendingRef ref;
+        ref.kind = PendingRef::Kind::EspSlot;
+        ref.esp_alloc_index = alloc_index;
+        ref.slot = q;
+        ref.width_bits = 32;
+        ref.is_addr_slot = true;
+        if (alloc.sub_index < insns_.size()) {
+            ref.origins = {alloc.sub_index};
+        }
+        pending.push_back(std::move(ref));
+    }
+}
+
+void Lowerer::materialize_esp_slots(std::size_t alloc_index) {
+    if (alloc_index >= esp_slot_allocs_.size()) return;
+    std::vector<PendingRef> refs;
+    append_esp_slot_refs(refs, alloc_index);
+    for (const PendingRef& ref : refs) {
+        pending_.push_back(pending_from_ref(ref));
+    }
+}
+
 void Lowerer::materialize_reserve_slots(std::size_t sub_index,
                                         std::string& code) {
     if (sub_index >= states_.size() || sub_index >= insns_.size()) return;
@@ -11938,6 +11999,30 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
         entry.depth = ref.depth;
         return entry;
     }
+    if (ref.kind == PendingRef::Kind::EspSlot) {
+        PendingEntry entry;
+        entry.push_index = kNpos;
+        if (ref.esp_alloc_index < esp_slot_allocs_.size()) {
+            const EspSlotAlloc& alloc = esp_slot_allocs_[ref.esp_alloc_index];
+            if (alloc.sub_index < insns_.size()) {
+                entry.push_ea = insns_[alloc.sub_index].ea;
+                entry.length = insns_[alloc.sub_index].length;
+            }
+            entry.value = "(rt::frame_base() + " +
+                          hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                          ") + " + hex_u32(static_cast<u32>(ref.slot * 4));
+        }
+        entry.width_bits = 32;
+        entry.origins = ref.origins;
+        entry.mnemonic = "esp_slot";
+        entry.op_class = "gp";
+        entry.form = "esp_slot";
+        entry.depth_known = ref.depth_known;
+        entry.depth = ref.depth;
+        entry.save_like = false;
+        entry.is_addr_slot = true;
+        return entry;
+    }
     PendingEntry entry;
     entry.push_index = kNpos;
     entry.push_ea = 0;
@@ -11949,6 +12034,7 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
     entry.depth_known = ref.depth_known;
     entry.depth = ref.depth;
     entry.save_like = ref.save_like;
+    entry.is_addr_slot = ref.is_addr_slot;
     return entry;
 }
 
@@ -11984,6 +12070,7 @@ bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
     }
     if (ref.kind == PendingRef::Kind::Reuse) return false;
     if (ref.kind == PendingRef::Kind::Reserve) return false;
+    if (ref.kind == PendingRef::Kind::EspSlot) return false;
     // Conservative: a merged slot is save-like when any of its origins is.
     for (const std::size_t origin : ref.origins) {
         if (origin < insns_.size() && push_is_save_like(origin)) return true;
@@ -12108,6 +12195,10 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
             }
             if (states_[i].reserve_slots > 0) {
                 append_reserve_refs(pending, i);
+            }
+            const auto esp_it = esp_slot_by_sub_.find(i);
+            if (esp_it != esp_slot_by_sub_.end()) {
+                append_esp_slot_refs(pending, esp_it->second);
             }
             continue;
         }
@@ -12553,10 +12644,17 @@ bool Lowerer::pending_merge_eligible(
         }
         if (idx + 1 == preds.size()) return false;
     }
-    for (const std::size_t p : preds) {
-        for (std::size_t i = 0; i < k; ++i) {
+    for (std::size_t i = 0; i < k; ++i) {
+        const auto ref_is_addr = [](const PendingRef& r) {
+            return r.kind == PendingRef::Kind::EspSlot ||
+                   (r.kind == PendingRef::Kind::Phi && r.is_addr_slot);
+        };
+        const bool expect_addr = ref_is_addr(pending_out_[preds.front()][i]);
+        for (const std::size_t p : preds) {
             const PendingRef& ref = pending_out_[p][i];
             if (ref.width_bits != 32) return false;
+            if (ref_is_addr(ref) != expect_addr) return false;
+            if (expect_addr) continue;
             if (ref.origins.empty()) return false;
             if (ref.kind == PendingRef::Kind::Phi && ref.width_bits != 32) {
                 return false;
@@ -12933,6 +13031,11 @@ void Lowerer::compute_pending_flow() {
                         std::vector<std::size_t> origins;
                         for (const std::size_t p : preds) {
                             const PendingRef& source = pending_out_[p][i];
+                            if (source.kind == PendingRef::Kind::EspSlot ||
+                                (source.kind == PendingRef::Kind::Phi &&
+                                 source.is_addr_slot)) {
+                                ref.is_addr_slot = true;
+                            }
                             if (pending_is_save_like(source)) {
                                 ref.save_like = true;
                             }
@@ -13402,10 +13505,8 @@ void Lowerer::compute_push_usage() {
                     if (states_[i].structural) {
                         const auto sub_it = esp_slot_by_sub_.find(i);
                         if (sub_it != esp_slot_by_sub_.end()) {
-                            active_esp_allocs.push_back(
-                                {sub_it->second, 0});
+                            append_esp_slot_refs(pending, sub_it->second);
                         } else if (states_[i].clears_pending) {
-                            active_esp_allocs.clear();
                             std::size_t take = 0;
                             if (!consume_add_esp(insns_[i], pending, cleanup,
                                                  &take)) {
@@ -16798,7 +16899,7 @@ std::vector<std::string> Lowerer::live_typed_arguments(
             continue;
         }
         if (k < n) {
-            args.push_back(pending_[n - 1 - k].value);
+            args.push_back(pending_entry_value_expr(pending_[n - 1 - k]));
         } else if (min_fixed != 0 && k >= min_fixed) {
             // A variadic call may omit its trailing home slot(s): the callee
             // body keeps the declared parameter, so pass a zero placeholder.
@@ -17072,6 +17173,10 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
                 if (states_[i].reserve_slots > 0) {
                     materialize_reserve_slots(i, inline_code);
                 }
+                const auto esp_it = esp_slot_by_sub_.find(i);
+                if (esp_it != esp_slot_by_sub_.end()) {
+                    materialize_esp_slots(esp_it->second);
+                }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
                     if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
@@ -17161,30 +17266,6 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
 }
 
 void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
-    const auto feed_it = call_esp_slot_feed_.find(index);
-    if (feed_it != call_esp_slot_feed_.end()) {
-        for (const CallEspSlotFeed& feed : feed_it->second) {
-            const EspSlotAlloc& alloc = esp_slot_allocs_[feed.alloc_index];
-            const std::size_t words = alloc.bytes / 4;
-            const std::size_t push_after =
-                std::min(feed.push_after_sub, pending_.size());
-            const std::size_t insert_pos = pending_.size() - push_after;
-            std::vector<PendingEntry> extra;
-            extra.reserve(words);
-            for (std::size_t k = words; k-- > 0;) {
-                PendingEntry entry;
-                entry.width_bits = 32;
-                entry.value =
-                    "rt::rd32((rt::frame_base() + " +
-                    hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
-                    ") + " + hex_u32(static_cast<u32>(k * 4)) + ")";
-                extra.push_back(std::move(entry));
-            }
-            pending_.insert(pending_.begin() +
-                                static_cast<std::ptrdiff_t>(insert_pos),
-                            extra.begin(), extra.end());
-        }
-    }
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
     if (target_ea == kAllocaProbe16Ea) {
@@ -17252,7 +17333,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 std::string args;
                 for (std::size_t k = pending_.size(); k-- > 0;) {
                     if (!args.empty()) args += ", ";
-                    args += pending_[k].value;
+                    args += pending_entry_value_expr(pending_[k]);
                 }
                 code += kIndent + "eax = rt::shim_" + contract->shim_name +
                         "(" + args + ");\n";
@@ -17288,7 +17369,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             std::string args;
             for (std::size_t k = pending_.size(); k-- > 0;) {
                 if (!args.empty()) args += ", ";
-                args += pending_[k].value;
+                args += pending_entry_value_expr(pending_[k]);
             }
             code += kIndent + "eax = rt::shim_" +
                     hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
@@ -17559,7 +17640,7 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
                 std::string args;
                 for (std::size_t k = 0; k < take; ++k) {
                     if (!args.empty()) args += ", ";
-                    args += pending_[n - 1 - k].value;
+                    args += pending_entry_value_expr(pending_[n - 1 - k]);
                 }
                 code += kIndent + "eax = rt::shim_" + contract->shim_name +
                         "(" + args + ");\n";
@@ -17589,7 +17670,7 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     add_reg(plan.esi, "esi");
     add_reg(plan.edi, "edi");
     for (std::size_t k = 0; k < plan.stack_args; ++k) {
-        const std::string& value = pending_[n - 1 - k].value;
+        const std::string value = pending_entry_value_expr(pending_[n - 1 - k]);
         param_decls.push_back("std::uint32_t /*arg" + std::to_string(k) + "*/");
         arg_exprs.push_back(value);
     }
@@ -17698,7 +17779,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
             std::string args;
             for (std::size_t k = pending_.size(); k-- > 0;) {
                 if (!args.empty()) args += ", ";
-                args += pending_[k].value;
+                args += pending_entry_value_expr(pending_[k]);
             }
             code += kIndent + "return rt::shim_" +
                     hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
@@ -18110,7 +18191,8 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                                         "pending snapshot not materialized";
                                     break;
                                 }
-                                stack_exprs.push_back(entry.value);
+                                stack_exprs.push_back(
+                                    pending_entry_value_expr(entry));
                             }
                         }
                     } else if (plan.uses_entry_stack) {
@@ -19718,14 +19800,14 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             const PendingEntry entry = pending_.back();
             const Operand& dst = insn.operands[0];
             if (dst.kind == OperandKind::Reg) {
-                if (!assign_gpr(dst.reg, entry.value, code, fail_reason,
-                                fail_detail)) {
+                if (!assign_gpr(dst.reg, pending_entry_value_expr(entry), code,
+                                fail_reason, fail_detail)) {
                     temp_counter_ = saved_counter;
                     return false;
                 }
             } else if (dst.kind == OperandKind::Mem) {
-                if (!write_memory(dst, entry.value, insn, code, fail_reason,
-                                  fail_detail)) {
+                if (!write_memory(dst, pending_entry_value_expr(entry), insn,
+                                  code, fail_reason, fail_detail)) {
                     temp_counter_ = saved_counter;
                     return false;
                 }
@@ -19951,6 +20033,10 @@ void Lowerer::emit_body(std::string* body) {
                 }
                 if (states_[i].reserve_slots > 0) {
                     materialize_reserve_slots(i, block_text);
+                }
+                const auto esp_it = esp_slot_by_sub_.find(i);
+                if (esp_it != esp_slot_by_sub_.end()) {
+                    materialize_esp_slots(esp_it->second);
                 }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
@@ -20206,6 +20292,11 @@ EmitResult Lowerer::run() {
         }
     }
     analyze_esp_slot_addrs();
+    for (const EspSlotAlloc& alloc : esp_slot_allocs_) {
+        if (alloc.sub_index < states_.size()) {
+            states_[alloc.sub_index].clears_pending = false;
+        }
+    }
     plan_frame_usage();
     {
         u32 cur_neg = frame_bytes_;

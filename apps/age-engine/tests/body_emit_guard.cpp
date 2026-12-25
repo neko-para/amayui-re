@@ -17997,6 +17997,55 @@ void guard_dyn_alloca_cross_jump() {
     check(res.spots.empty(), "dyn_alloca_cross_jump: no manual spots");
 }
 
+void guard_esp_slot_diamond_join() {
+    constexpr guest_ea kEntry = 0x00401000;
+    constexpr guest_ea kCallee6 = 0x00450500;
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.cleanup = abi::CleanupOwner::Callee;
+    callee_abi.stack_offsets = {0, 4, 8, 12, 16, 20};
+    const std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{kCallee6, &callee_abi, false},
+    };
+    EmitIndex idx;
+    idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+
+    BodyAbiFacts facts;
+    facts.frame = abi::BodyFrameKind::Frameless;
+
+    // test eax, eax; jz +10 (to branch 2)
+    // branch 1: push ebx; sub esp, 10h; mov eax, esp; push 24h; jmp +8 (to L_join)
+    // branch 2: push ecx; sub esp, 10h; mov eax, esp; push 25h
+    // L_join: mov [eax], edx; call kCallee6; ret
+    std::vector<u8> bytes = {
+        0x85, 0xC0, 0x74, 0x0A,
+        0x53, 0x83, 0xEC, 0x10, 0x8B, 0xC4, 0x6A, 0x24, 0xEB, 0x08,
+        0x51, 0x83, 0xEC, 0x10, 0x8B, 0xC4, 0x6A, 0x25,
+        0x89, 0x10,
+    };
+    const std::uint32_t rel =
+        static_cast<std::uint32_t>(kCallee6 - (kEntry + bytes.size() + 5));
+    bytes.push_back(0xE8);
+    bytes.push_back(static_cast<u8>(rel & 0xFFu));
+    bytes.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+    bytes.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+    bytes.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    bytes.push_back(0xC3);
+
+    const EmitResult r = emit_bytes(bytes, facts, make_abi(), &idx);
+    require_no_manual(r, "esp slot diamond join");
+    const std::size_t wr_pos = r.definition.find("rt::wr32(");
+    const std::size_t call_pos = r.definition.find("450500");
+    const std::size_t rd_pos = r.definition.find("rt::rd32(", wr_pos == std::string::npos ? 0 : wr_pos);
+    const bool ok = wr_pos != std::string::npos && call_pos != std::string::npos &&
+                    rd_pos != std::string::npos && wr_pos < rd_pos && wr_pos < call_pos;
+    if (!ok) {
+        std::printf("wr=%zu call=%zu rd=%zu\n%s\n", wr_pos, call_pos, rd_pos,
+                    r.definition.c_str());
+    }
+    check(ok, "esp slot diamond join: lazy rt::rd32 after mov [eax], edx");
+    remember("esp slot diamond join", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18111,6 +18160,7 @@ int main() {
     guard_esp_slot_multi_and_placement_new();
     guard_esp_slot_cross_block();
     guard_dyn_alloca_cross_jump();
+    guard_esp_slot_diamond_join();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
