@@ -2232,6 +2232,7 @@ private:
     bool register_written_between(std::size_t push_index, std::size_t pop_index,
                                   u8 reg) const;
     bool frame_check(Reason* reason, std::string* detail);
+    void analyze_esp_slot_addrs();
     bool is_unreachable_frame_reset(std::size_t index) const;
     bool check_instruction(std::size_t index);
     bool check_mmx_instruction(std::size_t index);
@@ -2555,6 +2556,19 @@ private:
     // only when the CFG program point is proven (only populated for frameless
     // functions; EBP frames never consult it).
     std::vector<std::int64_t> esp_delta_before_;
+    struct EspSlotAlloc {
+        std::size_t sub_index = kNpos;
+        u32 bytes = 0;
+        u32 frame_neg_offset = 0;
+    };
+    std::vector<EspSlotAlloc> esp_slot_allocs_;
+    std::unordered_map<std::size_t, std::size_t> esp_slot_by_sub_;
+    std::unordered_map<std::size_t, std::size_t> esp_slot_by_mov_;
+    struct CallEspSlotFeed {
+        std::size_t alloc_index = kNpos;
+        std::size_t push_after_sub = 0;
+    };
+    std::unordered_map<std::size_t, CallEspSlotFeed> call_esp_slot_feed_;
     std::vector<bool> esp_delta_known_;
     bool esp_depth_active_ = false;
     // Must-defined GPR mask (full 32-bit body definitions on all reachable
@@ -6238,6 +6252,71 @@ bool Lowerer::is_unreachable_frame_reset(std::size_t index) const {
     return !reachable[block];
 }
 
+void Lowerer::analyze_esp_slot_addrs() {
+    esp_slot_allocs_.clear();
+    esp_slot_by_sub_.clear();
+    esp_slot_by_mov_.clear();
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (!blocks_[b].reachable) continue;
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            const DecodedInsn& sub = insns_[i];
+            if (sub.op != Op::Sub || !is_sub_add_esp_imm(sub) ||
+                sub.lock || sub.rep != 0 ||
+                sub.seg_override != SegOverride::None ||
+                states_[i].reserve_slots > 0) {
+                continue;
+            }
+            const std::int64_t delta = esp_imm_delta(sub);
+            if (delta <= 0 || (delta % 4) != 0 || delta > 4 * 256) continue;
+            const u32 bytes = static_cast<u32>(delta);
+            std::vector<std::size_t> mov_indices;
+            for (std::size_t j = i + 1; j < blocks_[b].end; ++j) {
+                const DecodedInsn& d = insns_[j];
+                if (d.op == Op::Mov && d.operand_count == 2 && !d.lock &&
+                    d.rep == 0 && d.seg_override == SegOverride::None &&
+                    d.operands[0].kind == OperandKind::Reg &&
+                    d.operands[0].reg.cls == RegClass::Gpr32 &&
+                    d.operands[0].reg.index != 4 &&
+                    d.operands[0].reg.index != 5 &&
+                    d.operands[1].kind == OperandKind::Reg &&
+                    d.operands[1].reg.cls == RegClass::Gpr32 &&
+                    d.operands[1].reg.index == 4) {
+                    mov_indices.push_back(j);
+                    continue;
+                }
+                if (d.op == Op::Push || d.op == Op::Pop || d.op == Op::Call ||
+                    d.op == Op::Leave || is_sub_add_esp_imm(d) ||
+                    is_mov_esp_ebp(d) || is_mov_ebp_esp(d) ||
+                    is_unmodeled_stack_effect(d)) {
+                    break;
+                }
+                bool writes_esp = false;
+                for (u8 k = 0; k < d.operand_count; ++k) {
+                    const Operand& op = d.operands[k];
+                    if (op.kind == OperandKind::Reg &&
+                        (op.reg.cls == RegClass::Gpr32 ||
+                         op.reg.cls == RegClass::Gpr16) &&
+                        op.reg.index == 4 && op.write) {
+                        writes_esp = true;
+                        break;
+                    }
+                }
+                if (writes_esp) break;
+            }
+            if (mov_indices.empty()) continue;
+            const std::size_t alloc_idx = esp_slot_allocs_.size();
+            EspSlotAlloc alloc;
+            alloc.sub_index = i;
+            alloc.bytes = bytes;
+            esp_slot_allocs_.push_back(alloc);
+            esp_slot_by_sub_[i] = alloc_idx;
+            for (const std::size_t mov_idx : mov_indices) {
+                esp_slot_by_mov_[mov_idx] = alloc_idx;
+            }
+        }
+    }
+}
+
 bool Lowerer::frame_check(Reason* reason, std::string* detail) {
     bool modified = false;
     bool read = false;
@@ -6274,7 +6353,8 @@ bool Lowerer::frame_check(Reason* reason, std::string* detail) {
             }
             if (operand.read) {
                 const bool mapped_frame_base =
-                    operand.reg.index == 5 && frame_recognized();
+                    (operand.reg.index == 5 && frame_recognized()) ||
+                    (operand.reg.index == 4 && esp_slot_by_mov_.count(i) != 0);
                 if (!mapped_frame_base) {
                     if (!read) read_ea = insn.ea;
                     read = true;
@@ -12107,6 +12187,7 @@ bool Lowerer::pending_merge_eligible(
 }
 
 void Lowerer::compute_pending_flow() {
+    call_esp_slot_feed_.clear();
     const std::size_t count = blocks_.size();
     pending_merge_join_.assign(count, false);
     pending_merge_arity_.assign(count, 0);
@@ -12852,10 +12933,18 @@ void Lowerer::compute_push_usage() {
                 const std::vector<CleanupSlot>& in) {
                 std::vector<CleanupSlot> cleanup = in;
                 std::vector<PendingRef> pending = pending_in_[b];
+                std::size_t active_esp_alloc = kNpos;
+                std::size_t push_after_sub = 0;
                 for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
                      ++i) {
                     if (states_[i].structural) {
-                        if (states_[i].clears_pending) {
+                        const auto sub_it = esp_slot_by_sub_.find(i);
+                        if (sub_it != esp_slot_by_sub_.end()) {
+                            active_esp_alloc = sub_it->second;
+                            push_after_sub = 0;
+                        } else if (states_[i].clears_pending) {
+                            active_esp_alloc = kNpos;
+                            push_after_sub = 0;
                             std::size_t take = 0;
                             if (!consume_add_esp(insns_[i], pending, cleanup,
                                                  &take)) {
@@ -12872,9 +12961,17 @@ void Lowerer::compute_push_usage() {
                     const DecodedInsn& insn = insns_[i];
                     if (insn.op == Op::Push) {
                         pending.push_back(pending_ref_from_push(i));
+                        if (active_esp_alloc != kNpos) ++push_after_sub;
                         continue;
                     }
                     if (insn.op == Op::Pop) {
+                        if (active_esp_alloc != kNpos) {
+                            if (push_after_sub > 0) {
+                                --push_after_sub;
+                            } else {
+                                active_esp_alloc = kNpos;
+                            }
+                        }
                         if (states_[i].manual_pre) {
                             cleanup.clear();
                             continue;
@@ -12920,10 +13017,50 @@ void Lowerer::compute_push_usage() {
                         if (!states_[i].manual_pre) {
                             const guest_ea target =
                                 insn.branch_target ? *insn.branch_target : 0;
+                            if (active_esp_alloc != kNpos) {
+                                const TargetInfo tinfo = resolve_target(target);
+                                std::size_t need_stack = 0;
+                                bool has_need = false;
+                                if (tinfo.kind == TargetKind::Typed &&
+                                    tinfo.abi != nullptr) {
+                                    need_stack = tinfo.abi->stack_offsets.size();
+                                    has_need = true;
+                                } else if (tinfo.kind == TargetKind::Import) {
+                                    if (const EmitImportContract* c =
+                                            find_import_contract(tinfo.slot_ea)) {
+                                        need_stack = c->stack_slots;
+                                        has_need = true;
+                                    }
+                                }
+                                const std::size_t words =
+                                    esp_slot_allocs_[active_esp_alloc].bytes / 4;
+                                if (has_need && need_stack > pending.size() &&
+                                    pending.size() + words == need_stack) {
+                                    const std::size_t insert_pos =
+                                        pending.size() -
+                                        std::min(push_after_sub, pending.size());
+                                    PendingRef ref;
+                                    ref.push_index =
+                                        esp_slot_allocs_[active_esp_alloc].sub_index;
+                                    ref.width_bits = 32;
+                                    std::vector<PendingRef> extra(words, ref);
+                                    pending.insert(
+                                        pending.begin() +
+                                            static_cast<std::ptrdiff_t>(insert_pos),
+                                        extra.begin(), extra.end());
+                                    call_esp_slot_feed_[i] = {
+                                        active_esp_alloc, push_after_sub};
+                                }
+                            }
+                            active_esp_alloc = kNpos;
+                            push_after_sub = 0;
                             gate = evaluate_call_gate(
                                 i, target, pending.size(),
                                 pending_ref_all_32(pending),
                                 non_save_pending_count(pending));
+                        } else {
+                            active_esp_alloc = kNpos;
+                            push_after_sub = 0;
                         }
                         const DirectPendingEffect effect =
                             direct_pending_effect(i, gate, pending.size());
@@ -16514,6 +16651,28 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
 }
 
 void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
+    const auto feed_it = call_esp_slot_feed_.find(index);
+    if (feed_it != call_esp_slot_feed_.end()) {
+        const EspSlotAlloc& alloc = esp_slot_allocs_[feed_it->second.alloc_index];
+        const std::size_t words = alloc.bytes / 4;
+        const std::size_t push_after =
+            std::min(feed_it->second.push_after_sub, pending_.size());
+        const std::size_t insert_pos = pending_.size() - push_after;
+        std::vector<PendingEntry> extra;
+        extra.reserve(words);
+        for (std::size_t k = words; k-- > 0;) {
+            PendingEntry entry;
+            entry.width_bits = 32;
+            entry.value =
+                "rt::rd32((rt::frame_base() + " +
+                hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                ") + " + hex_u32(static_cast<u32>(k * 4)) + ")";
+            extra.push_back(std::move(entry));
+        }
+        pending_.insert(pending_.begin() +
+                            static_cast<std::ptrdiff_t>(insert_pos),
+                        extra.begin(), extra.end());
+    }
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
     if (target_ea != 0 &&
@@ -18027,6 +18186,20 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
     }
     switch (insn.op) {
         case Op::Mov: {
+            const auto slot_it = esp_slot_by_mov_.find(index);
+            if (slot_it != esp_slot_by_mov_.end()) {
+                const EspSlotAlloc& alloc = esp_slot_allocs_[slot_it->second];
+                const std::string slot_expr =
+                    "(rt::frame_base() + " +
+                    hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                    ")";
+                if (!assign_gpr(insn.operands[0].reg, slot_expr, code,
+                                fail_reason, fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+                break;
+            }
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
             ReadResult value = read_operand(src, insn, false);
@@ -19478,6 +19651,7 @@ EmitResult Lowerer::run() {
     }
     compute_reachability();
     structural_analysis();
+    analyze_esp_slot_addrs();
     if (dynamic_frame_probe_ea_ != 0) {
         return make_whole(
             Reason::FrameModified,
@@ -19490,6 +19664,14 @@ EmitResult Lowerer::run() {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
     plan_frame_usage();
+    {
+        u32 cur_neg = frame_bytes_;
+        for (EspSlotAlloc& alloc : esp_slot_allocs_) {
+            cur_neg += alloc.bytes;
+            alloc.frame_neg_offset = cur_neg;
+        }
+        frame_bytes_ = cur_neg;
+    }
     analyze_esp_depth();
     if (frame_buffer_mode_ && frame_bytes_ > kMaxFrameBytes) {
         return make_whole(

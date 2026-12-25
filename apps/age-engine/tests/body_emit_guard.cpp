@@ -17401,10 +17401,68 @@ void guard_esp_alias_and_save_search_esp_delta() {
         EmitIndex idx;
         idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
         const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
-        check(res.status == EmitStatus::ManualFunction &&
-                  res.whole_reason.has_value() &&
-                  *res.whole_reason == Reason::FrameRegisterRead,
-              "esp alias fail-closed: mov ecx, esp passed to thiscall stays frame_register_read");
+        check(res.status == EmitStatus::EmittedAuto &&
+                  res.definition.find("rt::frame_base()") != std::string::npos,
+              "esp slot addr: mov ecx, esp passed to thiscall lowers via frame_base");
+    }
+
+    // 2b) sub esp, 10h; mov eax, esp; mov [eax+0..0Ch], ...; push eax; call (guest_fn_0045EC60 shape)
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.cleanup = abi::CleanupOwner::Caller;
+        callee_abi.stack_offsets = {0, 4, 8, 12, 16};
+
+        // sub esp, 0x10; mov eax, esp;
+        // mov dword ptr [eax], 1; mov dword ptr [eax+4], 2;
+        // mov dword ptr [eax+8], 3; mov dword ptr [eax+0xC], 4;
+        // push eax; call callee; add esp, 0x14; ret
+        std::vector<u8> bytes = bytes_of({
+            0x83, 0xEC, 0x10,
+            0x8B, 0xC4,
+            0xC7, 0x00, 0x01, 0x00, 0x00, 0x00,
+            0xC7, 0x40, 0x04, 0x02, 0x00, 0x00, 0x00,
+            0xC7, 0x40, 0x08, 0x03, 0x00, 0x00, 0x00,
+            0xC7, 0x40, 0x0C, 0x04, 0x00, 0x00, 0x00,
+            0x50,
+        });
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.insert(bytes.end(), {0x83, 0xC4, 0x14, 0xC3});
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(res.status != EmitStatus::ManualFunction &&
+                  !has_spot(res, Reason::FrameRegisterRead) &&
+                  res.definition.find("rt::frame_base()") != std::string::npos,
+              "esp slot addr: sub esp, 10h; mov eax, esp; push eax; call lowers without frame_register_read");
+    }
+
+    // 2c) sub esp, 1Ch; mov ecx, esp; mov [ecx], eax; call thiscall (sub_45FF00 shape)
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.ecx = true;
+        callee_abi.cleanup = abi::CleanupOwner::Callee;
+        callee_abi.stack_offsets = {};
+
+        // sub esp, 0x1C; mov ecx, esp; mov [ecx], eax; call thiscall; add esp, 0x1C; ret
+        std::vector<u8> bytes = bytes_of({0x83, 0xEC, 0x1C, 0x8B, 0xCC, 0x89, 0x01});
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.insert(bytes.end(), {0x83, 0xC4, 0x1C, 0xC3});
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(res.status == EmitStatus::EmittedAuto &&
+                  res.definition.find("rt::frame_base()") != std::string::npos,
+              "esp slot addr: sub esp, 1Ch; mov ecx, esp; call thiscall lowers without frame_register_read");
     }
 
     // 3) push esi; push edi; push eax; call cdecl_1arg; add esp, 4; pop edi; pop esi; ret
