@@ -6704,17 +6704,20 @@ bool Lowerer::check_instruction(std::size_t index) {
             }
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
-            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+            if (!is_reg(dst) || (dst.reg.cls != RegClass::Gpr32 &&
+                                 dst.reg.cls != RegClass::Gpr16)) {
                 return fail(Reason::FormUnsupported, "movzx destination");
             }
             if (is_reg(src)) {
-                if (src.width_bits != 8 && src.width_bits != 16) {
+                if ((src.width_bits != 8 && src.width_bits != 16) ||
+                    src.width_bits >= dst.width_bits) {
                     return fail(Reason::FormUnsupported, "movzx source width");
                 }
                 return true;
             }
             if (is_mem(src)) {
-                if (src.width_bits != 8 && src.width_bits != 16) {
+                if ((src.width_bits != 8 && src.width_bits != 16) ||
+                    src.width_bits >= dst.width_bits) {
                     return fail(Reason::FormUnsupported, "movzx source width");
                 }
                 return true;
@@ -6727,17 +6730,20 @@ bool Lowerer::check_instruction(std::size_t index) {
             }
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
-            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+            if (!is_reg(dst) || (dst.reg.cls != RegClass::Gpr32 &&
+                                 dst.reg.cls != RegClass::Gpr16)) {
                 return fail(Reason::FormUnsupported, "movsx destination");
             }
             if (is_reg(src)) {
-                if (src.width_bits != 8 && src.width_bits != 16) {
+                if ((src.width_bits != 8 && src.width_bits != 16) ||
+                    src.width_bits >= dst.width_bits) {
                     return fail(Reason::FormUnsupported, "movsx source width");
                 }
                 return true;
             }
             if (is_mem(src)) {
-                if (src.width_bits != 8 && src.width_bits != 16) {
+                if ((src.width_bits != 8 && src.width_bits != 16) ||
+                    src.width_bits >= dst.width_bits) {
                     return fail(Reason::FormUnsupported, "movsx source width");
                 }
                 return true;
@@ -6821,11 +6827,7 @@ bool Lowerer::check_instruction(std::size_t index) {
             if (!(is_reg(dst) || is_mem(dst))) {
                 return fail(Reason::FormUnsupported, "shift destination");
             }
-            if (insn.op == Op::Rol || insn.op == Op::Ror) {
-                if (dst.width_bits != 32) {
-                    return fail(Reason::FormUnsupported, "shift width");
-                }
-            } else if (!width_ok(dst.width_bits)) {
+            if (!width_ok(dst.width_bits)) {
                 return fail(Reason::FormUnsupported, "shift width");
             }
             if (is_reg(src)) {
@@ -7012,15 +7014,16 @@ bool Lowerer::check_instruction(std::size_t index) {
             }
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
-            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+            if (!is_reg(dst) || (dst.reg.cls != RegClass::Gpr32 &&
+                                 dst.reg.cls != RegClass::Gpr16)) {
                 return fail(Reason::FormUnsupported, "imul destination");
             }
             if (is_reg(src)) {
-                if (src.width_bits != 32) {
+                if (src.width_bits != dst.width_bits) {
                     return fail(Reason::FormUnsupported, "imul source width");
                 }
             } else if (is_mem(src)) {
-                if (src.width_bits != 32) {
+                if (src.width_bits != dst.width_bits) {
                     return fail(Reason::FormUnsupported, "imul memory width");
                 }
             } else {
@@ -12130,6 +12133,133 @@ void Lowerer::compute_pending_flow() {
         }
     }
     pending_fixed_point_failed_ = changed;
+    if (!changed) {
+        // Optimistically propagate callee-save-like bottom prefixes across
+        // cycles (e.g. `push esi` before a loop, `pop esi` after the loop).
+        // Seed blocks whose incoming pending is empty and whose non-empty
+        // reachable predecessors share a common `save_like` prefix, then verify
+        // that every seeded block reaches a true fixed point where all
+        // reachable predecessors agree.
+        std::vector<bool> seeded(count, false);
+        std::vector<std::vector<PendingRef>> seed_val(count);
+        bool any_seeded = false;
+        for (std::size_t b = 0; b < count; ++b) {
+            if (b == entry_block_ || !blocks_[b].reachable ||
+                !pending_in_[b].empty()) {
+                continue;
+            }
+            std::vector<PendingRef> prefix;
+            bool has_prefix = false;
+            bool ok = true;
+            for (const std::size_t p : block_preds_[b]) {
+                if (!blocks_[p].reachable) continue;
+                if (pending_out_[p].empty()) continue;
+                std::vector<PendingRef> p_prefix;
+                for (const PendingRef& ref : pending_out_[p]) {
+                    if (!pending_is_save_like(ref)) break;
+                    p_prefix.push_back(ref);
+                }
+                if (p_prefix.empty()) {
+                    ok = false;
+                    break;
+                }
+                if (!has_prefix) {
+                    prefix = std::move(p_prefix);
+                    has_prefix = true;
+                } else if (!pending_ref_stack_same_identity(p_prefix, prefix)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && has_prefix) {
+                seeded[b] = true;
+                seed_val[b] = std::move(prefix);
+                any_seeded = true;
+            }
+        }
+        while (any_seeded) {
+            std::vector<std::vector<PendingRef>> trial_in = pending_in_;
+            std::vector<std::vector<PendingRef>> trial_out = pending_out_;
+            for (std::size_t b = 0; b < count; ++b) {
+                if (seeded[b]) {
+                    trial_in[b] = seed_val[b];
+                    trial_out[b] = simulate_pending(b, trial_in[b]);
+                    if (trial_out[b].size() > 256) trial_out[b].clear();
+                }
+            }
+            bool trial_changed = true;
+            std::size_t trial_iter = 0;
+            while (trial_changed && trial_iter++ < 64) {
+                trial_changed = false;
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (b == entry_block_ || !blocks_[b].reachable) continue;
+                    std::vector<PendingRef> in;
+                    if (seeded[b]) {
+                        in = seed_val[b];
+                    } else {
+                        bool any = false;
+                        bool same = true;
+                        std::vector<PendingRef> first;
+                        for (const std::size_t p : block_preds_[b]) {
+                            if (!blocks_[p].reachable) continue;
+                            if (!any) {
+                                first = trial_out[p];
+                                any = true;
+                            } else if (!pending_ref_stack_same_identity(
+                                           trial_out[p], first)) {
+                                same = false;
+                            }
+                        }
+                        if (any && same) in = first;
+                    }
+                    if (in.size() > 256) in.clear();
+                    if (!pending_ref_stack_same_identity(in, trial_in[b])) {
+                        trial_in[b] = in;
+                        trial_changed = true;
+                    }
+                    std::vector<PendingRef> out =
+                        simulate_pending(b, trial_in[b]);
+                    if (out.size() > 256) out.clear();
+                    if (!pending_ref_stack_same_identity(out, trial_out[b])) {
+                        trial_out[b] = out;
+                        trial_changed = true;
+                    }
+                }
+            }
+            if (trial_changed) {
+                break;
+            }
+            bool all_valid = true;
+            for (std::size_t b = 0; b < count; ++b) {
+                if (!seeded[b]) continue;
+                bool preds_agree = true;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (!pending_ref_stack_same_identity(trial_out[p],
+                                                         seed_val[b])) {
+                        preds_agree = false;
+                        break;
+                    }
+                }
+                if (!preds_agree) {
+                    seeded[b] = false;
+                    all_valid = false;
+                }
+            }
+            if (all_valid) {
+                pending_in_ = std::move(trial_in);
+                pending_out_ = std::move(trial_out);
+                break;
+            }
+            any_seeded = false;
+            for (std::size_t b = 0; b < count; ++b) {
+                if (seeded[b]) {
+                    any_seeded = true;
+                    break;
+                }
+            }
+        }
+    }
     pending_join_conflict_.assign(count, false);
     if (changed) {
         // No fixed point (a loop that pushes without consuming): fail closed
@@ -18262,23 +18392,32 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 expr = "static_cast<std::uint32_t>(" + signed_lhs + " >> " +
                        shift_expr + ")";
             } else if (variable) {
-                // std::rotl/std::rotr reduce the count modulo the 32-bit
+                // std::rotl/std::rotr reduce the count modulo the operand
                 // width and define count == 0 as the unchanged value without
                 // UB.
                 const char* rotate =
                     insn.op == Op::Ror ? "std::rotr" : "std::rotl";
+                const char* uint_ty =
+                    width == 8 ? "std::uint8_t"
+                               : (width == 16 ? "std::uint16_t"
+                                              : "std::uint32_t");
                 expr =
                     "static_cast<std::uint32_t>(" + std::string(rotate) + "("
-                    "static_cast<std::uint32_t>(" +
+                    "static_cast<" + std::string(uint_ty) + ">(" +
                     lhs_val + "), static_cast<int>(" + shift_expr + ")))";
-            } else if (insn.op == Op::Ror) {
-                expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
-                       hex_u32(count) + ") | (" + lhs_val + " << " +
-                       hex_u32(32u - count) + "))";
             } else {
-                expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
-                       hex_u32(count) + ") | (" + lhs_val + " >> " +
-                       hex_u32(32u - count) + "))";
+                const u32 eff_count = count & (width - 1u);
+                if (eff_count == 0) {
+                    expr = lhs_val;
+                } else if (insn.op == Op::Ror) {
+                    expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
+                           hex_u32(eff_count) + ") | (" + lhs_val + " << " +
+                           hex_u32(width - eff_count) + "))";
+                } else {
+                    expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
+                           hex_u32(eff_count) + ") | (" + lhs_val + " >> " +
+                           hex_u32(width - eff_count) + "))";
+                }
             }
             if (width != 32) {
                 expr = "(" + expr + " & " + hex_u32(mask) + ")";
@@ -18650,6 +18789,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             }
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
+            const u8 width = dst.width_bits;
             std::string lhs_val;
             std::string rhs_val;
             if (insn.operand_count == 2) {
@@ -18657,14 +18797,14 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 if (!lhs.ok) return fail(lhs.reason, lhs.detail);
                 ReadResult rhs = read_operand(src, insn, false);
                 if (!rhs.ok) return fail(rhs.reason, rhs.detail);
-                lhs_val = mask_expr(lhs.expr, 32);
-                rhs_val = mask_expr(rhs.expr, 32);
+                lhs_val = mask_expr(lhs.expr, width);
+                rhs_val = mask_expr(rhs.expr, width);
             } else {
                 ReadResult lhs = read_operand(src, insn, false);
                 if (!lhs.ok) return fail(lhs.reason, lhs.detail);
-                lhs_val = mask_expr(lhs.expr, 32);
+                lhs_val = mask_expr(lhs.expr, width);
                 rhs_val = hex_u32(
-                    static_cast<u32>(insn.operands[2].imm));
+                    static_cast<u32>(insn.operands[2].imm) & width_mask(width));
             }
             if (plan.need_lhs) {
                 assign_temp(plan.lhs_temp, lhs_val);
@@ -18688,7 +18828,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 temp_counter_ = saved_counter;
                 return false;
             }
-            store_info(FlagKind::Imul, 32, 0,
+            store_info(FlagKind::Imul, width, 0,
                        plan.need_lhs ? plan.lhs_temp : std::string(),
                        plan.need_rhs ? plan.rhs_temp : std::string(),
                        plan.need_result ? plan.result_temp : std::string(),

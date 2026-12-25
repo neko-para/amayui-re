@@ -820,12 +820,14 @@ void guard_variable_shift() {
         remember("shift variable shl8 mem", r.definition);
     }
     {
-        // 8/16-bit rotate counts are modulo width; keep those forms
-        // fail-closed instead of using the 32-bit std::rotl path.
+        // 8-bit variable rotate uses std::rotl<std::uint8_t> and preserves
+        // upper bits of eax.
         const EmitResult r = emit_bytes(
             bytes_of({0xD2, 0xC0, 0xC3}), facts, abi);
-        check(has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
-              "shift variable rol8: fail-closed width");
+        check(r.spots.empty(), "shift variable rol8: no manual spots");
+        check(r.definition.find("std::rotl(static_cast<std::uint8_t>(") !=
+                  std::string::npos,
+              "shift variable rol8: uses uint8_t std::rotl");
         remember("shift variable rol8", r.definition);
     }
     {
@@ -2498,14 +2500,9 @@ void guard_movsx_class() {
           "movsx class: r/m8 sign-extends to 32 bits");
     const EmitResult result =
         emit_bytes(bytes_of({0x66, 0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
-    bool gp_ok = false;
-    for (const ManualSpot& spot : result.spots) {
-        if (spot.reason == Reason::FormUnsupported && spot.op_class == "gp") {
-            gp_ok = true;
-        }
-        check(spot.op_class != "string", "movsx: not classified as string");
-    }
-    check(gp_ok, "movsx: unsupported form is form_unsupported with class gp");
+    check(result.spots.empty(), "movsx: r16 destination lowers cleanly");
+    check(result.definition.find("0xffff0000u") != std::string::npos,
+          "movsx: r16 destination preserves upper 16 bits");
     remember("movsx", lowered.definition);
     remember("movsx unsupported", result.definition);
 }
@@ -2591,11 +2588,13 @@ void guard_s2a_ops() {
         remember("s2a movsx flag pure", r.definition);
     }
     {
-        // A 16-bit destination movsx is an unsupported form -> manual.
+        // A 16-bit destination movsx lowers cleanly and preserves upper 16 bits.
         const EmitResult r = emit_bytes(
             bytes_of({0x66, 0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
-        check(has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
-              "s2a movsx unsupported form: r16 destination is manual");
+        check(r.spots.empty(),
+              "s2a movsx r16 destination: no manual spots");
+        check(r.definition.find("0xffff0000u") != std::string::npos,
+              "s2a movsx r16 destination: preserves upper 16 bits");
         remember("s2a movsx unsupported form", r.definition);
     }
     {
@@ -9802,6 +9801,64 @@ void guard_pop_without_push_interludes() {
 // invalidated by a push, another call, a stack adjustment, a manual mark, or
 // a block boundary; callee cleanup, non-live/indirect calls and exhausted
 // slots stay fail-closed PopWithoutPush.
+void guard_cross_block_save_and_scalar_forms() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+
+    // 1) push esi (save-like) before a loop, loop body, pop esi after loop:
+    //    0x00401000: push esi          (56)
+    //    0x00401001: xor eax, eax      (31 C0)
+    //  loop:
+    //    0x00401003: inc eax           (40)
+    //    0x00401004: cmp eax, 3        (83 F8 03)
+    //    0x00401007: jl loop           (7C FA -> -6 -> 0x00401003)
+    //    0x00401009: pop esi           (5E)
+    //    0x0040100A: ret               (C3)
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x56, 0x31, 0xC0, 0x40, 0x83, 0xF8, 0x03, 0x7C, 0xFA,
+                      0x5E, 0xC3}),
+            frameless, abi);
+        check(r.spots.empty(), "save_like across loop: no manual spots");
+    }
+
+    // 2) imul r16, r16 (66 0F AF C1; C3) -> preserves upper 16 bits of eax.
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0x66, 0x0F, 0xAF, 0xC1, 0xC3}), frameless, abi);
+        check(r.spots.empty(), "imul r16, r16: no manual spots");
+        check(r.definition.find("0xffff0000u") != std::string::npos,
+              "imul r16, r16: preserves upper 16 bits");
+    }
+
+    // 3) movzx r16, byte ptr [ecx] (66 0F B6 01; C3)
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0x66, 0x0F, 0xB6, 0x01, 0xC3}), frameless, abi);
+        check(r.spots.empty(), "movzx r16, byte ptr [ecx]: no manual spots");
+        check(r.definition.find("0xffff0000u") != std::string::npos,
+              "movzx r16, byte ptr [ecx]: preserves upper 16 bits");
+    }
+
+    // 4) movsx r16, byte ptr [ecx] (66 0F BE 01; C3)
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0x66, 0x0F, 0xBE, 0x01, 0xC3}), frameless, abi);
+        check(r.spots.empty(), "movsx r16, byte ptr [ecx]: no manual spots");
+        check(r.definition.find("0xffff0000u") != std::string::npos,
+              "movsx r16, byte ptr [ecx]: preserves upper 16 bits");
+    }
+
+    // 5) rol r8, imm (C0 C0 03; C3) -> preserves upper 24 bits of eax.
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xC0, 0xC0, 0x03, 0xC3}), frameless, abi);
+        check(r.spots.empty(), "rol r8, imm: no manual spots");
+        check(r.definition.find("0xffffff00u") != std::string::npos,
+              "rol r8, imm: preserves upper 24 bits");
+    }
+}
+
 void guard_caller_cleanup_pop_r32() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
     const BodyAbiResolution caller_abi = make_abi();
@@ -17441,6 +17498,7 @@ int main() {
     guard_seh_prolog4_frame();
     guard_eh_prolog3_frame();
     guard_pop_without_push_interludes();
+    guard_cross_block_save_and_scalar_forms();
     guard_caller_cleanup_pop_r32();
     guard_gs_cookie_pairing();
     guard_prologue_epilogue_scan_extensions();
