@@ -1430,25 +1430,36 @@ struct PendingEntry {
     // Push entry has exactly one origin; a merged join Phi slot expands the
     // union of its predecessors' origins for diagnostics.
     std::vector<std::size_t> origins;
+    // Address relative to the function-entry ESP (bytes) when known. Slot
+    // writes through `[esp+disp]` match this exact depth, which keeps an
+    // interleaved structural save push from shifting a pending alias.
+    bool depth_known = false;
+    std::int64_t depth = 0;
 };
 
 // Identity of a pending stack slot. Baseline dataflow propagates only when
 // every predecessor has the exact same slot identities. The merge pass may
 // replace an equal-arity join with Phi slots (one per stack position).
 struct PendingRef {
-    enum class Kind { Push, Phi };
+    enum class Kind { Push, Phi, Reserve };
     Kind kind = Kind::Push;
     std::size_t push_index = kNpos;  // Kind::Push
     std::size_t block = kNpos;       // Kind::Phi: join block index
     std::size_t slot = kNpos;        // Kind::Phi: stack slot from bottom 0
-    u8 width_bits = 0;               // Phi is always 32
+    std::size_t reserve_index = kNpos;  // Kind::Reserve: sub esp index
+    u8 width_bits = 0;               // Phi/Reserve are always 32
     std::vector<std::size_t> origins;
+    bool depth_known = false;
+    std::int64_t depth = 0;
 };
 
 bool pending_ref_same_identity(const PendingRef& a, const PendingRef& b) {
     if (a.kind != b.kind) return false;
     if (a.kind == PendingRef::Kind::Push) {
         return a.push_index == b.push_index;
+    }
+    if (a.kind == PendingRef::Kind::Reserve) {
+        return a.reserve_index == b.reserve_index && a.slot == b.slot;
     }
     return a.block == b.block && a.slot == b.slot;
 }
@@ -1536,13 +1547,19 @@ bool pending_ref_is_32bit_source(const PendingRef& ref) {
         return ref.width_bits == 32 && ref.block != kNpos &&
                ref.slot != kNpos;
     }
+    if (ref.kind == PendingRef::Kind::Reserve) {
+        return ref.width_bits == 32 && ref.reserve_index != kNpos &&
+               ref.slot != kNpos;
+    }
     return false;
 }
 
 bool pending_entry_is_32bit_source(const PendingEntry& entry) {
     if (entry.width_bits != 32) return false;
-    // Phi entries carry no push index; push entries must name a decoded push.
-    return entry.push_index != kNpos || entry.mnemonic == "phi";
+    // Phi / reserve entries carry no push index; push entries must name a
+    // decoded push.
+    return entry.push_index != kNpos || entry.mnemonic == "phi" ||
+           entry.mnemonic == "reserve";
 }
 
 bool pending_ref_all_32(const std::vector<PendingRef>& pending) {
@@ -1694,7 +1711,14 @@ struct Block {
 };
 
 struct MemPlan {
-    enum class Kind { General, StackParam, FrameLocal, FrameIndexed, Segment };
+    enum class Kind {
+        General,
+        StackParam,
+        FrameLocal,
+        FrameIndexed,
+        Segment,
+        PendingSlot,
+    };
     bool ok = true;
     Reason reason = Reason::FormUnsupported;
     std::string detail;
@@ -1707,6 +1731,7 @@ struct MemPlan {
     u32 index_scale = 1;
     u8 byte_offset = 0;
     bool is_lea = false;
+    std::size_t pending_slot_index = kNpos;
 };
 
 // A clean function's [ebp-d] frame slots are promoted to real C++ locals.
@@ -1724,7 +1749,13 @@ struct PromotedLocalSlot {
 // memory operands are passed by address. `arg_width` is the effective C++
 // parameter width (32 or 64 bits).
 struct X87MemPlan {
-    enum class Kind { General, FrameLocal, FrameIndexed, StackParam };
+    enum class Kind {
+        General,
+        FrameLocal,
+        FrameIndexed,
+        StackParam,
+        PendingSlot,
+    };
     bool ok = true;
     Reason reason = Reason::FpOrVector;
     std::string detail;
@@ -1736,6 +1767,8 @@ struct X87MemPlan {
     u32 stack_arg_off = 0;
     u8 arg_width = 32;
     u8 shift_bits = 0;
+    std::size_t pending_slot_index = kNpos;
+    std::size_t pending_slot_high_index = kNpos;
 };
 
 struct X87Action {
@@ -1831,6 +1864,11 @@ struct InsnState {
     bool structural = false;
     bool structural_noop = false;
     bool clears_pending = false;
+    // A recognized same-block out-argument `sub esp, N`: the reservation
+    // appends N/4 pending slots instead of clearing the pending stack.
+    std::size_t reserve_slots = 0;
+    std::size_t reserve_owner = kNpos;
+    std::int64_t reserve_push_bytes = 0;
     bool save_push = false;
     bool save_pop = false;
     u8 save_pop_reg = 0;
@@ -2191,6 +2229,9 @@ private:
                                 const std::vector<bool>& lost) const;
     std::vector<PendingRef> simulate_pending(
         std::size_t block, const std::vector<PendingRef>& in) const;
+    std::vector<PendingRef> simulate_pending_range(
+        std::size_t block, const std::vector<PendingRef>& in,
+        std::size_t end_index) const;
     // S2c: does a join-truncated pending stack remain unreliable after this
     // block? Mirrors simulate_pending's clear/retain conditions.
     bool simulate_pending_lost(std::size_t block, bool lost) const;
@@ -2250,6 +2291,30 @@ private:
     PendingEntry pending_from_index(std::size_t push_index) const;
     PendingEntry pending_from_ref(const PendingRef& ref) const;
     PendingRef pending_ref_from_push(std::size_t push_index) const;
+    PendingRef pending_ref_from_reserve(std::size_t reserve_index,
+                                        std::size_t slot) const;
+    void append_reserve_refs(std::vector<PendingRef>& pending,
+                             std::size_t reserve_index) const;
+    std::size_t classify_arg_reserve(std::size_t index) const;
+    void invalidate_reserve_candidates();
+    bool reserve_block_consumed(std::size_t sub_index) const;
+    bool esp_pending_alias_info(const DecodedInsn& insn,
+                                const Operand& operand,
+                                std::int64_t* low_depth, u8* lanes,
+                                u8* width_bits) const;
+    bool reserve_pending_slot_info(const DecodedInsn& insn,
+                                   const Operand& operand,
+                                   std::size_t* owner,
+                                   std::int64_t* push_bytes,
+                                   std::size_t* low_slot, u8* lanes,
+                                   u8* width_bits) const;
+    void esp_alias_pending_ref_indices(
+        const DecodedInsn& insn, std::size_t index,
+        const std::vector<PendingRef>& pending,
+        std::vector<std::size_t>* out) const;
+    std::string reserve_slot_name(guest_ea reserve_ea,
+                                  std::size_t slot) const;
+    void materialize_reserve_slots(std::size_t sub_index, std::string& code);
     std::string pending_phi_name(guest_ea block_start, std::size_t slot) const;
     u8 pending_width(const PendingRef& ref) const;
     bool pending_is_save_like(const PendingRef& ref) const;
@@ -2357,6 +2422,7 @@ private:
     std::vector<guest_ea> inline_active_;
     std::size_t push_counter_ = 0;
     std::size_t temp_counter_ = 0;
+    bool emit_active_ = false;
     // Function-level frame plan (computed once after frame_check()).
     std::vector<PromotedLocalSlot> promoted_locals_;
     // Static frame layout (EBP-relative, computed once per function).
@@ -3445,6 +3511,126 @@ void Lowerer::compute_reachability() {
     }
 }
 
+// A same-block out-argument reservation: `sub esp, N` followed (with no
+// branch, readback or other stack update) by a write to each of its N/4
+// 32-bit slots and then the consuming call. Pure local-frame `sub esp`
+// allocations have no complete [esp+...] write set and stay fail-closed.
+std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
+    if (index >= insns_.size()) return 0;
+    const DecodedInsn& sub = insns_[index];
+    if (sub.op != Op::Sub || sub.operand_count != 2 || sub.lock ||
+        sub.rep != 0 || sub.seg_override != SegOverride::None ||
+        !is_gpr32_esp(sub.operands[0]) || sub.operands[0].width_bits != 32 ||
+        sub.operands[1].kind != OperandKind::Imm) {
+        return 0;
+    }
+    const std::int64_t raw = static_cast<std::int64_t>(
+        static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(sub.operands[1].imm)));
+    if (raw <= 0 || (raw % 4) != 0 || raw > 4 * 256) return 0;
+    const std::size_t slots = static_cast<std::size_t>(raw / 4);
+    const std::size_t block = block_of_insn(index);
+    if (block == kNpos || block >= blocks_.size() ||
+        !blocks_[block].reachable) {
+        return 0;
+    }
+    std::vector<bool> written(slots, false);
+    bool found_call = false;
+    std::int64_t stack_adj = 0;
+    for (std::size_t j = index + 1; j < blocks_[block].end; ++j) {
+        const DecodedInsn& d = insns_[j];
+        if (d.op == Op::Call) {
+            found_call = true;
+            break;
+        }
+        if (d.op == Op::Jmp || d.op == Op::Jcc || d.op == Op::Ret ||
+            d.op == Op::Int3 || d.op == Op::Pop || d.op == Op::Leave ||
+            is_unmodeled_stack_effect(d) || is_sub_add_esp_imm(d)) {
+            return 0;
+        }
+        if (d.op == Op::Push) {
+            if (d.lock || d.rep != 0 ||
+                d.seg_override != SegOverride::None ||
+                (d.stack_width_bits != 0 && d.stack_width_bits != 32) ||
+                d.operand_width_bits != 32 || d.operand_count != 1) {
+                return 0;
+            }
+            const Operand& src = d.operands[0];
+            if (src.kind == OperandKind::Reg &&
+                (src.reg.cls == RegClass::Gpr32 ||
+                 src.reg.cls == RegClass::Gpr16) &&
+                src.reg.index == 4) {
+                return 0;
+            }
+            if (src.kind == OperandKind::Mem &&
+                ((src.mem.has_base && src.mem.base.cls == RegClass::Gpr32 &&
+                  src.mem.base.index == 4) ||
+                 (src.mem.has_index &&
+                  src.mem.index.cls == RegClass::Gpr32 &&
+                  src.mem.index.index == 4))) {
+                return 0;
+            }
+            stack_adj += 4;
+            continue;
+        }
+        if ((d.gpr_write_mask & gpr_bit(4)) != 0) return 0;
+        for (u8 k = 0; k < d.operand_count; ++k) {
+            const Operand& op = d.operands[k];
+            if (op.kind == OperandKind::Reg) {
+                if ((op.reg.cls == RegClass::Gpr32 ||
+                     op.reg.cls == RegClass::Gpr16) &&
+                    op.reg.index == 4) {
+                    return 0;
+                }
+                continue;
+            }
+            if (op.kind != OperandKind::Mem) continue;
+            const MemOperand& mem = op.mem;
+            const bool base_esp =
+                mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                mem.base.index == 4;
+            const bool index_esp =
+                mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                mem.index.index == 4;
+            if (!base_esp && !index_esp) continue;
+            if (!base_esp || index_esp || mem.has_index ||
+                mem.address_width_bits != 32) {
+                return 0;
+            }
+            if (d.seg_override != SegOverride::None ||
+                is_fsgs_segment(mem.segment)) {
+                return 0;
+            }
+            if (!op.write || op.read || d.lock || d.rep != 0) return 0;
+            const bool x87_store =
+                find_x87_desc(d.mnemonic) != nullptr;
+            if (!(op.width_bits == 32 ||
+                  (op.width_bits == 64 && x87_store))) {
+                return 0;
+            }
+            if ((mem.disp % 4) != 0) return 0;
+            const std::int64_t relative = mem.disp - stack_adj;
+            if (relative < 0 || relative >= raw) return 0;
+            if ((relative % 4) != 0) return 0;
+            const std::size_t q =
+                static_cast<std::size_t>(relative / 4);
+            if (q >= slots) return 0;
+            if (op.width_bits == 32) {
+                written[q] = true;
+            } else {
+                if (q + 1 >= slots) return 0;
+                written[q] = true;
+                written[q + 1] = true;
+            }
+        }
+    }
+    if (!found_call) return 0;
+    for (const bool slot : written) {
+        if (!slot) return 0;
+    }
+    return slots;
+}
+
 void Lowerer::structural_analysis() {
     states_.assign(insns_.size(), InsnState{});
     dynamic_frame_probe_ea_ = 0;
@@ -4263,6 +4449,29 @@ void Lowerer::structural_analysis() {
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (is_sub_add_esp_imm(insns_[i])) {
             mark(i, true);
+        }
+    }
+    // Recognize out-argument reservations over the blanket clear. Only an
+    // exact same-block write-then-call shape becomes a pending extension.
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (insns_[i].op != Op::Sub || !is_sub_add_esp_imm(insns_[i])) {
+            continue;
+        }
+        const std::size_t slots = classify_arg_reserve(i);
+        if (slots == 0) continue;
+        states_[i].structural = true;
+        states_[i].clears_pending = false;
+        states_[i].reserve_slots = slots;
+        const std::size_t block = block_of_insn(i);
+        std::int64_t push_bytes = 0;
+        for (std::size_t j = i + 1;
+             block != kNpos && block < blocks_.size() &&
+             j < blocks_[block].end;
+             ++j) {
+            if (insns_[j].op == Op::Call) break;
+            states_[j].reserve_owner = i;
+            states_[j].reserve_push_bytes = push_bytes;
+            if (insns_[j].op == Op::Push) push_bytes += 4;
         }
     }
 
@@ -6613,6 +6822,159 @@ bool Lowerer::classify_esp_x87_stack_arg(const DecodedInsn& insn,
                               arg_off, arg_width, shift_bits);
 }
 
+// A write-only [esp+disp] access that lands exactly on a current pending
+// slot may be lowered as an assignment to that slot's stable C++ lvalue.
+// Entry stack parameters of a frameless function keep precedence, depth must
+// be statically known, and 64-bit form is only admitted for x87 stores (two
+// adjacent 32-bit slots).
+bool Lowerer::esp_pending_alias_info(const DecodedInsn& insn,
+                                     const Operand& operand,
+                                     std::int64_t* low_depth, u8* lanes,
+                                     u8* width_bits) const {
+    if (operand.kind != OperandKind::Mem || !operand.write ||
+        operand.read) {
+        return false;
+    }
+    const u8 width = operand.width_bits == 0 ? 32u : operand.width_bits;
+    if (width != 32 && width != 64) return false;
+    const bool is_x87 = find_x87_desc(insn.mnemonic) != nullptr;
+    if (width == 64 && !is_x87) return false;
+    const MemOperand& mem = operand.mem;
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 4)) {
+        return false;
+    }
+    if (mem.has_index || mem.address_width_bits != 32) return false;
+    if (insn.seg_override != SegOverride::None ||
+        is_fsgs_segment(mem.segment)) {
+        return false;
+    }
+    if ((mem.disp % 4) != 0) return false;
+    const auto it = index_by_ea_.find(insn.ea);
+    if (it == index_by_ea_.end()) return false;
+    const std::size_t index = it->second;
+    if (!esp_depth_active_ || index >= esp_delta_known_.size() ||
+        !esp_delta_known_[index]) {
+        return false;
+    }
+    if (in_.facts != nullptr &&
+        in_.facts->frame == abi::BodyFrameKind::Frameless) {
+        if (is_x87) {
+            u32 arg_off = 0;
+            u8 arg_width = 32;
+            u8 shift_bits = 0;
+            if (classify_esp_x87_stack_arg(insn, mem, width, &arg_off,
+                                           &arg_width, &shift_bits)) {
+                return false;
+            }
+        } else {
+            u32 stack_off = 0;
+            u8 byte_offset = 0;
+            if (classify_esp_stack_arg(insn, mem, width, &stack_off,
+                                       &byte_offset)) {
+                return false;
+            }
+        }
+    }
+    *low_depth = esp_delta_before_[index] + mem.disp;
+    *lanes = width == 64 ? 2 : 1;
+    *width_bits = width;
+    return true;
+}
+
+// Reserve-block alias: a write-only [esp+disp] inside a recognized
+// `sub esp, N` out-argument block addresses reserved slot
+// `(disp - pushes_since_sub) / 4`. This is a pure block-local stack-relative
+// mapping and stays valid even when the function-wide entry-ESP depth is not
+// statically known.
+bool Lowerer::reserve_pending_slot_info(const DecodedInsn& insn,
+                                        const Operand& operand,
+                                        std::size_t* owner,
+                                        std::int64_t* push_bytes,
+                                        std::size_t* low_slot, u8* lanes,
+                                        u8* width_bits) const {
+    if (operand.kind != OperandKind::Mem || !operand.write ||
+        operand.read) {
+        return false;
+    }
+    const u8 width = operand.width_bits == 0 ? 32u : operand.width_bits;
+    if (width != 32 && width != 64) return false;
+    if (width == 64 && find_x87_desc(insn.mnemonic) == nullptr) return false;
+    const MemOperand& mem = operand.mem;
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 4)) {
+        return false;
+    }
+    if (mem.has_index || mem.address_width_bits != 32) return false;
+    if (insn.seg_override != SegOverride::None ||
+        is_fsgs_segment(mem.segment)) {
+        return false;
+    }
+    if ((mem.disp % 4) != 0) return false;
+    const auto it = index_by_ea_.find(insn.ea);
+    if (it == index_by_ea_.end()) return false;
+    const std::size_t index = it->second;
+    if (index >= states_.size()) return false;
+    const std::size_t sub_owner = states_[index].reserve_owner;
+    if (sub_owner == kNpos || sub_owner >= states_.size() ||
+        states_[sub_owner].reserve_slots == 0) {
+        return false;
+    }
+    const std::size_t slots = states_[sub_owner].reserve_slots;
+    const std::int64_t adj = states_[index].reserve_push_bytes;
+    const std::int64_t relative = mem.disp - adj;
+    if (relative < 0 ||
+        relative >= static_cast<std::int64_t>(slots) * 4) {
+        return false;
+    }
+    if ((relative % 4) != 0) return false;
+    const std::size_t q = static_cast<std::size_t>(relative / 4);
+    if (width == 64 && q + 1 >= slots) return false;
+    *owner = sub_owner;
+    *push_bytes = adj;
+    *low_slot = q;
+    *lanes = width == 64 ? 2 : 1;
+    *width_bits = width;
+    return true;
+}
+
+void Lowerer::esp_alias_pending_ref_indices(
+    const DecodedInsn& insn, std::size_t index,
+    const std::vector<PendingRef>& pending,
+    std::vector<std::size_t>* out) const {
+    (void)index;
+    const auto find_depth = [&](std::int64_t depth) -> std::size_t {
+        for (std::size_t k = 0; k < pending.size(); ++k) {
+            const PendingRef& ref = pending[k];
+            if (!ref.depth_known || ref.depth != depth) continue;
+            if (pending_width(ref) != 32) continue;
+            return k;
+        }
+        return kNpos;
+    };
+    for (u8 k = 0; k < insn.operand_count; ++k) {
+        const Operand& operand = insn.operands[k];
+        if (operand.kind != OperandKind::Mem) continue;
+        std::int64_t low_depth = 0;
+        u8 lanes = 0;
+        u8 width = 0;
+        if (!esp_pending_alias_info(insn, operand, &low_depth, &lanes,
+                                    &width)) {
+            continue;
+        }
+        const std::size_t low = find_depth(low_depth);
+        if (low == kNpos) continue;
+        if (lanes == 2) {
+            const std::size_t high = find_depth(low_depth + 4);
+            if (high == kNpos) continue;
+            out->push_back(low);
+            out->push_back(high);
+        } else {
+            out->push_back(low);
+        }
+    }
+}
+
 MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                              bool is_lea) const {
     MemPlan plan;
@@ -6755,6 +7117,61 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                 plan.stack_off = stack_off;
                 plan.byte_offset = byte_offset;
                 return plan;
+            }
+            {
+                std::size_t owner = kNpos;
+                std::int64_t push_bytes = 0;
+                std::size_t low_slot = 0;
+                u8 reserve_lanes = 0;
+                u8 reserve_width = 0;
+                if (reserve_pending_slot_info(
+                        insn, operand, &owner, &push_bytes, &low_slot,
+                        &reserve_lanes, &reserve_width) &&
+                    reserve_width == 32 && reserve_lanes == 1) {
+                    if (!emit_active_) {
+                        plan.kind = MemPlan::Kind::PendingSlot;
+                        return plan;
+                    }
+                    const std::size_t after =
+                        static_cast<std::size_t>(push_bytes / 4);
+                    if (pending_.size() >= after + low_slot + 1) {
+                        const std::size_t low_index =
+                            pending_.size() - 1 - after - low_slot;
+                        const PendingEntry& entry = pending_[low_index];
+                        if (entry.width_bits == 32 && !entry.value.empty() &&
+                            entry.mnemonic == "reserve" &&
+                            !entry.origins.empty() &&
+                            entry.origins.front() == owner) {
+                            plan.kind = MemPlan::Kind::PendingSlot;
+                            plan.pending_slot_index = low_index;
+                            return plan;
+                        }
+                    }
+                    return fail(Reason::EspRelative,
+                                "pending reserve slot mismatch");
+                }
+            }
+            std::int64_t low_depth = 0;
+            u8 lanes = 0;
+            u8 alias_width = 0;
+            if (operand.width_bits == 32 &&
+                esp_pending_alias_info(insn, operand, &low_depth, &lanes,
+                                       &alias_width) &&
+                lanes == 1) {
+                for (std::size_t j = 0; j < pending_.size(); ++j) {
+                    const PendingEntry& entry = pending_[j];
+                    if (!entry.depth_known || entry.depth != low_depth ||
+                        entry.width_bits != 32 || entry.value.empty()) {
+                        continue;
+                    }
+                    plan.kind = MemPlan::Kind::PendingSlot;
+                    plan.pending_slot_index = j;
+                    return plan;
+                }
+                if (!emit_active_) {
+                    plan.kind = MemPlan::Kind::PendingSlot;
+                    return plan;
+                }
             }
         }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
@@ -6926,6 +7343,103 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
                 plan.arg_width = arg_width;
                 plan.shift_bits = shift_bits;
                 return plan;
+            }
+            {
+                std::size_t owner = kNpos;
+                std::int64_t push_bytes = 0;
+                std::size_t low_slot = 0;
+                u8 reserve_lanes = 0;
+                u8 reserve_width = 0;
+                if (reserve_pending_slot_info(
+                        insn, operand, &owner, &push_bytes, &low_slot,
+                        &reserve_lanes, &reserve_width) &&
+                    reserve_width == access_bits) {
+                    if (!emit_active_) {
+                        plan.kind = X87MemPlan::Kind::PendingSlot;
+                        plan.arg_width = access_bits;
+                        return plan;
+                    }
+                    const std::size_t after =
+                        static_cast<std::size_t>(push_bytes / 4);
+                    const std::size_t needed =
+                        after + low_slot + (reserve_lanes == 2 ? 2u : 1u);
+                    if (pending_.size() >= needed) {
+                        const std::size_t low_index =
+                            pending_.size() - 1 - after - low_slot;
+                        const PendingEntry& low = pending_[low_index];
+                        const auto is_owner_slot = [&](const PendingEntry& e) {
+                            return e.width_bits == 32 && !e.value.empty() &&
+                                   e.mnemonic == "reserve" &&
+                                   !e.origins.empty() &&
+                                   e.origins.front() == owner;
+                        };
+                        if (is_owner_slot(low)) {
+                            if (reserve_lanes == 1) {
+                                plan.kind = X87MemPlan::Kind::PendingSlot;
+                                plan.pending_slot_index = low_index;
+                                plan.arg_width = access_bits;
+                                return plan;
+                            }
+                            if (low_index > 0 &&
+                                is_owner_slot(pending_[low_index - 1])) {
+                                plan.kind = X87MemPlan::Kind::PendingSlot;
+                                plan.pending_slot_index = low_index;
+                                plan.pending_slot_high_index =
+                                    low_index - 1;
+                                plan.arg_width = access_bits;
+                                return plan;
+                            }
+                        }
+                    }
+                    return fail(Reason::EspRelative,
+                                "pending reserve slot mismatch");
+                }
+            }
+            if (access_bits == 32 || access_bits == 64) {
+                std::int64_t low_depth = 0;
+                u8 lanes = 0;
+                u8 width = 0;
+                if (esp_pending_alias_info(insn, operand, &low_depth,
+                                           &lanes, &width) &&
+                    width == access_bits) {
+                    const auto find_entry =
+                        [&](std::int64_t depth) -> std::size_t {
+                        for (std::size_t j = 0; j < pending_.size(); ++j) {
+                            const PendingEntry& entry = pending_[j];
+                            if (!entry.depth_known ||
+                                entry.depth != depth ||
+                                entry.width_bits != 32 ||
+                                entry.value.empty()) {
+                                continue;
+                            }
+                            return j;
+                        }
+                        return kNpos;
+                    };
+                    const std::size_t low = find_entry(low_depth);
+                    if (low != kNpos) {
+                        if (lanes == 1) {
+                            plan.kind = X87MemPlan::Kind::PendingSlot;
+                            plan.pending_slot_index = low;
+                            plan.arg_width = access_bits;
+                            return plan;
+                        }
+                        const std::size_t high =
+                            find_entry(low_depth + 4);
+                        if (high != kNpos && high != low) {
+                            plan.kind = X87MemPlan::Kind::PendingSlot;
+                            plan.pending_slot_index = low;
+                            plan.pending_slot_high_index = high;
+                            plan.arg_width = access_bits;
+                            return plan;
+                        }
+                    }
+                    if (!emit_active_) {
+                        plan.kind = X87MemPlan::Kind::PendingSlot;
+                        plan.arg_width = access_bits;
+                        return plan;
+                    }
+                }
             }
         }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
@@ -7531,6 +8045,31 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         !frame_buffer_mode_) {
         return fail("x87 frame indexed access without frame buffer");
     }
+    if (action.mem.kind == X87MemPlan::Kind::PendingSlot) {
+        if (action.kind != X87Action::Kind::MemStore) {
+            return fail("pending stack slot is only valid for x87 store");
+        }
+        const auto writable = [&](std::size_t slot) {
+            return slot < pending_.size() &&
+                   pending_[slot].width_bits == 32 &&
+                   !pending_[slot].value.empty();
+        };
+        const u8 bits = action.width == 0 ? 32 : action.width;
+        if (bits == 32) {
+            if (!writable(action.mem.pending_slot_index)) {
+                return fail("pending stack slot is not writable");
+            }
+        } else if (bits == 64) {
+            if (!writable(action.mem.pending_slot_index) ||
+                !writable(action.mem.pending_slot_high_index) ||
+                action.mem.pending_slot_index ==
+                    action.mem.pending_slot_high_index) {
+                return fail("pending stack slot pair is not writable");
+            }
+        } else {
+            return fail("pending stack slot x87 width");
+        }
+    }
     if (!x87_static_ok_) {
         return fail("x87 stack height not statically determined");
     }
@@ -7664,6 +8203,21 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         const std::string bits =
             integer ? int_bits(width, value)
                     : (width == 32 ? float_bits(value) : double_bits(value));
+        if (plan.kind == X87MemPlan::Kind::PendingSlot) {
+            if (width == 32) {
+                emit(pending_[plan.pending_slot_index].value + " = " + bits);
+            } else if (width == 64) {
+                const std::string tmp = new_temp();
+                emit("std::uint64_t " + tmp +
+                     " = static_cast<std::uint64_t>(" + bits + ")");
+                emit(pending_[plan.pending_slot_index].value +
+                     " = static_cast<std::uint32_t>(" + tmp + ")");
+                emit(pending_[plan.pending_slot_high_index].value +
+                     " = static_cast<std::uint32_t>(" + tmp +
+                     " >> 0x00000020u)");
+            }
+            return;
+        }
         if (plan.kind == X87MemPlan::Kind::FrameIndexed) {
             const std::string dest =
                 "rt::frame_wr" + std::to_string(width) +
@@ -8360,6 +8914,18 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         return result;
     }
     const u8 width = operand.width_bits == 0 ? 32 : operand.width_bits;
+    if (plan.kind == MemPlan::Kind::PendingSlot) {
+        if (width != 32 || plan.pending_slot_index >= pending_.size() ||
+            pending_[plan.pending_slot_index].width_bits != 32 ||
+            pending_[plan.pending_slot_index].value.empty()) {
+            result.ok = false;
+            result.reason = Reason::EspRelative;
+            result.detail = "pending stack slot is not writable";
+            return result;
+        }
+        result.expr = pending_[plan.pending_slot_index].value;
+        return result;
+    }
     if (plan.kind == MemPlan::Kind::General) {
         result.expr = "rt::rd" + std::to_string(width) + "(" +
                       read_address(operand.mem) + ")";
@@ -8482,6 +9048,21 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
     const auto masked = [&](const std::string& expr) {
         return width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
     };
+    if (plan.kind == MemPlan::Kind::PendingSlot) {
+        if (width != 32 || plan.pending_slot_index >= pending_.size()) {
+            *fail_reason = Reason::EspRelative;
+            *fail_detail = "pending stack slot width";
+            return false;
+        }
+        const PendingEntry& entry = pending_[plan.pending_slot_index];
+        if (entry.width_bits != 32 || entry.value.empty()) {
+            *fail_reason = Reason::EspRelative;
+            *fail_detail = "pending stack slot is not writable";
+            return false;
+        }
+        code += kIndent + entry.value + " = " + value_expr + ";\n";
+        return true;
+    }
     if (plan.kind == MemPlan::Kind::Segment) {
         const char* seg = segment_helper_name(plan.segment);
         if (seg == nullptr) {
@@ -9616,6 +10197,11 @@ PendingEntry Lowerer::pending_from_index(std::size_t push_index) const {
     entry.op_class = instruction_class(insn);
     entry.form = instruction_form(insn);
     entry.origins = {push_index};
+    if (entry.width_bits == 32 && push_index < esp_delta_known_.size() &&
+        esp_delta_known_[push_index]) {
+        entry.depth_known = true;
+        entry.depth = esp_delta_before_[push_index] - 4;
+    }
     return entry;
 }
 
@@ -9625,7 +10211,64 @@ PendingRef Lowerer::pending_ref_from_push(std::size_t push_index) const {
     ref.push_index = push_index;
     ref.width_bits = push_width_at(push_index);
     ref.origins = {push_index};
+    if (ref.width_bits == 32 && push_index < esp_delta_known_.size() &&
+        esp_delta_known_[push_index]) {
+        ref.depth_known = true;
+        ref.depth = esp_delta_before_[push_index] - 4;
+    }
     return ref;
+}
+
+std::string Lowerer::reserve_slot_name(guest_ea reserve_ea,
+                                       std::size_t slot) const {
+    return "pr_" + hex8(static_cast<u32>(reserve_ea)) + "_" +
+           std::to_string(slot);
+}
+
+PendingRef Lowerer::pending_ref_from_reserve(std::size_t reserve_index,
+                                             std::size_t slot) const {
+    PendingRef ref;
+    ref.kind = PendingRef::Kind::Reserve;
+    ref.reserve_index = reserve_index;
+    ref.slot = slot;
+    ref.width_bits = 32;
+    ref.origins = {reserve_index};
+    if (reserve_index < states_.size() &&
+        states_[reserve_index].reserve_slots != 0 &&
+        reserve_index < esp_delta_known_.size() &&
+        esp_delta_known_[reserve_index]) {
+        const std::int64_t bytes = static_cast<std::int64_t>(
+            states_[reserve_index].reserve_slots) * 4;
+        ref.depth_known = true;
+        ref.depth = esp_delta_before_[reserve_index] - bytes +
+                    static_cast<std::int64_t>(slot) * 4;
+    }
+    return ref;
+}
+
+void Lowerer::append_reserve_refs(std::vector<PendingRef>& pending,
+                                  std::size_t reserve_index) const {
+    if (reserve_index >= states_.size()) return;
+    const std::size_t slots = states_[reserve_index].reserve_slots;
+    for (std::size_t q = slots; q-- > 0;) {
+        pending.push_back(pending_ref_from_reserve(reserve_index, q));
+    }
+}
+
+void Lowerer::materialize_reserve_slots(std::size_t sub_index,
+                                        std::string& code) {
+    if (sub_index >= states_.size() || sub_index >= insns_.size()) return;
+    const std::size_t slots = states_[sub_index].reserve_slots;
+    if (slots == 0) return;
+    const guest_ea ea = insns_[sub_index].ea;
+    for (std::size_t q = 0; q < slots; ++q) {
+        code += kIndent + "std::uint32_t " +
+                reserve_slot_name(ea, q) + " = 0;\n";
+    }
+    for (std::size_t q = slots; q-- > 0;) {
+        pending_.push_back(
+            pending_from_ref(pending_ref_from_reserve(sub_index, q)));
+    }
 }
 
 std::string Lowerer::pending_phi_name(guest_ea block_start,
@@ -9638,6 +10281,22 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
     if (ref.kind == PendingRef::Kind::Push) {
         return pending_from_index(ref.push_index);
     }
+    if (ref.kind == PendingRef::Kind::Reserve) {
+        PendingEntry entry;
+        entry.push_index = kNpos;
+        const DecodedInsn& sub = insns_[ref.reserve_index];
+        entry.push_ea = sub.ea;
+        entry.length = sub.length;
+        entry.width_bits = 32;
+        entry.value = reserve_slot_name(sub.ea, ref.slot);
+        entry.origins = ref.origins;
+        entry.mnemonic = "reserve";
+        entry.op_class = "gp";
+        entry.form = "reserve";
+        entry.depth_known = ref.depth_known;
+        entry.depth = ref.depth;
+        return entry;
+    }
     PendingEntry entry;
     entry.push_index = kNpos;
     entry.push_ea = 0;
@@ -9646,6 +10305,8 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
     entry.value = pending_phi_name(blocks_[ref.block].start, ref.slot);
     entry.origins = ref.origins;
     entry.mnemonic = "phi";
+    entry.depth_known = ref.depth_known;
+    entry.depth = ref.depth;
     return entry;
 }
 
@@ -9660,6 +10321,10 @@ guest_ea Lowerer::pending_origin_ea(const PendingRef& ref) const {
     if (ref.kind == PendingRef::Kind::Push) {
         return insns_[ref.push_index].ea;
     }
+    if (ref.kind == PendingRef::Kind::Reserve &&
+        ref.reserve_index < insns_.size()) {
+        return insns_[ref.reserve_index].ea;
+    }
     if (!ref.origins.empty() && ref.origins.front() < insns_.size()) {
         return insns_[ref.origins.front()].ea;
     }
@@ -9670,6 +10335,7 @@ bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
     if (ref.kind == PendingRef::Kind::Push) {
         return push_is_save_like(ref.push_index);
     }
+    if (ref.kind == PendingRef::Kind::Reserve) return false;
     // Conservative: a merged slot is save-like when any of its origins is.
     for (const std::size_t origin : ref.origins) {
         if (origin < insns_.size() && push_is_save_like(origin)) return true;
@@ -9679,8 +10345,15 @@ bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
 
 std::vector<PendingRef> Lowerer::simulate_pending(
     std::size_t block, const std::vector<PendingRef>& in) const {
+    return simulate_pending_range(block, in, blocks_[block].end);
+}
+
+std::vector<PendingRef> Lowerer::simulate_pending_range(
+    std::size_t block, const std::vector<PendingRef>& in,
+    std::size_t end_index) const {
     std::vector<PendingRef> pending = in;
-    for (std::size_t i = blocks_[block].begin; i < blocks_[block].end; ++i) {
+    const std::size_t limit = std::min(end_index, blocks_[block].end);
+    for (std::size_t i = blocks_[block].begin; i < limit; ++i) {
         const DecodedInsn& insn = insns_[i];
         if (states_[i].structural) {
             if (states_[i].clears_pending) {
@@ -9689,6 +10362,9 @@ std::vector<PendingRef> Lowerer::simulate_pending(
                       try_pop_pending_words(pending, words))) {
                     pending.clear();
                 }
+            }
+            if (states_[i].reserve_slots > 0) {
+                append_reserve_refs(pending, i);
             }
             continue;
         }
@@ -9729,6 +10405,241 @@ std::vector<PendingRef> Lowerer::simulate_pending(
         }
     }
     return pending;
+}
+
+void Lowerer::invalidate_reserve_candidates() {
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].reserve_slots == 0) continue;
+        bool ok = true;
+        const std::size_t block = block_of_insn(i);
+        if (ok && (block == kNpos || block >= blocks_.size() ||
+                   !blocks_[block].reachable)) {
+            ok = false;
+        }
+        std::size_t call_index = kNpos;
+        if (ok) {
+            for (std::size_t j = i + 1; j < blocks_[block].end; ++j) {
+                if (insns_[j].op == Op::Call) {
+                    call_index = j;
+                    break;
+                }
+                if (states_[j].manual_pre) {
+                    ok = false;
+                    break;
+                }
+                if (states_[j].structural && !states_[j].structural_noop) {
+                    ok = false;
+                    break;
+                }
+                if (!ok) break;
+            }
+        }
+        if (ok && (call_index == kNpos || call_index >= states_.size() ||
+                   states_[call_index].manual_pre ||
+                   states_[call_index].structural)) {
+            ok = false;
+        }
+        if (!ok) {
+            states_[i].reserve_slots = 0;
+            states_[i].clears_pending = true;
+            const std::size_t owner_block = block_of_insn(i);
+            for (std::size_t j = i + 1;
+                 owner_block != kNpos && owner_block < blocks_.size() &&
+                 j < blocks_[owner_block].end;
+                 ++j) {
+                if (insns_[j].op == Op::Call) break;
+                if (states_[j].reserve_owner == i) {
+                    states_[j].reserve_owner = kNpos;
+                }
+            }
+        }
+    }
+}
+
+bool Lowerer::reserve_block_consumed(std::size_t sub_index) const {
+    if (sub_index >= states_.size() ||
+        states_[sub_index].reserve_slots == 0) {
+        return true;
+    }
+    const std::size_t slots = states_[sub_index].reserve_slots;
+    const std::size_t block = block_of_insn(sub_index);
+    if (block == kNpos || block >= blocks_.size() ||
+        block >= pending_in_.size()) {
+        return false;
+    }
+    std::size_t call_index = kNpos;
+    for (std::size_t j = sub_index + 1; j < blocks_[block].end; ++j) {
+        if (insns_[j].op == Op::Call) {
+            call_index = j;
+            break;
+        }
+    }
+    if (call_index == kNpos) return false;
+    std::vector<PendingRef> pending =
+        simulate_pending_range(block, pending_in_[block], call_index);
+    if (pending.size() < slots) return false;
+    std::size_t base = kNpos;
+    for (std::size_t q = 0; q < pending.size(); ++q) {
+        const PendingRef& ref = pending[q];
+        if (ref.kind != PendingRef::Kind::Reserve ||
+            ref.reserve_index != sub_index) {
+            continue;
+        }
+        if (ref.slot == slots - 1 && base == kNpos) {
+            base = q;
+        } else if (base == kNpos) {
+            return false;
+        }
+    }
+    if (base == kNpos || base + slots > pending.size()) return false;
+    for (std::size_t a = 0; a < slots; ++a) {
+        const PendingRef& ref = pending[base + a];
+        if (ref.kind != PendingRef::Kind::Reserve ||
+            ref.reserve_index != sub_index ||
+            ref.slot != slots - 1 - a) {
+            return false;
+        }
+    }
+    for (std::size_t q = 0; q < pending.size(); ++q) {
+        if (q >= base && q < base + slots) continue;
+        const PendingRef& ref = pending[q];
+        if (ref.kind == PendingRef::Kind::Reserve &&
+            ref.reserve_index == sub_index) {
+            return false;
+        }
+    }
+    const auto reserve_left = [&](const std::vector<PendingRef>& list) {
+        for (const PendingRef& ref : list) {
+            if (ref.kind == PendingRef::Kind::Reserve &&
+                ref.reserve_index == sub_index) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto apply_call = [&](std::size_t call_index,
+                                std::vector<PendingRef>& list) -> bool {
+        if (call_index >= states_.size() ||
+            call_index >= insns_.size() ||
+            states_[call_index].manual_pre ||
+            states_[call_index].structural) {
+            return false;
+        }
+        const DecodedInsn& call = insns_[call_index];
+        if (call.op != Op::Call) return false;
+        if (call.branch != BranchKind::Direct) {
+            if (call_index >= indirect_plans_.size()) return false;
+            const IndirectPlan& plan = indirect_plans_[call_index];
+            if (!plan.valid || !plan.live) return false;
+            if (!pending_ref_all_32(list)) return false;
+            if (plan.stack_args > list.size()) return false;
+            return try_pop_pending_words(list, plan.stack_args);
+        }
+        if (!call.branch_target) return false;
+        if (!pending_ref_all_32(list)) return false;
+        const CallGate gate = evaluate_call_gate(
+            call_index, *call.branch_target, list.size(), true);
+        if (gate.kind == CallGate::Kind::LiveImport) {
+            const EmitImportContract* contract =
+                find_import_contract(gate.target.slot_ea);
+            if (contract == nullptr || contract->shim_name.empty()) {
+                if (list.size() > 255) return false;
+                list.clear();
+                return true;
+            }
+            if (target_abs_slot_written(contract->slot_ea)) return false;
+            if (contract->is_cdecl_varargs) {
+                if (list.size() < contract->stack_slots ||
+                    list.size() > 255) {
+                    return false;
+                }
+            } else if (contract->state != ImportContractState::Usable ||
+                       list.size() != contract->stack_slots) {
+                return false;
+            }
+            list.clear();
+            return true;
+        }
+        if (gate.kind != CallGate::Kind::LiveTyped ||
+            gate.target.abi == nullptr) {
+            return false;
+        }
+        const DirectPendingEffect effect =
+            direct_pending_effect(call_index, gate, list.size());
+        if (effect == DirectPendingEffect::ClearAll) {
+            list.clear();
+            return true;
+        }
+        if (effect == DirectPendingEffect::PopSlots) {
+            return try_pop_pending_words(list, gate.slots);
+        }
+        return effect == DirectPendingEffect::KeepAll;
+    };
+    if (!apply_call(call_index, pending)) return false;
+    if (!reserve_left(pending)) return true;
+    // A nested call (for example a stdcall helper that pops only its own
+    // top push) may leave the reservations pending for a later call or
+    // explicit cleanup in the same block. Continue the exact pending
+    // evolution and require the reservation to disappear before any branch
+    // or block end.
+    for (std::size_t j = call_index + 1; j < blocks_[block].end; ++j) {
+        const DecodedInsn& d = insns_[j];
+        if (states_[j].structural) {
+            if (states_[j].clears_pending) {
+                std::size_t words = 0;
+                if (!(plain_add_esp_cleanup_delta(d, &words) &&
+                      try_pop_pending_words(pending, words))) {
+                    pending.clear();
+                }
+            }
+            if (states_[j].reserve_slots > 0) {
+                append_reserve_refs(pending, j);
+            }
+            if (!reserve_left(pending)) return true;
+            continue;
+        }
+        if (states_[j].manual_pre) return false;
+        if (d.op == Op::Push) {
+            if (d.operand_width_bits != 32 ||
+                (d.stack_width_bits != 0 && d.stack_width_bits != 32) ||
+                d.operand_count != 1) {
+                return false;
+            }
+            pending.push_back(pending_ref_from_push(j));
+            continue;
+        }
+        if (d.op == Op::Pop) {
+            if (!pending.empty()) pending.pop_back();
+            if (!reserve_left(pending)) return true;
+            continue;
+        }
+        if (d.op == Op::Call) {
+            if (!apply_call(j, pending)) return false;
+            if (!reserve_left(pending)) return true;
+            continue;
+        }
+        if (d.op == Op::Jmp || d.op == Op::Jcc || d.op == Op::Ret ||
+            d.op == Op::Int3 || d.op == Op::Leave ||
+            is_unmodeled_stack_effect(d) ||
+            (d.gpr_write_mask & gpr_bit(4)) != 0) {
+            return false;
+        }
+        for (u8 k = 0; k < d.operand_count; ++k) {
+            const Operand& op = d.operands[k];
+            if (op.kind == OperandKind::Reg &&
+                (op.reg.cls == RegClass::Gpr32 ||
+                 op.reg.cls == RegClass::Gpr16) &&
+                op.reg.index == 4) {
+                return false;
+            }
+            if (op.kind == OperandKind::Mem &&
+                ((op.mem.has_base && op.mem.base.index == 4) ||
+                 (op.mem.has_index && op.mem.index.index == 4))) {
+                return false;
+            }
+        }
+    }
+    return !reserve_left(pending);
 }
 
 bool Lowerer::simulate_pending_lost(std::size_t block, bool lost) const {
@@ -10351,6 +11262,9 @@ void Lowerer::compute_push_usage() {
                                 pending.clear();
                             }
                         }
+                        if (states_[i].reserve_slots > 0) {
+                            append_reserve_refs(pending, i);
+                        }
                         continue;
                     }
                     const DecodedInsn& insn = insns_[i];
@@ -10499,9 +11413,22 @@ void Lowerer::compute_push_usage() {
                         pending.clear();
                     }
                 }
+                if (states_[i].reserve_slots > 0) {
+                    append_reserve_refs(pending, i);
+                }
                 continue;
             }
             const DecodedInsn& insn = insns_[i];
+            if (!states_[i].manual_pre) {
+                std::vector<std::size_t> alias_indices;
+                esp_alias_pending_ref_indices(insn, i, pending,
+                                              &alias_indices);
+                for (const std::size_t alias : alias_indices) {
+                    if (alias < pending.size()) {
+                        mark_needed(pending[alias]);
+                    }
+                }
+            }
             if (insn.op == Op::Push) {
                 cleanup.clear();
                 pending.push_back(pending_ref_from_push(i));
@@ -12332,6 +13259,10 @@ void Lowerer::analyze_indirect_calls() {
                         reliable = 0;
                     }
                 }
+                if (states_[i].reserve_slots > 0) {
+                    append_reserve_refs(pending, i);
+                    reliable += states_[i].reserve_slots;
+                }
                 continue;
             }
             if (insn.op == Op::Push) {
@@ -12592,6 +13523,9 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         pending.clear();
                         lost = false;
                     }
+                }
+                if (states_[i].reserve_slots > 0) {
+                    append_reserve_refs(pending, i);
                 }
                 continue;
             }
@@ -13625,6 +14559,9 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
                         emitted_ok = false;
                         break;
                     }
+                }
+                if (states_[i].reserve_slots > 0) {
+                    materialize_reserve_slots(i, inline_code);
                 }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
@@ -15856,6 +16793,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
 }
 
 void Lowerer::emit_body(std::string* body) {
+    emit_active_ = true;
     if (frame_buffer_mode_) {
         *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
                  hex_compact(frame_bytes_) + "] = {};\n";
@@ -16036,6 +16974,9 @@ void Lowerer::emit_body(std::string* body) {
                             block_text);
                     }
                 }
+                if (states_[i].reserve_slots > 0) {
+                    materialize_reserve_slots(i, block_text);
+                }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
                     if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
@@ -16140,6 +17081,7 @@ void Lowerer::emit_body(std::string* body) {
         *body += block_text;
         *body += "}\n";
     }
+    emit_active_ = false;
 }
 
 EmitResult Lowerer::run() {
@@ -16288,10 +17230,42 @@ EmitResult Lowerer::run() {
         if (states_[i].structural) continue;
         check_instruction(i);
     }
+    invalidate_reserve_candidates();
     analyze_indirect_targets();
     analyze_flags();
     compute_pending_flow();
+    const EmitResult reserve_saved_result = result_;
     analyze_indirect_calls();
+    // A recognized reserve extension must be fully consumed (or follow the
+    // existing caller-cleanup surplus model) by its call(s). Anything
+    // unproven falls back to the ordinary clearing sub esp before emission.
+    for (std::size_t pass = 0; pass <= insns_.size(); ++pass) {
+        std::vector<std::size_t> invalid;
+        for (std::size_t i = 0; i < insns_.size(); ++i) {
+            if (states_[i].reserve_slots == 0) continue;
+            if (!reserve_block_consumed(i)) {
+                invalid.push_back(i);
+            }
+        }
+        if (invalid.empty()) break;
+        for (const std::size_t i : invalid) {
+            states_[i].reserve_slots = 0;
+            states_[i].clears_pending = true;
+            const std::size_t owner_block = block_of_insn(i);
+            for (std::size_t j = i + 1;
+                 owner_block != kNpos && owner_block < blocks_.size() &&
+                 j < blocks_[owner_block].end;
+                 ++j) {
+                if (insns_[j].op == Op::Call) break;
+                if (states_[j].reserve_owner == i) {
+                    states_[j].reserve_owner = kNpos;
+                }
+            }
+        }
+        result_ = reserve_saved_result;
+        compute_pending_flow();
+        analyze_indirect_calls();
+    }
     // Static x87 height depends on the resolved return kind of every call
     // (direct and indirect plans), so it runs after analyze_indirect_calls().
     analyze_x87_heights();

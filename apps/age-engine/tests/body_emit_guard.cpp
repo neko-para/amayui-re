@@ -1934,8 +1934,11 @@ void guard_save_push_recovery() {
                                  0x5B,              // pop ebx
                                  0xC3});            // ret
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
-        check(has_spot_at(r, 0x0040100Bu, Reason::EspRelative),
-              "save recovery negative slot clobber: esp write manual");
+        check(!has_spot_at(r, 0x0040100Bu, Reason::EspRelative),
+              "save recovery negative slot clobber: esp write aliases pending");
+        check(r.definition.find("p0 = eax;") != std::string::npos &&
+                  r.definition.find("ebx = p0;") != std::string::npos,
+              "save recovery negative slot clobber: pop reads overwritten slot");
         check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
               "save recovery negative slot clobber: push/pop not save");
         remember("save recovery negative slot clobber", r.definition);
@@ -15439,6 +15442,196 @@ void guard_tail_entry_stack_forward() {
     }
 }
 
+// 37b) `[esp+disp]` aliases a current pending stack slot:
+//   - a write-only pending push (`push ecx; fstp [esp]` / `mov [esp],imm`),
+//   - x87 64-bit stores spanning two adjacent 32-bit pending slots,
+//   - a same-block `sub esp, N` out-argument reservation whose slots are all
+//     written before the consuming call (the call may follow extra pushes or
+//     leave the reservation for a later same-block call/cleanup),
+//   - ordinary local `sub esp` and unconsumed reservations stay fail-closed.
+void guard_pending_esp_alias_and_reserve() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const guest_ea kCallee = 0x00401100u;
+    const auto make_callee = [&](u32 slots, CleanupOwner cleanup,
+                                 u16 ret_imm) {
+        BodyAbiResolution abi = make_abi();
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        for (u32 k = 0; k < slots; ++k) {
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+            abi.stack_offsets.push_back(k * 4u);
+        }
+        return abi;
+    };
+    const auto emit_with_callee =
+        [&](const std::vector<u8>& code,
+            const BodyAbiResolution& callee) {
+            std::vector<EmitAbiEntry> abis = {
+                EmitAbiEntry{kCallee, &callee, false},
+            };
+            std::vector<EmitImportThunk> imports;
+            EmitIndex index;
+            index.abis =
+                std::span<const EmitAbiEntry>(abis.data(), abis.size());
+            index.imports = std::span<const EmitImportThunk>(
+                imports.data(), imports.size());
+            return emit_bytes(code, frameless, caller, &index);
+        };
+    const auto append_call = [&](std::vector<u8>& code) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(kCallee - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const BodyAbiResolution callee1 =
+        make_callee(1, CleanupOwner::Caller, 0);
+    const BodyAbiResolution callee2 =
+        make_callee(2, CleanupOwner::Caller, 0);
+    const BodyAbiResolution callee3 =
+        make_callee(3, CleanupOwner::Caller, 0);
+
+    // 1) push ecx; fld1; fstp dword ptr [esp]; call f(1); ret
+    {
+        std::vector<u8> code =
+            bytes_of({0x51, 0xD9, 0xE8, 0xD9, 0x1C, 0x24});
+        append_call(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_with_callee(code, callee1);
+        require_no_manual(r, "pending esp alias x87 push");
+        check(r.definition.find("std::uint32_t p0 = ecx;") !=
+                  std::string::npos,
+              "pending esp alias x87 push: stable p0 snapshot");
+        check(r.definition.find(
+                  "p0 = std::bit_cast<std::uint32_t>(static_cast<float>("
+                  "fp0));") != std::string::npos,
+              "pending esp alias x87 push: store writes the pending slot");
+        check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+                  std::string::npos,
+              "pending esp alias x87 push: call consumes the updated slot");
+        remember("pending esp alias x87 push", r.definition);
+    }
+
+    // 2) push ecx; mov dword ptr [esp], 0x12345678; call f(1); ret
+    {
+        std::vector<u8> code = bytes_of(
+            {0x51, 0xC7, 0x04, 0x24, 0x78, 0x56, 0x34, 0x12});
+        append_call(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_with_callee(code, callee1);
+        require_no_manual(r, "pending esp alias mov imm");
+        check(r.definition.find("p0 = 0x12345678u;") !=
+                  std::string::npos,
+              "pending esp alias mov imm: immediate writes the pending slot");
+        check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+                  std::string::npos,
+              "pending esp alias mov imm: call consumes the updated slot");
+        remember("pending esp alias mov imm", r.definition);
+    }
+
+    // 3) push 0x11; push 0x22; fld1; fstp qword ptr [esp]; call f(2); ret
+    {
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x11, 0x6A, 0x22, 0xD9, 0xE8, 0xDD, 0x1C, 0x24});
+        append_call(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_with_callee(code, callee2);
+        require_no_manual(r, "pending esp alias x87 qword");
+        check(r.definition.find("std::bit_cast<std::uint64_t>(fp0)") !=
+                  std::string::npos,
+              "pending esp alias x87 qword: double bits materialized");
+        check(r.definition.find(
+                  "p1 = static_cast<std::uint32_t>(t0);") !=
+                      std::string::npos &&
+                  r.definition.find(
+                      "p0 = static_cast<std::uint32_t>(t0 >> "
+                      "0x00000020u);") != std::string::npos,
+              "pending esp alias x87 qword: low/high written to adjacent "
+              "slots");
+        check(r.definition.find("eax = guest_fn_00401100(p1, p0);") !=
+                  std::string::npos,
+              "pending esp alias x87 qword: call sees low then high slot");
+        remember("pending esp alias x87 qword", r.definition);
+    }
+
+    // 4) push 0x11; sub esp,8; fld1; fld1; fstp [esp+4]; fstp [esp];
+    //    call f(3); ret. The push below stays pending; the two reserved slots
+    //    are written through their reserve aliases and become stack args.
+    {
+        std::vector<u8> code = bytes_of(
+            {0x6A, 0x11, 0x83, 0xEC, 0x08, 0xD9, 0xE8, 0xD9, 0xE8,
+             0xD9, 0x5C, 0x24, 0x04, 0xD9, 0x1C, 0x24});
+        append_call(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_with_callee(code, callee3);
+        require_no_manual(r, "pending esp sub reserve block");
+        check(r.definition.find("std::uint32_t p0 = 0x00000011u;") !=
+                  std::string::npos,
+              "pending esp sub reserve block: existing push retained");
+        check(r.definition.find(
+                  "std::uint32_t pr_00401002_0 = 0;") !=
+                      std::string::npos &&
+                  r.definition.find(
+                      "std::uint32_t pr_00401002_1 = 0;") !=
+                      std::string::npos,
+              "pending esp sub reserve block: reserve slots declared");
+        check(r.definition.find(
+                  "pr_00401002_1 = std::bit_cast<std::uint32_t>("
+                  "static_cast<float>(fp1));") != std::string::npos &&
+                  r.definition.find(
+                      "pr_00401002_0 = std::bit_cast<std::uint32_t>("
+                      "static_cast<float>(fp0));") != std::string::npos,
+              "pending esp sub reserve block: x87 stores alias reserve slots");
+        check(r.definition.find(
+                  "eax = guest_fn_00401100(pr_00401002_0, "
+                  "pr_00401002_1, p0);") != std::string::npos,
+              "pending esp sub reserve block: call receives reserve + push "
+              "in stack order");
+        remember("pending esp sub reserve block", r.definition);
+    }
+
+    // 5) Negative: ordinary local sub esp with no consuming call must keep
+    // clearing pending (the old push_cross_block/esp_relative fail-closed).
+    {
+        const std::vector<u8> code = bytes_of(
+            {0x6A, 0x11, 0x83, 0xEC, 0x08, 0x89, 0x04, 0x24, 0x89, 0x4C,
+             0x24, 0x04, 0xC3});
+        const EmitResult r = emit_with_callee(code, callee1);
+        check(has_spot_at(r, kEntry, Reason::PushCrossBlock),
+              "pending esp local sub negative: sub still clears pending");
+        check(has_spot_at(r, kEntry + 5, Reason::EspRelative) &&
+                  has_spot_at(r, kEntry + 8, Reason::EspRelative),
+              "pending esp local sub negative: local writes stay esp_relative");
+        check(r.definition.find("pr_") == std::string::npos,
+              "pending esp local sub negative: no reserve slots allocated");
+        remember("pending esp local sub negative", r.definition);
+    }
+
+    // 6) Negative: all reserved slots written but the call leaves them
+    // unconsumed before ret; must revert to the ordinary clearing sub esp.
+    {
+        std::vector<u8> code = bytes_of(
+            {0x83, 0xEC, 0x08, 0x89, 0x04, 0x24, 0x89, 0x4C, 0x24, 0x04});
+        append_call(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_with_callee(code, callee1);
+        check(has_spot_at(r, kEntry + 3, Reason::EspRelative) &&
+                  has_spot_at(r, kEntry + 6, Reason::EspRelative),
+              "pending esp unconsumed reserve negative: writes stay "
+              "esp_relative");
+        check(r.definition.find("pr_") == std::string::npos,
+              "pending esp unconsumed reserve negative: no reserve slots");
+        remember("pending esp unconsumed reserve negative", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -15533,6 +15726,7 @@ int main() {
     guard_dominating_save_pops();
     guard_frameless_esp_entry_args();
     guard_tail_entry_stack_forward();
+    guard_pending_esp_alias_and_reserve();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
