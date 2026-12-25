@@ -16910,6 +16910,53 @@ void guard_caller_cleanup_residual_reuse() {
               "passed");
         remember("caller-cleanup residual fstp qword reuse", r.definition);
     }
+
+    // Cross-block deterministic residual slot: push; call cdecl1; jmp L1;
+    // L1: mov [esp], imm; push imm; call stdcall2; ret.
+    {
+        std::vector<u8> code = {0x6A, 0x11};
+        append_call(code, kCdecl1);
+        code.insert(code.end(), {0xEB, 0x01, 0x90});  // jmp L1; nop
+        // L1: mov dword ptr [esp], 0x22; push 0x33; call kStdcall2; ret
+        code.insert(code.end(),
+                    {0xC7, 0x04, 0x24, 0x22, 0x00, 0x00, 0x00, 0x6A, 0x33});
+        append_call(code, kStdcall2);
+        code.push_back(0xC3);
+        const EmitResult r = emit_reuse(code);
+        require_no_manual(r, "caller-cleanup cross-block residual reuse");
+        check(r.definition.find("prw_") != std::string::npos,
+              "caller-cleanup cross-block residual reuse: reuse value "
+              "declared");
+        check(r.definition.find("= guest_fn_00402200(p1, prw_") !=
+                  std::string::npos,
+              "caller-cleanup cross-block residual reuse: written slot becomes "
+              "the second argument");
+        remember("caller-cleanup cross-block residual reuse", r.definition);
+    }
+
+    // Multi-predecessor ambiguous residual slot: two predecessors leave
+    // different push_index residual slots at L_join; mov [esp], imm must
+    // stay fail-closed.
+    {
+        std::vector<u8> code = {0x85, 0xC0, 0x74, 0x09};  // test eax,eax; jz +9
+        code.insert(code.end(), {0x6A, 0x11});             // push 0x11
+        append_call(code, kCdecl1);                        // call kCdecl1
+        code.insert(code.end(), {0xEB, 0x07});             // jmp +7 (L_join)
+        // L_alt:
+        code.insert(code.end(), {0x6A, 0x22});             // push 0x22
+        append_call(code, kCdecl1);                        // call kCdecl1
+        // L_join:
+        code.insert(code.end(),
+                    {0xC7, 0x04, 0x24, 0x33, 0x00, 0x00, 0x00, 0x6A, 0x44});
+        append_call(code, kStdcall2);
+        code.push_back(0xC3);
+        const EmitResult r = emit_reuse(code);
+        check(r.definition.find("= guest_fn_00402200") == std::string::npos,
+              "caller-cleanup ambiguous join residual: call is not live");
+        check(r.definition.find("prw_") == std::string::npos,
+              "caller-cleanup ambiguous join residual: no reuse emitted");
+        remember("caller-cleanup ambiguous join residual", r.definition);
+    }
 }
 
 }  // namespace

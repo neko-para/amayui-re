@@ -2374,10 +2374,12 @@ private:
                                 const std::vector<std::size_t>& preds,
                                 const std::vector<bool>& lost) const;
     std::vector<PendingRef> simulate_pending(
-        std::size_t block, const std::vector<PendingRef>& in) const;
+        std::size_t block, const std::vector<PendingRef>& in,
+        std::vector<PendingRef>* retired_out = nullptr) const;
     std::vector<PendingRef> simulate_pending_range(
         std::size_t block, const std::vector<PendingRef>& in,
-        std::size_t end_index) const;
+        std::size_t end_index,
+        std::vector<PendingRef>* retired_out = nullptr) const;
     // S2c: does a join-truncated pending stack remain unreliable after this
     // block? Mirrors simulate_pending's clear/retain conditions.
     bool simulate_pending_lost(std::size_t block, bool lost) const;
@@ -2588,6 +2590,8 @@ private:
     std::vector<u8> call_target_def_before_;
     std::vector<std::vector<PendingRef>> pending_in_;
     std::vector<std::vector<PendingRef>> pending_out_;
+    std::vector<std::vector<PendingRef>> retired_in_;
+    std::vector<std::vector<PendingRef>> retired_out_;
     std::vector<bool> pending_join_conflict_;
     // Acyclic equal-arity join slot merge (final state after the merge pass).
     std::vector<bool> pending_merge_join_;
@@ -12020,18 +12024,22 @@ void Lowerer::pop_non_save_pending(std::vector<PendingEntry>& pending) const {
 }
 
 std::vector<PendingRef> Lowerer::simulate_pending(
-    std::size_t block, const std::vector<PendingRef>& in) const {
-    return simulate_pending_range(block, in, blocks_[block].end);
+    std::size_t block, const std::vector<PendingRef>& in,
+    std::vector<PendingRef>* retired_out) const {
+    return simulate_pending_range(block, in, blocks_[block].end, retired_out);
 }
 
 std::vector<PendingRef> Lowerer::simulate_pending_range(
     std::size_t block, const std::vector<PendingRef>& in,
-    std::size_t end_index) const {
+    std::size_t end_index, std::vector<PendingRef>* retired_out) const {
     std::vector<PendingRef> pending = in;
-    // Caller-cleanup residual slots created in this block. They are kept in
-    // the same bottom-to-top order as `pending` and are reactivated only by a
-    // write whose dword offset equals the active pending depth.
-    std::vector<PendingRef> retired;
+    // Caller-cleanup residual slots: seeded from deterministic cross-block
+    // incoming slots and updated in-block. Kept in the same bottom-to-top
+    // order as `pending` and reactivated only by a write whose dword offset
+    // equals the active pending depth.
+    std::vector<PendingRef> retired =
+        block < retired_in_.size() ? retired_in_[block]
+                                   : std::vector<PendingRef>{};
     const auto reactivate = [&](std::size_t i) {
         if (i >= states_.size() || states_[i].manual_pre) return;
         const DecodedInsn& insn = insns_[i];
@@ -12048,8 +12056,9 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
             if (retired.size() < lanes) continue;
             bool ok = true;
             for (std::size_t q = 0; q < lanes; ++q) {
-                if (!pending_ref_is_32bit_source(
-                        retired[retired.size() - 1 - q])) {
+                const PendingRef& r = retired[retired.size() - 1 - q];
+                if (r.kind != PendingRef::Kind::Push || r.width_bits != 32 ||
+                    r.push_index == kNpos) {
                     ok = false;
                     break;
                 }
@@ -12073,9 +12082,28 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
         if (states_[i].structural) {
             if (states_[i].clears_pending) {
                 std::size_t words = 0;
-                if (!(plain_add_esp_cleanup_delta(insn, &words) &&
-                      try_pop_pending_words(pending, words))) {
+                if (!plain_add_esp_cleanup_delta(insn, &words)) {
                     pending.clear();
+                    retired.clear();
+                } else if (words < pending.size()) {
+                    if (!try_pop_pending_words(pending, words)) {
+                        pending.clear();
+                        retired.clear();
+                    }
+                } else {
+                    const std::size_t take = pending.size();
+                    if (take > 0 && !try_pop_pending_words(pending, take)) {
+                        pending.clear();
+                        retired.clear();
+                    } else {
+                        const std::size_t remaining = words - take;
+                        if (retired.size() >= remaining) {
+                            retired.resize(retired.size() - remaining);
+                        } else {
+                            pending.clear();
+                            retired.clear();
+                        }
+                    }
                 }
             }
             if (states_[i].reserve_slots > 0) {
@@ -12091,7 +12119,19 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
                 retired.clear();
                 continue;
             }
-            if (!pending.empty()) pending.pop_back();
+            if (!pending.empty()) {
+                pending.pop_back();
+            } else if (!retired.empty()) {
+                u8 reg = 0xFF;
+                if (is_plain_r32_pop(insn, &reg) && reg <= 2) {
+                    const bool concrete =
+                        retired.back().kind == PendingRef::Kind::Push &&
+                        retired.back().push_index != kNpos;
+                    if (concrete || register_dead_after(i, reg)) {
+                        retired.pop_back();
+                    }
+                }
+            }
         } else if (insn.op == Op::Call) {
             if (insn.branch != BranchKind::Direct) {
                 const IndirectOverride* ov = find_indirect_override(insn.ea);
@@ -12151,6 +12191,7 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
             reactivate(i);
         }
     }
+    if (retired_out != nullptr) *retired_out = std::move(retired);
     return pending;
 }
 
@@ -12539,6 +12580,8 @@ void Lowerer::compute_pending_flow() {
     pending_cyclic_.assign(count, false);
     pending_in_.assign(count, {});
     pending_out_.assign(count, {});
+    retired_in_.assign(count, {});
+    retired_out_.assign(count, {});
     bool changed = true;
     std::size_t iterations = 0;
     while (changed && iterations++ < 64) {
@@ -12568,8 +12611,61 @@ void Lowerer::compute_pending_flow() {
                 pending_in_[b] = in;
                 changed = true;
             }
-            std::vector<PendingRef> out = simulate_pending(b, pending_in_[b]);
+            std::vector<PendingRef> r_in;
+            if (b != entry_block_) {
+                bool r_any = false;
+                bool r_same_size = true;
+                std::size_t r_size = 0;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (!r_any) {
+                        r_size = retired_out_[p].size();
+                        r_any = true;
+                    } else if (retired_out_[p].size() != r_size) {
+                        r_same_size = false;
+                        break;
+                    }
+                }
+                if (r_any && r_same_size && r_size <= 256) {
+                    r_in.resize(r_size);
+                    for (std::size_t k = 0; k < r_size; ++k) {
+                        bool r_ok = true;
+                        bool r_first = true;
+                        PendingRef r_ref;
+                        for (const std::size_t p : block_preds_[b]) {
+                            if (!blocks_[p].reachable) continue;
+                            const PendingRef& cand = retired_out_[p][k];
+                            if (cand.kind != PendingRef::Kind::Push ||
+                                cand.width_bits != 32 ||
+                                cand.push_index == kNpos) {
+                                r_ok = false;
+                                break;
+                            }
+                            if (r_first) {
+                                r_ref = cand;
+                                r_first = false;
+                            } else if (cand.push_index != r_ref.push_index) {
+                                r_ok = false;
+                                break;
+                            }
+                        }
+                        if (r_ok && !r_first) r_in[k] = r_ref;
+                    }
+                }
+            }
+            if (!pending_ref_stack_same_identity(r_in, retired_in_[b])) {
+                retired_in_[b] = std::move(r_in);
+                changed = true;
+            }
+            std::vector<PendingRef> r_out;
+            std::vector<PendingRef> out =
+                simulate_pending(b, pending_in_[b], &r_out);
             if (out.size() > 256) out.clear();
+            if (r_out.size() > 256) r_out.clear();
+            if (!pending_ref_stack_same_identity(r_out, retired_out_[b])) {
+                retired_out_[b] = std::move(r_out);
+                changed = true;
+            }
             if (!pending_ref_stack_same_identity(out, pending_out_[b])) {
                 pending_out_[b] = out;
                 changed = true;
@@ -13199,7 +13295,7 @@ void Lowerer::compute_push_usage() {
                 for (std::size_t q = 0; q < lanes; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
-                    if (slot.incoming || slot.ambiguous || slot.tentative ||
+                    if (slot.ambiguous || slot.tentative ||
                         !slot.direct || slot.push_index == kNpos) {
                         ok = false;
                         break;
@@ -13246,6 +13342,7 @@ void Lowerer::compute_push_usage() {
             for (std::size_t k = 0; k < size; ++k) {
                 bool ambiguous = false;
                 bool tentative = false;
+                bool direct = true;
                 std::size_t source = kNpos;
                 bool first = true;
                 for (const std::size_t p : block_preds_[b]) {
@@ -13255,6 +13352,7 @@ void Lowerer::compute_push_usage() {
                         ambiguous = true;
                     }
                     if (slot.tentative) tentative = true;
+                    if (!slot.direct) direct = false;
                     if (first) {
                         source = slot.push_index;
                         first = false;
@@ -13267,6 +13365,7 @@ void Lowerer::compute_push_usage() {
                 slot.ambiguous = ambiguous;
                 slot.incoming = true;
                 slot.tentative = tentative;
+                slot.direct = !ambiguous && direct;
                 in[k] = slot;
             }
             return in;
@@ -15481,7 +15580,7 @@ void Lowerer::analyze_indirect_calls() {
                 for (std::size_t q = 0; q < lanes; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
-                    if (slot.incoming || slot.ambiguous || slot.tentative ||
+                    if (slot.ambiguous || slot.tentative ||
                         !slot.direct || slot.push_index == kNpos) {
                         ok = false;
                         break;
