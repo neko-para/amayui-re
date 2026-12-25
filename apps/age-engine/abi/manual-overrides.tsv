@@ -823,27 +823,17 @@ MEMBER	manual_050	0x0050C6B1
 MEMBER	manual_050	0x0050DEFE
 GROUP	manual_051	0	0	0	Caller	0	true	manual signature group
 UNKNOWN	manual_051	esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_051	0x004EAB30
-MEMBER	manual_051	0x004EC0BD
-MEMBER	manual_051	0x004EC16C
 MEMBER	manual_051	0x004EC964
 MEMBER	manual_051	0x004ECB59
-MEMBER	manual_051	0x004FAB7E
-MEMBER	manual_051	0x004FB82F
 MEMBER	manual_051	0x004FB8F3
 MEMBER	manual_051	0x004FE77F
 MEMBER	manual_051	0x004FE7D1
-MEMBER	manual_051	0x004FF767
 MEMBER	manual_051	0x0050C912
 MEMBER	manual_051	0x0050CB73
 MEMBER	manual_051	0x0050CBB1
-MEMBER	manual_051	0x0050F337
-MEMBER	manual_051	0x0050F4AF
 GROUP	manual_052	0	0	0	Unknown	0	true	manual signature group
 UNKNOWN	manual_052	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed,ret_imm_conflict
 MEMBER	manual_052	0x004EFF5E
-MEMBER	manual_052	0x004F0B48
-MEMBER	manual_052	0x0050B56B
 GROUP	manual_053	0	0	0,4	Callee	8	true	manual signature group
 UNKNOWN	manual_053	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_053	0x004EB08A
@@ -855,10 +845,7 @@ UNKNOWN	manual_054	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_054	0x0050C71C
 GROUP	manual_055	0	0	0,4	Caller	0	true	manual signature group
 UNKNOWN	manual_055	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_055	0x004EB88B
 MEMBER	manual_055	0x004EFE59
-MEMBER	manual_055	0x004FD254
-MEMBER	manual_055	0x0050FE59
 GROUP	manual_056	0	0	0,4,8	Callee	12	true	manual signature group
 UNKNOWN	manual_056	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_056	0x0050B43B
@@ -868,7 +855,6 @@ GROUP	manual_057	0	0	0,4,8	Caller	0	true	manual signature group
 UNKNOWN	manual_057	control_flow_unknown,decode_failed,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_057	0x004E8F62
 MEMBER	manual_057	0x004E90C2
-MEMBER	manual_057	0x0050DB4A
 GROUP	manual_058	0	0	0,4,8	Caller	0	true	manual signature group
 MEMBER	manual_058	0x004E78E0
 GROUP	manual_059	0	0	0,4,8,12	Callee	16	true	manual signature group
@@ -876,17 +862,11 @@ UNKNOWN	manual_059	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_059	0x0050C2BA
 GROUP	manual_060	0	0	0,4,8,12	Caller	0	true	manual signature group
 UNKNOWN	manual_060	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_060	0x004EF20E
 MEMBER	manual_060	0x004EF7BD
 MEMBER	manual_060	0x004F02C2
 MEMBER	manual_060	0x0050CA1F
-GROUP	manual_061	0	0	0,4,8,12	Unknown	0	true	manual signature group
-UNKNOWN	manual_061	regs_unconfirmed,ret_imm_conflict
-MEMBER	manual_061	0x004E7811
-MEMBER	manual_061	0x004E786F
 GROUP	manual_062	0	0	0,4,8,12,16	Unknown	0	true	manual signature group
 UNKNOWN	manual_062	control_flow_unknown,regs_unconfirmed,ret_imm_conflict
-MEMBER	manual_062	0x004E8B7A
 MEMBER	manual_062	0x004F157C
 GROUP	manual_063	0	0	0,4,8,12,16,20	Caller	0	true	manual signature group
 UNKNOWN	manual_063	control_flow_unknown,regs_unconfirmed
@@ -980,9 +960,6 @@ GROUP	manual_081	1	0	-	Unknown	0	true	manual signature group
 UNKNOWN	manual_081	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_081	0x004EEB20
 MEMBER	manual_081	0x004EEB36
-GROUP	manual_082	1	0	4,8	Unknown	0	true	manual signature group
-UNKNOWN	manual_082	esp_stack_unconfirmed,regs_unconfirmed,ret_imm_conflict
-MEMBER	manual_082	0x0047A1B0
 GROUP	manual_083	1	0	-	Caller	0	true	manual signature group
 REGS	manual_083	esi
 UNKNOWN	manual_083	regs_unconfirmed

@@ -732,6 +732,32 @@ void guard_ret_cleanup() {
                   "ret_imm_conflict",
           "ret imm: conflict resolves unsupported");
 
+    // A decoded ret that no entry path can reach (dead code, an EH funclet,
+    // or a local epilogue block invoked by an internal call) is not this
+    // function's caller-visible cleanup. With a closed CFG only reachable
+    // ret sites decide cleanup/ret_imm.
+    const BodyFunctionScan unreachable = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC2, 0x14,
+         0x00, 0xC3}));
+    check(unreachable.abi.has_ret && !unreachable.abi.no_ret &&
+              unreachable.abi.ret_imm_unique &&
+              !unreachable.abi.ret_imm_conflict &&
+              unreachable.abi.ret_imm_bytes == 20 &&
+              unreachable.abi.cleanup_callee,
+          "ret imm: unreachable plain ret does not conflict with ret 0x14");
+    {
+        const BodyAbiResolution r = resolve_auto(unreachable.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Callee &&
+                  r.ret_imm_bytes == 20,
+              "ret imm: reachable ret 0x14 resolves Callee/20");
+    }
+    // An indirect jump leaves the CFG open, so the reachability refinement is
+    // not available and every decoded ret still takes part in the conflict.
+    const BodyFunctionScan open_cfg = scan_bytes(bytes_of(
+        {0xFF, 0xE0, 0xC3, 0xC2, 0x04, 0x00}));
+    check(open_cfg.abi.ret_imm_conflict && !open_cfg.abi.ret_imm_unique,
+          "ret imm: open CFG keeps the all-decoded-rets conflict");
+
     const BodyFunctionScan no_ret = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00}));
     check(no_ret.abi.no_ret && !no_ret.abi.has_ret &&
@@ -1846,14 +1872,26 @@ void guard_return_facts_scan() {
               "scan returns: differing ret defined sets fail the "
               "must-defined all-rets flags");
     }
-    // ret imm conflict (plus an unreachable ret) is inconsistent.
+    // A reachable ret imm conflict is inconsistent.
     {
         const BodyFunctionScan conflict = scan_bytes(bytes_of(
-            {0xC3, 0xC2, 0x04, 0x00}));
+            {0x85, 0xC0, 0x74, 0x03, 0xC2, 0x04, 0x00, 0xC3}));
         check(conflict.abi.ret_imm_conflict &&
                   conflict.abi.returns.has_normal_ret &&
                   !conflict.abi.returns.ret_sites_consistent,
-              "scan returns: ret imm conflict fails consistency");
+              "scan returns: reachable ret imm conflict fails consistency");
+    }
+    // A ret that no entry path can reach is ignored for cleanup, while the
+    // all-decoded-rets reachability invariant still keeps consistency false.
+    {
+        const BodyFunctionScan after_ret = scan_bytes(bytes_of(
+            {0xC3, 0xC2, 0x04, 0x00}));
+        check(!after_ret.abi.ret_imm_conflict &&
+                  after_ret.abi.ret_imm_bytes == 0 &&
+                  after_ret.abi.returns.has_normal_ret &&
+                  !after_ret.abi.returns.ret_sites_consistent,
+              "scan returns: unreachable ret ignored for cleanup but keeps "
+              "ret_sites_consistent false");
     }
     // x87 depth: both reachable rets at depth 1 -> evidence; mixed depths
     // (2 vs 1) fail consistency and the +1 evidence.

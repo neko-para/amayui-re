@@ -867,6 +867,45 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         }
     }
 
+    // Static reachability from the entry. Calls only fall through here: a
+    // call target inside the same function extent is not a CFG successor.
+    // That matters for MSVC SEH/EH bodies, whose exception funclets and
+    // local epilogue blocks decode as rets that never return to this
+    // function's caller. Cleanup/ret-imm facts must only come from ret sites
+    // the entry path can actually reach.
+    std::vector<bool> reachable(insns.size(), false);
+    {
+        std::vector<std::size_t> work;
+        if (!insns.empty()) {
+            reachable[0] = true;
+            work.push_back(0);
+        }
+        while (!work.empty()) {
+            const std::size_t i = work.back();
+            work.pop_back();
+            for (const std::size_t succ : successors[i]) {
+                if (succ < insns.size() && !reachable[succ]) {
+                    reachable[succ] = true;
+                    work.push_back(succ);
+                }
+            }
+        }
+    }
+    // The reachability closure is only trustworthy when every branch target
+    // is a static direct target. An indirect jump (e.g. a switch table the
+    // CFG does not resolve) may reach any decoded block, so keep the old
+    // all-decoded-rets fail-closed rule for those bodies.
+    bool cfg_closed = facts.unsupported_control_flow_count == 0;
+    for (const DecodedInsn& insn : insns) {
+        if ((insn.flow == FlowClass::Jump ||
+             insn.flow == FlowClass::Conditional) &&
+            (insn.branch != BranchKind::Direct ||
+             !insn.branch_target.has_value())) {
+            cfg_closed = false;
+            break;
+        }
+    }
+
     // ---- Entry-ESP depth (D = ESP - entry ESP), body scan side ----
     // A frameless function's [esp+disp] access can be an entry stack argument
     // when the CFG proves D at that program point and the normalized entry
@@ -1361,6 +1400,13 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
 
         if (insn.op == Op::Ret) {
             ++facts.ret_count;
+            // Only a reachable ret can return to this function's caller.
+            // Unreachable rets are dead code, EH funclets reached through
+            // handler tables/data, or a local epilogue block invoked by an
+            // internal `call`; none of them owns the caller's stack cleanup.
+            if (!reachable[i] && cfg_closed) {
+                continue;
+            }
             if (insn.operand_count == 0) {
                 ret_imms.insert(0);
             } else if (insn.operand_count == 1 &&
