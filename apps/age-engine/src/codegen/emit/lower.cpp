@@ -6164,6 +6164,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                  insn.operands[0].reg.index == 4) ||
                 is_mov_esp_ebp(insn)) {
                 s.clear();
+                tentative_top_words = 0;
             }
         }
         return s;
@@ -16233,45 +16234,108 @@ CallSiteSignature Lowerer::infer_call_site_signature(
     const std::size_t arg_window = non_save_pending_count(pending);
     std::size_t effective_stack_args = arg_window;
     if (!tail_jump && arg_window > 0) {
-        std::size_t cleanup_words = 0;
-        bool has_cleanup = false;
         const std::size_t block_end = blocks_[block].end;
-        for (std::size_t j = index + 1; j < block_end; ++j) {
-            if (j < is_branch_target_.size() && is_branch_target_[j]) break;
-            if (j < states_.size() && states_[j].manual_pre) break;
-            const DecodedInsn& next = insns_[j];
-            if (plain_add_esp_cleanup_delta(next, &cleanup_words)) {
-                has_cleanup = true;
-                break;
+        const auto find_same_block_add_esp = [&](std::size_t call_idx,
+                                                 std::size_t* words_out) -> bool {
+            std::size_t words = 0;
+            for (std::size_t k = call_idx + 1; k < block_end; ++k) {
+                if (k < is_branch_target_.size() && is_branch_target_[k]) break;
+                if (k < states_.size() && states_[k].manual_pre) break;
+                const DecodedInsn& after = insns_[k];
+                if (plain_add_esp_cleanup_delta(after, &words)) {
+                    if (words_out != nullptr) *words_out = words;
+                    return true;
+                }
+                if (k < states_.size() &&
+                    (states_[k].clears_pending ||
+                     states_[k].reserve_slots > 0)) {
+                    break;
+                }
+                if (after.op == Op::Call || after.op == Op::Jmp ||
+                    after.op == Op::Jcc || after.op == Op::Ret ||
+                    after.op == Op::Push || after.op == Op::Pop ||
+                    after.op == Op::Leave ||
+                    after.branch != BranchKind::None ||
+                    (after.visible_gpr_write_mask & gpr_bit(4)) != 0) {
+                    break;
+                }
             }
-            if (j < states_.size() &&
-                (states_[j].clears_pending || states_[j].reserve_slots > 0)) {
-                break;
+            return false;
+        };
+        const auto is_known_indirect_call = [&](std::size_t call_idx) -> bool {
+            const DecodedInsn& c = insns_[call_idx];
+            if (find_indirect_override(c.ea) != nullptr) return true;
+            if (in_.target_index != nullptr &&
+                call_idx < target_resolutions_.size()) {
+                const TargetResolutionInfo& ti = target_resolutions_[call_idx];
+                u32 slots = 0;
+                std::string abi_detail;
+                if (ti.resolution == TargetResolution::Import) {
+                    const EmitImportContract* contract =
+                        find_import_contract(ti.resolved_ea);
+                    if (contract != nullptr &&
+                        target_import_abi_usable(*contract, &slots,
+                                                 &abi_detail)) {
+                        return true;
+                    }
+                } else if (ti.resolution == TargetResolution::GroupFunction) {
+                    bool required[6] = {false, false, false,
+                                        false, false, false};
+                    if (target_group_abi_usable(ti.resolved_ea, &slots,
+                                                required, &abi_detail)) {
+                        return true;
+                    }
+                }
             }
-            if (next.op == Op::Call || next.op == Op::Jmp ||
-                next.op == Op::Jcc || next.op == Op::Ret ||
-                next.op == Op::Push || next.op == Op::Pop ||
-                next.op == Op::Leave ||
-                next.branch != BranchKind::None ||
-                (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
-                break;
+            std::size_t next_cleanup = 0;
+            return find_same_block_add_esp(call_idx, &next_cleanup);
+        };
+        std::size_t cleanup_words = 0;
+        const bool has_cleanup =
+            find_same_block_add_esp(index, &cleanup_words);
+        if (has_cleanup) {
+            if (cleanup_words > arg_window) {
+                ambiguous.push_back(
+                    {Reason::IndirectSignatureAmbiguous,
+                     "add esp cleanup " + std::to_string(cleanup_words) +
+                         " exceeds pending stack args " +
+                         std::to_string(arg_window)});
+            } else {
+                effective_stack_args = cleanup_words;
+                out.stack_args = static_cast<u8>(
+                    cleanup_words > 255 ? 255 : cleanup_words);
             }
-        }
-        if (!has_cleanup) {
-            ambiguous.push_back(
-                {Reason::IndirectSignatureAmbiguous,
-                 "missing same-block add esp cleanup evidence for " +
-                     std::to_string(arg_window) + " pending stack args"});
-        } else if (cleanup_words > arg_window) {
-            ambiguous.push_back(
-                {Reason::IndirectSignatureAmbiguous,
-                 "add esp cleanup " + std::to_string(cleanup_words) +
-                     " exceeds pending stack args " +
-                     std::to_string(arg_window)});
         } else {
-            effective_stack_args = cleanup_words;
-            out.stack_args = static_cast<u8>(
-                cleanup_words > 255 ? 255 : cleanup_words);
+            // Rule C1: without same-block `add esp` evidence, allow natural
+            // consumption of all pending slots unless another unresolved
+            // indirect call follows in the same basic block (only `push` and
+            // esp-preserving instructions may sit between them).
+            for (std::size_t j = index + 1; j < block_end; ++j) {
+                if (j < is_branch_target_.size() && is_branch_target_[j]) break;
+                if (j < states_.size() &&
+                    (states_[j].manual_pre || states_[j].clears_pending ||
+                     states_[j].reserve_slots > 0)) {
+                    break;
+                }
+                const DecodedInsn& next = insns_[j];
+                if (next.op == Op::Call) {
+                    if (next.branch == BranchKind::Direct) break;
+                    if (is_known_indirect_call(j)) break;
+                    ambiguous.push_back(
+                        {Reason::IndirectSignatureAmbiguous,
+                         "consecutive unresolved indirect calls without add "
+                         "esp cleanup evidence (next @" +
+                             hex_ea(next.ea) + ")"});
+                    break;
+                }
+                if (next.op == Op::Jmp || next.op == Op::Jcc ||
+                    next.op == Op::Ret || next.op == Op::Leave ||
+                    next.op == Op::Pop ||
+                    next.branch != BranchKind::None ||
+                    (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
+                    break;
+                }
+            }
         }
     }
     for (std::size_t k = 0; k < effective_stack_args; ++k) {

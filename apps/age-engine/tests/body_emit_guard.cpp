@@ -12943,9 +12943,10 @@ void guard_indirect_caller_cleanup_slots() {
           "indirect caller cleanup: target-resolved live record");
     remember("indirect caller cleanup pop ecx", r.definition);
 
-    // Rule B: an unresolved indirect call with pending stack args requires
-    // explicit same-block `add esp, N` cleanup evidence. Without it, a plain
-    // `pop ecx` after the call must fail closed to ManualAmbiguous.
+    // Rule C1: a single unresolved indirect call with pending stack args and
+    // no same-block `add esp` cleanup is allowed to AutoInferred (consuming all
+    // pending slots naturally) and leaves tentative cleanup slots for a later
+    // volatile `pop ecx`.
     {
         GuardTargets unresolved_targets;
         const EmitTargetIndex unresolved_target_index =
@@ -12960,13 +12961,13 @@ void guard_indirect_caller_cleanup_slots() {
         const EmitResult ar = emit_bytes(
             auto_code, facts, caller_abi, &unresolved_index, false, true, {},
             {}, &unresolved_target_index);
+        require_no_manual(ar, "auto inferred indirect cleanup pop ecx");
         check(ar.indirect.size() == 1 &&
-                  ar.indirect[0].status == IndirectStatus::ManualAmbiguous &&
-                  ar.indirect[0].note.find("missing same-block add esp") !=
-                      std::string::npos,
-              "auto inferred indirect cleanup: missing add esp fails closed");
-        check(ar.definition.find("rt::resolve_fn<") == std::string::npos,
-              "auto inferred indirect cleanup: no live resolve_fn without add esp");
+                  ar.indirect[0].status == IndirectStatus::AutoInferred &&
+                  ar.indirect[0].stack_args == 1,
+              "auto inferred indirect cleanup: live auto record");
+        check(ar.definition.find("ecx = p0;") != std::string::npos,
+              "auto inferred indirect cleanup: tentative slot binds p0");
         remember("auto inferred indirect cleanup pop ecx", ar.definition);
     }
 
@@ -12997,8 +12998,8 @@ void guard_indirect_caller_cleanup_slots() {
         remember("rule B sandwiched cdecl add esp", sr.definition);
     }
 
-    // Rule B negative: unresolved indirect call with pending stack arg and no
-    // `add esp` cleanup must enter ManualAmbiguous.
+    // Rule C1 positive: single unresolved indirect call with pending stack arg
+    // and no `add esp` cleanup is allowed to AutoInferred and consumes pending.
     {
         const std::vector<u8> no_cleanup = bytes_of(
             {0x8B, 0x03,        // mov eax, [ebx]
@@ -13006,14 +13007,63 @@ void guard_indirect_caller_cleanup_slots() {
              0xFF, 0xD0,        // call eax
              0xC3});            // ret
         const EmitResult nr = emit_bytes(no_cleanup, facts, caller_abi);
+        require_no_manual(nr, "rule C1 single missing add esp");
         check(nr.indirect.size() == 1 &&
-                  nr.indirect[0].status == IndirectStatus::ManualAmbiguous &&
-                  nr.indirect[0].note.find("missing same-block add esp") !=
+                  nr.indirect[0].status == IndirectStatus::AutoInferred &&
+                  nr.indirect[0].stack_args == 1,
+              "rule C1 single missing add esp: auto_inferred consumes pending");
+        check(nr.definition.find("rt::resolve_fn<") != std::string::npos,
+              "rule C1 single missing add esp: emits live resolve_fn");
+        remember("rule C1 single missing add esp", nr.definition);
+    }
+
+    // Rule C1 negative: two consecutive unresolved indirect calls in the same
+    // basic block without `add esp` cleanup (even with a `push` between them)
+    // must reject the first call as ManualAmbiguous.
+    {
+        const std::vector<u8> consec_unresolved = bytes_of(
+            {0x8B, 0x03,        // mov eax, [ebx]
+             0x6A, 0x01,        // push 1
+             0xFF, 0xD0,        // call eax (unresolved #1)
+             0x6A, 0x02,        // push 2
+             0x8B, 0x03,        // mov eax, [ebx]
+             0xFF, 0xD0,        // call eax (unresolved #2)
+             0xC3});            // ret
+        const EmitResult cr = emit_bytes(consec_unresolved, facts, caller_abi);
+        check(cr.indirect.size() == 2 &&
+                  cr.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  cr.indirect[0].note.find("consecutive unresolved indirect") !=
                       std::string::npos,
-              "rule B missing add esp: manual_ambiguous");
-        check(nr.definition.find("rt::resolve_fn<") == std::string::npos,
-              "rule B missing add esp: no live resolve_fn");
-        remember("rule B missing add esp", nr.definition);
+              "rule C1 consecutive unresolved indirect calls: first rejected");
+        remember("rule C1 consecutive unresolved indirect calls", cr.definition);
+    }
+
+    // Rule C1 positive: two consecutive indirect calls in the same block where
+    // the first has explicit same-block `add esp, 4` (sandwiched cdecl) must
+    // still AutoInfer the first with stack_args == 1 and preserve outer pending
+    // for the second (even when the second has no `add esp`).
+    {
+        const std::vector<u8> sandwiched_c1 = bytes_of(
+            {0x8B, 0x03,                    // mov eax, [ebx]
+             0x68, 0x11, 0x11, 0x11, 0x11,  // push 0x11111111 (outer)
+             0x68, 0x22, 0x22, 0x22, 0x22,  // push 0x22222222 (inner cdecl)
+             0xFF, 0xD0,                    // call eax (#1 cdecl)
+             0x83, 0xC4, 0x04,              // add esp, 4
+             0x8B, 0x03,                    // mov eax, [ebx]
+             0xFF, 0xD0,                    // call eax (#2 no add esp)
+             0xC3});                        // ret
+        const EmitResult sr = emit_bytes(sandwiched_c1, facts, caller_abi);
+        require_no_manual(sr, "rule C1 sandwiched cdecl before unresolved");
+        check(sr.indirect.size() == 2 &&
+                  sr.indirect[0].status == IndirectStatus::AutoInferred &&
+                  sr.indirect[0].stack_args == 1 &&
+                  sr.indirect[1].status == IndirectStatus::AutoInferred &&
+                  sr.indirect[1].stack_args == 1,
+              "rule C1 sandwiched cdecl before unresolved: both consume 1 slot");
+        check(sr.definition.find("(p1);") != std::string::npos &&
+                  sr.definition.find("(p0);") != std::string::npos,
+              "rule C1 sandwiched cdecl before unresolved: outer p0 preserved");
+        remember("rule C1 sandwiched cdecl before unresolved", sr.definition);
     }
 
     // Surplus pending negative: three pushes with a two-slot cdecl call leave
