@@ -2234,6 +2234,7 @@ private:
     void mark_save_pairs();
     void recover_save_pairs_by_token();
     void mark_dominating_save_pops();
+    void pair_shrink_wrapped_callee_saves();
     bool import_contract_stack_effect(const EmitImportContract& contract,
                                       u32* words) const;
     bool body_abi_stack_effect(const abi::BodyAbiResolution& abi,
@@ -5233,6 +5234,7 @@ void Lowerer::structural_analysis() {
     // dominates: the push is already structural, so the restore is not part
     // of the pending argument stack either.
     mark_dominating_save_pops();
+    pair_shrink_wrapped_callee_saves();
 
     // F1 (frame_register_read): EhEbp SEH saved-ESP store. Scan every decoded
     // instruction (the full function, including out-of-line chunks) and only
@@ -5642,6 +5644,276 @@ u32 Lowerer::callee_declared_stack_slots(std::size_t call_index,
         }
     }
     return 0;
+}
+
+void Lowerer::pair_shrink_wrapped_callee_saves() {
+    if (insns_.empty() || blocks_.empty()) return;
+    const std::size_t nb = blocks_.size();
+    const auto is_callee_saved_gpr = [](u8 reg) {
+        return reg == 3 || reg == 6 || reg == 7;
+    };
+    const auto is_plain_r32_push_local = [](const DecodedInsn& insn,
+                                            u8* reg_out) {
+        if (insn.op != Op::Push || insn.operand_count != 1) return false;
+        const Operand& op = insn.operands[0];
+        if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32) {
+            return false;
+        }
+        if (reg_out != nullptr) *reg_out = op.reg.index;
+        return true;
+    };
+
+    struct ShrinkSlot {
+        bool valid = false;
+        std::size_t push_index = kNpos;
+        u8 reg = 0xFF;
+        bool operator==(const ShrinkSlot& o) const {
+            return valid == o.valid && push_index == o.push_index &&
+                   reg == o.reg;
+        }
+        bool operator!=(const ShrinkSlot& o) const { return !(*this == o); }
+    };
+
+    std::vector<bool> visited(nb, false);
+    std::vector<std::vector<ShrinkSlot>> in_stacks(nb);
+    std::vector<std::vector<ShrinkSlot>> out_stacks(nb);
+    std::vector<std::size_t> pop_to_push(insns_.size(), kNpos);
+
+    auto transfer_block = [&](std::size_t b,
+                              const std::vector<ShrinkSlot>& in_s,
+                              bool record) -> std::vector<ShrinkSlot> {
+        std::vector<ShrinkSlot> s = in_s;
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            if (states_[i].structural || states_[i].structural_noop) continue;
+            if (states_[i].manual_pre) {
+                s.clear();
+                continue;
+            }
+            const DecodedInsn& insn = insns_[i];
+            u8 reg = 0xFF;
+            if (is_plain_r32_push_local(insn, &reg)) {
+                if (is_callee_saved_gpr(reg)) {
+                    s.push_back(ShrinkSlot{true, i, reg});
+                } else {
+                    s.push_back(ShrinkSlot{false, i, 0xFF});
+                }
+                continue;
+            }
+            if (insn.op == Op::Push) {
+                s.push_back(ShrinkSlot{false, i, 0xFF});
+                continue;
+            }
+            if (is_plain_r32_pop(insn, &reg) && is_callee_saved_gpr(reg)) {
+                if (!s.empty() && s.back().valid && s.back().reg == reg) {
+                    if (record) pop_to_push[i] = s.back().push_index;
+                    s.pop_back();
+                } else {
+                    if (record) pop_to_push[i] = kNpos;
+                    if (!s.empty()) {
+                        s.pop_back();
+                    } else {
+                        s.clear();
+                    }
+                }
+                continue;
+            }
+            if (insn.op == Op::Pop) {
+                if (!s.empty()) {
+                    s.pop_back();
+                } else {
+                    s.clear();
+                }
+                continue;
+            }
+            if (insn.op == Op::Call) {
+                bool known = false;
+                const u32 words = callee_stack_effect(i, &known);
+                if (known) {
+                    bool ok = words <= s.size();
+                    if (ok) {
+                        for (u32 k = 0; k < words; ++k) {
+                            if (s[s.size() - 1 - k].valid) {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (ok) {
+                        s.resize(s.size() - words);
+                    } else {
+                        s.clear();
+                    }
+                } else {
+                    bool followed_by_add_esp = false;
+                    for (std::size_t k = i + 1; k < blocks_[b].end; ++k) {
+                        if (states_[k].structural ||
+                            states_[k].structural_noop) {
+                            continue;
+                        }
+                        if (insns_[k].op == Op::Call ||
+                            insns_[k].op == Op::Push ||
+                            insns_[k].op == Op::Pop) {
+                            break;
+                        }
+                        std::size_t next_add_words = 0;
+                        if (plain_add_esp_cleanup_delta(insns_[k],
+                                                        &next_add_words) &&
+                            next_add_words > 0) {
+                            followed_by_add_esp = true;
+                            break;
+                        }
+                    }
+                    if (!followed_by_add_esp) {
+                        std::size_t unconsumed_pushes = 0;
+                        while (unconsumed_pushes < s.size() &&
+                               !s[s.size() - 1 - unconsumed_pushes].valid) {
+                            ++unconsumed_pushes;
+                        }
+                        if (unconsumed_pushes < s.size()) {
+                            std::vector<PendingRef> temp_pending;
+                            temp_pending.reserve(unconsumed_pushes);
+                            for (std::size_t k = 0; k < unconsumed_pushes; ++k) {
+                                PendingRef ref;
+                                ref.kind = PendingRef::Kind::Push;
+                                ref.push_index =
+                                    s[s.size() - unconsumed_pushes + k]
+                                        .push_index;
+                                temp_pending.push_back(ref);
+                            }
+                            IndirectPlan plan;
+                            const std::size_t saved_incompat =
+                                result_.incompatible.size();
+                            const bool has_saved_plan =
+                                i < indirect_plans_.size();
+                            const IndirectPlan saved_plan =
+                                has_saved_plan ? indirect_plans_[i]
+                                               : IndirectPlan{};
+                            infer_indirect_call(i, b, temp_pending, false,
+                                                unconsumed_pushes, &plan);
+                            result_.incompatible.resize(saved_incompat);
+                            if (has_saved_plan) indirect_plans_[i] = saved_plan;
+                            if (plan.live && !plan.has_override &&
+                                plan.status == IndirectStatus::AutoInferred &&
+                                plan.abi_source ==
+                                    TargetAbiSource::CallSiteInfer &&
+                                plan.stack_args <= unconsumed_pushes) {
+                                s.resize(s.size() - plan.stack_args);
+                            } else {
+                                s.clear();
+                            }
+                        } else {
+                            s.clear();
+                        }
+                    }
+                }
+                continue;
+            }
+            std::size_t add_words = 0;
+            if (plain_add_esp_cleanup_delta(insn, &add_words)) {
+                bool ok = add_words <= s.size();
+                if (ok) {
+                    for (std::size_t k = 0; k < add_words; ++k) {
+                        if (s[s.size() - 1 - k].valid) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (ok) {
+                    s.resize(s.size() - add_words);
+                } else {
+                    s.clear();
+                }
+                continue;
+            }
+            if (insn.op == Op::Leave ||
+                (insn.op == Op::Sub && insn.operand_count >= 1 &&
+                 insn.operands[0].kind == OperandKind::Reg &&
+                 insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                 insn.operands[0].reg.index == 4) ||
+                is_mov_esp_ebp(insn)) {
+                s.clear();
+            }
+        }
+        return s;
+    };
+
+    std::vector<std::vector<std::size_t>> preds(nb);
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (!blocks_[b].reachable) continue;
+        for (const std::size_t s : blocks_[b].succ) {
+            if (s < nb && blocks_[s].reachable) preds[s].push_back(b);
+        }
+    }
+
+    std::vector<std::size_t> work;
+    work.push_back(0);
+    std::size_t steps = 0;
+    const std::size_t kMaxSteps = nb * 16 + 1024;
+    while (!work.empty() && steps < kMaxSteps) {
+        ++steps;
+        const std::size_t b = work.back();
+        work.pop_back();
+        if (b >= nb || !blocks_[b].reachable) continue;
+        std::vector<ShrinkSlot> joined;
+        if (b != 0) {
+            bool first = true;
+            for (const std::size_t p : preds[b]) {
+                if (p >= nb || !blocks_[p].reachable || !visited[p]) continue;
+                if (first) {
+                    joined = out_stacks[p];
+                    first = false;
+                } else if (joined != out_stacks[p]) {
+                    joined.clear();
+                    break;
+                }
+            }
+            if (first) continue;
+        }
+        const bool first_visit = !visited[b];
+        if (!first_visit && in_stacks[b] == joined) continue;
+        visited[b] = true;
+        in_stacks[b] = std::move(joined);
+        std::vector<ShrinkSlot> out_s = transfer_block(b, in_stacks[b], false);
+        if (first_visit || out_stacks[b] != out_s) {
+            out_stacks[b] = std::move(out_s);
+            for (const std::size_t succ : blocks_[b].succ) {
+                if (succ < nb && blocks_[succ].reachable) {
+                    work.push_back(succ);
+                }
+            }
+        }
+    }
+
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (!blocks_[b].reachable || !visited[b]) continue;
+        transfer_block(b, in_stacks[b], true);
+    }
+
+    std::vector<bool> push_bad(insns_.size(), false);
+    std::vector<std::size_t> valid_pops;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        const std::size_t p = pop_to_push[i];
+        if (p == kNpos) continue;
+        u8 reg = 0xFF;
+        if (!is_plain_r32_pop(insns_[i], &reg) || !is_callee_saved_gpr(reg) ||
+            !register_dead_after(i, reg)) {
+            push_bad[p] = true;
+            continue;
+        }
+        valid_pops.push_back(i);
+    }
+    for (const std::size_t i : valid_pops) {
+        const std::size_t p = pop_to_push[i];
+        if (p >= insns_.size() || push_bad[p]) continue;
+        if (insn_block_[p] == insn_block_[i]) continue;
+        u8 reg = 0xFF;
+        is_plain_r32_pop(insns_[i], &reg);
+        states_[p].structural = true;
+        states_[i].structural = true;
+        states_[i].save_pop = true;
+        states_[i].save_pop_reg = reg;
+    }
 }
 
 // F-class save-pair recovery (§3): a per-candidate forward token-stack proof

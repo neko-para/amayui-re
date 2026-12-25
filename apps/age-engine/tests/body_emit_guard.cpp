@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <deque>
 #include <cstdio>
 #include <initializer_list>
 #include <set>
@@ -18172,6 +18173,46 @@ void guard_esp_slot_unaligned_sub_esp() {
     remember("esp_slot_unaligned_sub_esp", res.definition);
 }
 
+void guard_shrink_wrapped_callee_save_all_paths_agree() {
+    // Shrink-wrapped callee-saved push esi / pop esi with an early-return
+    // path that skips both, and a main path that merges two branches before
+    // pop esi; ret.
+    std::vector<std::uint8_t> bytes;
+    // 0x00: push ebp; mov ebp, esp (55 89 E5)
+    // 0x03: test eax, eax (85 C0)
+    // 0x05: jz +0x0E (74 0E -> 0x15, early return)
+    // 0x07: push esi (56)
+    // 0x08: test eax, 1 (A9 01 00 00 00)
+    // 0x0D: jz +0x05 (74 05 -> 0x14)
+    // 0x0F: mov esi, 1 (BE 01 00 00 00)
+    // 0x14: pop esi (5E)
+    // 0x15: xor eax, eax (31 C0)
+    // 0x17: pop ebp (5D)
+    // 0x18: ret (C3)
+    bytes.clear();
+    bytes.insert(bytes.end(), {0x55, 0x89, 0xE5});
+    bytes.insert(bytes.end(), {0x85, 0xC0});
+    bytes.insert(bytes.end(), {0x74, 0x0E});
+    bytes.push_back(0x56);
+    bytes.insert(bytes.end(), {0xA9, 0x01, 0x00, 0x00, 0x00});
+    bytes.insert(bytes.end(), {0x74, 0x05});
+    bytes.insert(bytes.end(), {0xBE, 0x01, 0x00, 0x00, 0x00});
+    bytes.push_back(0x5E);
+    bytes.insert(bytes.end(), {0x31, 0xC0});
+    bytes.push_back(0x5D);
+    bytes.push_back(0xC3);
+
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult res = emit_bytes(bytes, facts, abi);
+    check(res.status == EmitStatus::EmittedAuto,
+          "shrink_wrapped_callee_save_all_paths_agree -> emitted_auto");
+    check(res.definition.find("pop_without_push") == std::string::npos,
+          "shrink_wrapped_callee_save_all_paths_agree: no pop_without_push");
+    check(res.definition.find("push_cross_block") == std::string::npos,
+          "shrink_wrapped_callee_save_all_paths_agree: no push_cross_block");
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18290,6 +18331,7 @@ int main() {
     guard_esp_slot_with_surrounding_pushes();
     guard_esp_slot_diamond_join_mov_esp();
     guard_esp_slot_unaligned_sub_esp();
+    guard_shrink_wrapped_callee_save_all_paths_agree();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
