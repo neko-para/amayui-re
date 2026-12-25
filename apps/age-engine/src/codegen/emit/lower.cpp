@@ -19129,21 +19129,42 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 }
                 break;
             }
-            if (insn.operands[0].kind == OperandKind::Reg &&
-                insn.operands[0].reg.cls == RegClass::Gpr32 &&
-                insn.operands[0].reg.index != 4 &&
+            if (insn.operand_count == 2 &&
                 insn.operands[1].kind == OperandKind::Reg &&
                 insn.operands[1].reg.cls == RegClass::Gpr32 &&
                 insn.operands[1].reg.index == 4 &&
                 !pending_.empty() &&
                 pending_.back().is_addr_slot &&
                 !pending_.back().value.empty()) {
-                if (!assign_gpr(insn.operands[0].reg, pending_.back().value,
-                                code, fail_reason, fail_detail)) {
-                    temp_counter_ = saved_counter;
-                    return false;
+                const Operand& dst = insn.operands[0];
+                if (dst.kind == OperandKind::Reg &&
+                    dst.reg.cls == RegClass::Gpr32 &&
+                    dst.reg.index != 4) {
+                    if (!assign_gpr(dst.reg, pending_.back().value,
+                                    code, fail_reason, fail_detail)) {
+                        temp_counter_ = saved_counter;
+                        return false;
+                    }
+                    break;
                 }
-                break;
+                if (dst.kind == OperandKind::Mem &&
+                    dst.width_bits == 32 &&
+                    insn.address_width_bits == 32 &&
+                    dst.mem.address_width_bits == 32 &&
+                    !insn.lock && insn.rep == 0 &&
+                    insn.seg_override == SegOverride::None &&
+                    dst.mem.has_base &&
+                    dst.mem.base.cls == RegClass::Gpr32 &&
+                    dst.mem.base.index == 5 &&
+                    !dst.mem.has_index &&
+                    dst.mem.disp < 0) {
+                    if (!write_memory(dst, pending_.back().value, insn, code,
+                                      fail_reason, fail_detail)) {
+                        temp_counter_ = saved_counter;
+                        return false;
+                    }
+                    break;
+                }
             }
             const auto slot_it = esp_slot_by_mov_.find(index);
             if (slot_it != esp_slot_by_mov_.end()) {

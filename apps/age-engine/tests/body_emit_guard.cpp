@@ -18213,6 +18213,200 @@ void guard_shrink_wrapped_callee_save_all_paths_agree() {
           "shrink_wrapped_callee_save_all_paths_agree: no push_cross_block");
 }
 
+void guard_esp_slot_mov_to_ebp_local() {
+    auto append_call = [](std::vector<u8>& bytes, guest_ea target) {
+        bytes.push_back(0xE8);
+        const std::int32_t rel = static_cast<std::int32_t>(
+            target - (kEntry + static_cast<guest_ea>(bytes.size() + 4)));
+        const u32 bits = static_cast<u32>(rel);
+        bytes.push_back(static_cast<u8>(bits & 0xFFu));
+        bytes.push_back(static_cast<u8>((bits >> 8) & 0xFFu));
+        bytes.push_back(static_cast<u8>((bits >> 16) & 0xFFu));
+        bytes.push_back(static_cast<u8>((bits >> 24) & 0xFFu));
+    };
+
+    auto extract_ecx_expr = [](const std::string& def) -> std::string {
+        const std::string prefix = "    ecx = ";
+        const std::size_t pos = def.find(prefix);
+        if (pos == std::string::npos) return {};
+        const std::size_t end = def.find(";\n", pos + prefix.size());
+        if (end == std::string::npos) return {};
+        return def.substr(pos + prefix.size(), end - (pos + prefix.size()));
+    };
+
+    // 1) Positive (sub_494220 shape):
+    //    sub esp, 1Ch; mov ecx, esp; mov [ebp-4], esp; push eax; call thiscall
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        abi.eax = true;
+        abi.ecx = true;
+        constexpr guest_ea kCallee = 0x00450600u;
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.ecx = true;
+        callee_abi.cleanup = abi::CleanupOwner::Callee;
+        callee_abi.ret_imm_bytes = 4;
+        BodyStackArg s0{};
+        s0.stack_off = 0;
+        s0.width_bits = 32;
+        callee_abi.stack_params = {s0};
+        callee_abi.stack_offsets = {0};
+
+        std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x89, 0xC8,                    // mov eax, ecx (end prologue)
+            0x8D, 0x55, 0xFC,              // lea edx, [ebp-4] (keep [ebp-4] in frame memory)
+            0x83, 0xEC, 0x1C,              // sub esp, 0x1C
+            0x8B, 0xCC,                    // mov ecx, esp
+            0x89, 0x65, 0xFC,              // mov [ebp-4], esp
+            0x50,                          // push eax
+        };
+        append_call(bytes, kCallee);
+        bytes.insert(bytes.end(), {0x89, 0xEC, 0x5D, 0xC3});  // mov esp, ebp; pop ebp; ret
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{kCallee, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, facts, abi, &idx);
+        const std::string slot_expr = extract_ecx_expr(res.definition);
+        check(res.status == EmitStatus::EmittedAuto &&
+                  !has_spot(res, Reason::FrameRegisterRead) &&
+                  !has(res, "rt::manual_trap"),
+              "esp_slot mov [ebp-4], esp (sub_494220 shape): emits auto without frame_register_read");
+        check(!slot_expr.empty() &&
+                  slot_expr.find("frame_buf") != std::string::npos &&
+                  has(res, slot_expr + ");\n") &&
+                  slot_expr.find("esp") == std::string::npos,
+              "esp_slot mov [ebp-4], esp (sub_494220 shape): writes EspSlot guest address matching ecx");
+        check(has(res, "rt::wr32(rt::addr32(frame_buf + ") ||
+                  has(res, "rt::frame_wr32(frame_buf, "),
+              "esp_slot mov [ebp-4], esp (sub_494220 shape): writes through frame memory helper");
+        remember("esp_slot_mov_to_ebp_local_494220", res.definition);
+    }
+
+    // 2) Positive (sub_495610 shape):
+    //    sub esp, 1Ch (7 slots); mov ecx, esp; call cdecl_6args (caller cleanup, KeepAll);
+    //    mov ecx, esp; mov [ebp-4], esp; call thiscall
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        constexpr guest_ea kCdecl = 0x00450700u;
+        constexpr guest_ea kThiscall = 0x00450800u;
+        BodyAbiResolution cdecl_abi = make_abi();
+        cdecl_abi.cleanup = abi::CleanupOwner::Caller;
+        for (std::size_t k = 0; k < 6; ++k) {
+            const u32 off = static_cast<u32>(k * 4);
+            BodyStackArg arg{};
+            arg.stack_off = off;
+            arg.width_bits = 32;
+            cdecl_abi.stack_params.push_back(arg);
+            cdecl_abi.stack_offsets.push_back(off);
+        }
+        BodyAbiResolution this_abi = make_abi();
+        this_abi.ecx = true;
+        this_abi.cleanup = abi::CleanupOwner::Callee;
+
+        std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x89, 0xC8,                    // mov eax, ecx (end prologue)
+            0x8D, 0x55, 0xFC,              // lea edx, [ebp-4] (keep [ebp-4] in frame memory)
+            0x83, 0xEC, 0x1C,              // sub esp, 0x1C
+            0x8B, 0xCC,                    // mov ecx, esp (anchor EspSlotAlloc like sub_495610)
+        };
+        append_call(bytes, kCdecl);
+        bytes.insert(bytes.end(), {
+            0x8B, 0xCC,                    // mov ecx, esp
+            0x89, 0x65, 0xFC,              // mov [ebp-4], esp
+        });
+        append_call(bytes, kThiscall);
+        bytes.insert(bytes.end(), {0x89, 0xEC, 0x5D, 0xC3});  // mov esp, ebp; pop ebp; ret
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{kCdecl, &cdecl_abi, false},
+            EmitAbiEntry{kThiscall, &this_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, facts, abi, &idx);
+        const std::string slot_expr = extract_ecx_expr(res.definition);
+        check(res.status == EmitStatus::EmittedAuto &&
+                  !has_spot(res, Reason::FrameRegisterRead) &&
+                  !has(res, "rt::manual_trap"),
+              "esp_slot mov [ebp-4], esp (sub_495610 shape): emits auto across caller-cleanup call");
+        check(!slot_expr.empty() &&
+                  slot_expr.find("frame_buf") != std::string::npos &&
+                  has(res, slot_expr + ");\n"),
+              "esp_slot mov [ebp-4], esp (sub_495610 shape): writes EspSlot guest address matching ecx");
+        remember("esp_slot_mov_to_ebp_local_495610", res.definition);
+    }
+
+    // 3a) Negative fail-closed: no active EspSlot -> frame_register_read
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        const std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20 (prologue only)
+            0x89, 0x65, 0xFC,              // mov [ebp-4], esp
+            0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
+        };
+        const EmitResult res = emit_bytes(bytes, facts, abi);
+        check(has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp-4], esp fail-closed: no active EspSlot keeps frame_register_read");
+    }
+
+    // 3b) Negative fail-closed: non-addr-slot pending top (push eax) -> frame_register_read
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        abi.eax = true;
+        const std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x89, 0xC8,                    // mov eax, ecx (end prologue)
+            0x83, 0xEC, 0x1C,              // sub esp, 0x1C
+            0x50,                          // push eax (top is no longer is_addr_slot)
+            0x89, 0x65, 0xFC,              // mov [ebp-4], esp
+            0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
+        };
+        const EmitResult res = emit_bytes(bytes, facts, abi);
+        check(has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp-4], esp fail-closed: push on top keeps frame_register_read");
+    }
+
+    // 3c) Negative fail-closed (conservative disp < 0): mov [ebp+0Ch], esp stays frame_register_read
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        BodyStackArg a0{};
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1{};
+        a1.stack_off = 4;
+        a1.width_bits = 32;
+        abi.stack_params = {a0, a1};
+        abi.stack_offsets = {0, 4};
+        abi.ecx = true;
+        const std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x89, 0xC8,                    // mov eax, ecx (end prologue)
+            0x83, 0xEC, 0x1C,              // sub esp, 0x1C
+            0x8B, 0xCC,                    // mov ecx, esp
+            0x89, 0x65, 0x0C,              // mov [ebp+0Ch], esp (disp >= 0)
+            0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
+        };
+        const EmitResult res = emit_bytes(bytes, facts, abi);
+        check(has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp+0Ch], esp fail-closed: positive disp keeps frame_register_read");
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18332,6 +18526,7 @@ int main() {
     guard_esp_slot_diamond_join_mov_esp();
     guard_esp_slot_unaligned_sub_esp();
     guard_shrink_wrapped_callee_save_all_paths_agree();
+    guard_esp_slot_mov_to_ebp_local();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
