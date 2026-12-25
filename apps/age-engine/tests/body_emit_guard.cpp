@@ -17473,6 +17473,85 @@ void guard_frameless_ebp_mem_write_save_restore() {
           "frameless ebp mem write: does not clobber save slot");
 }
 
+void guard_zero_slot_st0_surplus() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const guest_ea kHelper = 0x00401100u;
+    const guest_ea kOuter = 0x00401200u;
+
+    BodyAbiResolution helper_abi = make_abi();
+    helper_abi.cleanup = CleanupOwner::Caller;
+    helper_abi.ret_imm_bytes = 0;
+    helper_abi.st0 = true;
+    helper_abi.st0_inputs = 1;
+    helper_abi.return_kind = ReturnKind::U32;
+
+    BodyAbiResolution outer_abi = make_abi();
+    outer_abi.cleanup = CleanupOwner::Callee;
+    outer_abi.ret_imm_bytes = 8;
+    for (u32 k = 0; k < 2; ++k) {
+        BodyStackArg arg;
+        arg.stack_off = k * 4u;
+        arg.width_bits = 32;
+        outer_abi.stack_params.push_back(arg);
+        outer_abi.stack_offsets.push_back(k * 4u);
+    }
+
+    std::vector<EmitAbiEntry> entries;
+    {
+        EmitAbiEntry e;
+        e.ea = kHelper;
+        e.symbol = "fn_helper";
+        e.abi = &helper_abi;
+        entries.push_back(e);
+    }
+    {
+        EmitAbiEntry e;
+        e.ea = kOuter;
+        e.symbol = "fn_outer";
+        e.abi = &outer_abi;
+        entries.push_back(e);
+    }
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries.data(), entries.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+
+    const auto call_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+
+    // Outer push, fldz (st0 depth=1), call 0-slot st0-input helper, push eax,
+    // call 2-slot outer callee.
+    std::vector<u8> code;
+    code.push_back(0x6A);
+    code.push_back(0x2A);  // push 0x2a
+    code.push_back(0xD9);
+    code.push_back(0xEE);  // fldz
+    call_direct(code, kHelper);
+    code.push_back(0x50);  // push eax
+    call_direct(code, kOuter);
+    code.push_back(0xC3);  // ret
+
+    const EmitResult r = emit_bytes(code, frameless, caller, &index);
+    check(r.status == EmitStatus::EmittedAuto,
+          "zero-slot st0 surplus: emitted auto without manual spots");
+    check((r.definition.find("fn_helper") != std::string::npos ||
+           r.definition.find("401100") != std::string::npos) &&
+              (r.definition.find("fn_outer") != std::string::npos ||
+               r.definition.find("401200") != std::string::npos),
+          "zero-slot st0 surplus: both calls emitted");
+    remember("zero-slot st0 surplus", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17580,6 +17659,7 @@ int main() {
     guard_double_return_surplus();
     guard_cross_block_target_mustdef();
     guard_noreturn_direct_call_tail_pending();
+    guard_zero_slot_st0_surplus();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

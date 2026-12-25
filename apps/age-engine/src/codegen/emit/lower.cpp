@@ -15948,7 +15948,9 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             // slots: the x87 result is orthogonal to the integer stack effect
             // (Caller cleanup keeps outer slots, Callee cleanup pops only its
             // own declared slots).
-            const bool kind_ok = !info.abi->st0;
+            const bool kind_ok =
+                !info.abi->st0 ||
+                (gate.slots == 0 && typed_surplus_abi_ok(*info.abi, 0));
             if (!direct_call || !pending_all_32 ||
                 effective_pending > 256 || !kind_ok ||
                 !typed_surplus_abi_ok(*info.abi, gate.slots)) {
