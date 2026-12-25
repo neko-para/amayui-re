@@ -104,8 +104,10 @@ struct BodyStackArg {
     bool read = false;
     bool write = false;
     bool address_taken = false;
-    // True when this 4-byte slot has a >32-bit, unknown-width, or
-    // slot-crossing access. Sub-width accesses inside the slot are confirmed.
+    // True when this 4-byte slot has an unsupported >32-bit (other than an
+    // aligned 64-bit access occupying two complete dword slots), unknown-width,
+    // overlapping, or slot-crossing access. Sub-width accesses inside the slot
+    // are confirmed.
     bool width_unconfirmed = false;
 };
 
@@ -132,7 +134,8 @@ struct BodyAbiFacts {
     u32 stack_span_bytes = 0;
     bool width_unconfirmed = false; // any stack slot not confirmed as 32-bit
     bool fp_stack_arg = false;          // any FP/vector stack access
-    // True when an FP/vector stack access is wider than 32 bits or crosses a
+    // True when an FP/vector stack access is wider than 32 bits (other than
+    // an aligned 64-bit access spanning two complete dword slots) or crosses a
     // 4-byte slot boundary. In-slot 8/16/32-bit FP/vector accesses (e.g.
     // fnstcw/fldcw word access) observe the dword slot and stay confirmed.
     // Only such accesses force type_unconfirmed.
@@ -187,8 +190,10 @@ struct BodyAbiFacts {
     ReturnFacts returns;
 };
 
-// True when a stack argument's type must stay unconfirmed: any >32-bit stack
-// access, or an FP/vector access wider than 32 bits or crossing a 4-byte slot.
+// True when a stack argument's type must stay unconfirmed: an unsupported
+// >32-bit stack access (wider than 64, unconfirmed, or overlapping), or an
+// FP/vector access wider than 32 bits (other than an aligned 64-bit arg) or
+// crossing a 4-byte slot.
 bool body_type_unconfirmed(const BodyAbiFacts& body);
 
 // One direct call site and the explicit ECX/EDX write evidence seen before it,

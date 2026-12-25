@@ -6550,7 +6550,7 @@ void guard_s2c_r2_target_priority() {
         wide.stack_offsets = {0};
         BodyStackArg arg;
         arg.stack_off = 0;
-        arg.width_bits = 64;
+        arg.width_bits = 80;
         wide.stack_params = {arg};
         GuardTargets t;
         t.abs_slots.push_back(EmitAbsSlot{0x00600050u, 0x00402050u});
@@ -6566,7 +6566,7 @@ void guard_s2c_r2_target_priority() {
         check(rec != nullptr &&
                   rec->reason == Reason::IndirectTargetAbiUnavailable &&
                   has_note(rec, "stack argument wider than 32 bits"),
-              "s2c r2 ABI wide stack arg: unavailable");
+              "s2c r2 ABI >64-bit stack arg: unavailable");
     }
     {
         BodyAbiResolution bare = make_abi();
@@ -9329,8 +9329,8 @@ void guard_eh_epilogue_pop_ecx() {
 // 32c) MSVC __SEH_prolog4 / __SEH_epilog4 frame shape. The helper owns the
 // EBP frame; a `mov esp, [ebp-d]` in an unreachable SEH handler block is a
 // local manual spot (frame_modified) while the normal path emits. The same
-// store on a reachable path stays whole-manual fail-closed, and any other
-// stack-base write in an unreachable block is not downgraded.
+// store on a reachable path stays whole-manual fail-closed. Any stack-base
+// write in an unreachable block is dead-block eliminated.
 void guard_seh_prolog4_frame() {
     const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
     const BodyAbiResolution abi = make_abi();
@@ -9385,8 +9385,8 @@ void guard_seh_prolog4_frame() {
     check(reachable.detail.find("0x0040100C") != std::string::npos,
           "seh prolog4: reachable failure detail names the mov esp EA");
 
-    // Negative: another stack-base write in an unreachable block is not the
-    // recognized handler restore and must stay whole-manual.
+    // An unreachable stack-base write (mov ebp,eax) is dead-block eliminated
+    // and does not fail the function with frame_modified.
     const EmitResult other_write = emit_bytes(bytes_of({
         0x6A, 0x08,
         0x68, 0x10, 0x20, 0x30, 0x40,
@@ -9395,10 +9395,12 @@ void guard_seh_prolog4_frame() {
         0x89, 0xC5,                    // unreachable: mov ebp, eax
         0xC3,                          // ret
     }), eh, abi);
-    check(other_write.status == EmitStatus::ManualFunction &&
-              other_write.whole_reason.has_value() &&
-              *other_write.whole_reason == Reason::FrameModified,
-          "seh prolog4: unreachable mov ebp stays whole frame_modified");
+    check(other_write.status == EmitStatus::EmittedAuto &&
+              other_write.spots.empty() &&
+              !other_write.whole_reason.has_value() &&
+              other_write.definition.find("manual_trap") ==
+                  std::string::npos,
+          "seh prolog4: unreachable mov ebp is dead-block eliminated");
 }
 
 // 32d) MSVC __EH_prolog3* / __EH_epilog3* frame shape. The entry is
@@ -14128,13 +14130,13 @@ void guard_caller_sparse_stack_slots_call_gate() {
               "caller slots gate: manual sparse call stays gated as sparse");
     }
 
-    // A wide FP argument leaves type_unconfirmed set: the resolution keeps its
-    // sparse {4} list and the call gate does not emit a live call.
+    // An 80-bit FP argument leaves type_unconfirmed set: the resolution keeps
+    // its sparse {4} list and the call gate does not emit a live call.
     {
         BodyFunctionScan body;
-        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDD, 0x45, 0x0C, 0x5D, 0xC3}),
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDB, 0x6D, 0x0C, 0x5D, 0xC3}),
                    &body),
-              "caller slots gate: wide FP body scans");
+              "caller slots gate: 80-bit FP body scans");
         BodyRegCompletion completion;
         BodyAbiResolution abi =
             resolve_body_abi(body.abi, completion, nullptr, true, true);
@@ -16248,6 +16250,281 @@ void guard_pending_esp_alias_and_reserve() {
     }
 }
 
+// 37c) A confirmed aligned 64-bit stack parameter consumes two dword slots.
+// The caller's two adjacent 32-bit pending pushes are merged into the
+// uint64_t argument in the same low/high order as the rendered prototype.
+// Unaligned 64-bit and 80-bit observations stay fail-closed.
+void guard_aligned_64_stack_arg_call_gate() {
+    const auto scan = [](const std::vector<u8>& bytes, BodyFunctionScan* out) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(bytes.size());
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull_base_ea = kEntry;
+        input.hull = std::span<const u8>(bytes.data(), bytes.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        std::string error;
+        return scan_body_function(input, out, &error);
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE8);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const BodyAbiFacts caller_facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller_abi = make_abi();
+
+    // Positive: fld qword [ebp+8] body -> arg0 is uint64_t at offsets 0,4.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC3}),
+                   &body),
+              "64-bit stack arg: aligned fld qword body scans");
+        check(body.abi.stack_args.size() == 1 &&
+                  body.abi.stack_args[0].width_bits == 64 &&
+                  !body.abi.stack_args[0].width_unconfirmed,
+              "64-bit stack arg: body keeps one confirmed width-64 arg");
+        BodyRegCompletion completion;
+        const BodyAbiResolution callee_abi = resolve_body_abi(
+            body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated && !callee_abi.width_unconfirmed &&
+                  !callee_abi.type_unconfirmed &&
+                  callee_abi.stack_offsets == std::vector<u32>({0, 4}) &&
+                  callee_abi.stack_params.size() == 1 &&
+                  callee_abi.stack_params[0].width_bits == 64,
+              "64-bit stack arg: resolution spans two dword slots");
+        EmitAbiEntry entries[] = {{0x00435200u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        // push high dword, push low dword: low sits at [esp].
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x00435200u);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "64-bit stack arg call");
+        check(r.incompatible.empty(),
+              "64-bit stack arg call: no incompatible row");
+        check(r.definition.find(
+                  "((static_cast<std::uint64_t>(p0) << 32) | "
+                  "static_cast<std::uint64_t>(p1))") != std::string::npos,
+              "64-bit stack arg call: adjacent pushes merge into uint64_t");
+        check(r.definition.find("guest_fn_00435200(((static_cast<std::uint64_t>"
+                                "(p0) << 32) | static_cast<std::uint64_t>(p1)))") !=
+                  std::string::npos,
+              "64-bit stack arg call: one uint64_t argument is passed");
+        remember("64-bit stack arg call", r.definition);
+    }
+
+    // Negative: an unaligned qword stays width/type-unconfirmed and gates.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDD, 0x45, 0x09, 0x5D, 0xC3}),
+                   &body),
+              "64-bit stack arg: unaligned qword body scans");
+        BodyRegCompletion completion;
+        const BodyAbiResolution callee_abi = resolve_body_abi(
+            body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated && callee_abi.width_unconfirmed &&
+                  callee_abi.type_unconfirmed,
+              "64-bit stack arg: unaligned qword stays unconfirmed");
+        EmitAbiEntry entries[] = {{0x00435210u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x00435210u);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, caller_facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_00435210") == std::string::npos,
+              "64-bit stack arg: unaligned qword call is not live");
+        check(!r.incompatible.empty() &&
+                  r.incompatible[0].detail.find("wider than 32 bits") !=
+                      std::string::npos,
+              "64-bit stack arg: unaligned qword stays gated as a wide arg");
+    }
+
+    // Negative: an 80-bit x87 stack argument is still wider than supported
+    // and gates with the old wider-than-32-bits detail.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDB, 0x6D, 0x08, 0x5D, 0xC3}),
+                   &body),
+              "64-bit stack arg: 80-bit tbyte body scans");
+        BodyRegCompletion completion;
+        const BodyAbiResolution callee_abi = resolve_body_abi(
+            body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated && callee_abi.width_unconfirmed &&
+                  callee_abi.type_unconfirmed,
+              "64-bit stack arg: 80-bit tbyte stays unconfirmed");
+        EmitAbiEntry entries[] = {{0x00435220u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x00435220u);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, caller_facts, caller_abi, &index);
+        bool wider_gated = false;
+        for (const IncompatibleCall& call : r.incompatible) {
+            if (call.detail.find("wider than 32 bits") != std::string::npos) {
+                wider_gated = true;
+            }
+        }
+        check(r.definition.find("= guest_fn_00435220") == std::string::npos &&
+                  wider_gated,
+              "64-bit stack arg: 80-bit call stays gated");
+    }
+}
+
+// 37d) Caller-cleanup residual slots: a later same-block [esp+disp] write to
+// the retired top slot reactivates it as an active pending argument. Unwritten
+// residual slots must not become arguments by themselves.
+void guard_caller_cleanup_residual_reuse() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto make_callee = [&](u32 slots, CleanupOwner cleanup, u16 ret_imm) {
+        BodyAbiResolution abi = make_abi();
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        for (u32 k = 0; k < slots; ++k) {
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+            abi.stack_offsets.push_back(k * 4u);
+        }
+        return abi;
+    };
+    const BodyAbiResolution cdecl1 =
+        make_callee(1, CleanupOwner::Caller, 0);
+    const BodyAbiResolution cdecl2 =
+        make_callee(2, CleanupOwner::Caller, 0);
+    const BodyAbiResolution stdcall2 =
+        make_callee(2, CleanupOwner::Callee, 8);
+    const BodyAbiResolution stdcall3 =
+        make_callee(3, CleanupOwner::Callee, 12);
+    const guest_ea kCdecl1 = 0x00401100u;
+    const guest_ea kCdecl2 = 0x00401200u;
+    const guest_ea kStdcall2 = 0x00402200u;
+    const guest_ea kStdcall3 = 0x00402300u;
+    const auto append_call = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    EmitAbiEntry entries[] = {
+        {kCdecl1, &cdecl1, false},
+        {kCdecl2, &cdecl2, false},
+        {kStdcall2, &stdcall2, false},
+        {kStdcall3, &stdcall3, false},
+    };
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries, 4);
+    const auto emit_reuse = [&](const std::vector<u8>& code) {
+        return emit_bytes(code, facts, caller, &index);
+    };
+
+    // push eax(arg); call cdecl1; mov [esp],0x22; push 0x33; call stdcall2.
+    {
+        std::vector<u8> full = {0x6A, 0x11};
+        append_call(full, kCdecl1);
+        full.insert(full.end(),
+                    {0xC7, 0x04, 0x24, 0x22, 0x00, 0x00, 0x00, 0x6A, 0x33});
+        append_call(full, kStdcall2);
+        full.push_back(0xC3);
+        const EmitResult r = emit_reuse(full);
+        require_no_manual(r, "caller-cleanup residual mov imm reuse");
+        check(r.incompatible.empty(),
+              "caller-cleanup residual mov imm reuse: no incompatible row");
+        check(r.definition.find("std::uint32_t prw_") != std::string::npos,
+              "caller-cleanup residual mov imm reuse: reuse value declared");
+        check(r.definition.find("= guest_fn_00402200(p1, prw_") !=
+                  std::string::npos,
+              "caller-cleanup residual mov imm reuse: written slot becomes "
+              "the second argument");
+        remember("caller-cleanup residual mov imm reuse", r.definition);
+    }
+
+    // Negative: the residual slot is never written, so the next call sees one
+    // pending argument instead of two. The retired slot is not surplus.
+    {
+        std::vector<u8> code = {0x6A, 0x11};
+        append_call(code, kCdecl1);
+        code.push_back(0x6A);
+        code.push_back(0x33);
+        append_call(code, kStdcall2);
+        code.push_back(0xC3);
+        const EmitResult r = emit_reuse(code);
+        check(r.definition.find("= guest_fn_00402200") == std::string::npos,
+              "caller-cleanup residual unwritten: call is not live");
+        bool missing = false;
+        for (const IncompatibleCall& call : r.incompatible) {
+            if (call.detail.find("pending stack args 1 != declared slots 2") !=
+                std::string::npos) {
+                missing = true;
+            }
+        }
+        check(missing,
+              "caller-cleanup residual unwritten: retired slot is not a "
+              "next-call argument/surplus");
+    }
+
+    // fstp dword [esp] writes one residual 32-bit slot.
+    {
+        std::vector<u8> code = {0x6A, 0x11};
+        append_call(code, kCdecl1);
+        code.insert(code.end(), {0xD9, 0xE8, 0xD9, 0x1C, 0x24, 0x6A, 0x33});
+        append_call(code, kStdcall2);
+        code.push_back(0xC3);
+        const EmitResult r = emit_reuse(code);
+        require_no_manual(r, "caller-cleanup residual fstp dword reuse");
+        check(r.definition.find(
+                  "prw_") != std::string::npos &&
+                  r.definition.find(
+                      " = std::bit_cast<std::uint32_t>(static_cast<float>("
+                      "fp0));") != std::string::npos,
+              "caller-cleanup residual fstp dword reuse: x87 store writes the "
+              "reused slot");
+        check(r.definition.find("= guest_fn_00402200(p1, prw_") !=
+                  std::string::npos,
+              "caller-cleanup residual fstp dword reuse: slot is passed");
+        remember("caller-cleanup residual fstp dword reuse", r.definition);
+    }
+
+    // fstp qword [esp] writes both residual slots of a two-slot cdecl call.
+    {
+        std::vector<u8> code = {0x6A, 0x11, 0x6A, 0x22};
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0xD9, 0xE8, 0xDD, 0x1C, 0x24, 0x6A, 0x33});
+        append_call(code, kStdcall3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_reuse(code);
+        require_no_manual(r, "caller-cleanup residual fstp qword reuse");
+        check(r.definition.find("= guest_fn_00402300(p2, prw_") !=
+                  std::string::npos,
+              "caller-cleanup residual fstp qword reuse: both slots are "
+              "passed");
+        remember("caller-cleanup residual fstp qword reuse", r.definition);
+    }
+}
+
 }  // namespace
 
 // 32b-y) Per-block x87 height dataflow: a step failure in one block taints
@@ -16781,6 +17058,8 @@ int main() {
     guard_frameless_esp_entry_args();
     guard_tail_entry_stack_forward();
     guard_pending_esp_alias_and_reserve();
+    guard_aligned_64_stack_arg_call_gate();
+    guard_caller_cleanup_residual_reuse();
     guard_switch_jump_tables();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {

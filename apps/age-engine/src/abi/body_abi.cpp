@@ -1250,6 +1250,11 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     std::vector<u8> use_masks(insns.size(), 0);
     std::vector<u8> def_masks(insns.size(), 0);
     std::vector<u8> explicit_write_masks(insns.size(), 0);
+    struct StackAccess {
+        u32 byte_off = 0;
+        u32 width_bits = 0;
+    };
+    std::vector<StackAccess> stack_accesses;
     // Full 32-bit definitions used by must-defined/shape analyses. Unlike
     // def_masks (which include CALL clobbers for liveness), a CALL never
     // defines EAX/EDX here; 8/16-bit partial writes never count as definitions.
@@ -1293,16 +1298,23 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                 // A stack argument is one 4-byte slot. An 8/16-bit access
                 // wholly inside that slot is a valid observation of the slot,
                 // not evidence that the parameter is narrower (or wider) than
-                // a dword. Keep fail-closed for >32-bit, unknown-width, or
-                // slot-crossing accesses.
+                // a dword. A 64-bit access aligned to a dword boundary may
+                // occupy two complete dword slots; overlapping accesses in
+                // that 8-byte interval are rejected below. Other >32-bit,
+                // unaligned, unknown-width, or slot-crossing accesses stay
+                // fail-closed.
+                const bool aligned_wide64 =
+                    operand.width_bits == 64 && byte_in_slot == 0;
                 const bool known_slot_access =
                     operand.width_bits == 8 || operand.width_bits == 16 ||
-                    operand.width_bits == 32;
+                    operand.width_bits == 32 || aligned_wide64;
                 const u32 access_bytes = operand.width_bits / 8u;
                 if (!known_slot_access ||
-                    byte_in_slot + access_bytes > 4u) {
+                    (!aligned_wide64 && byte_in_slot + access_bytes > 4u)) {
                     arg.width_unconfirmed = true;
                 }
+                stack_accesses.push_back(
+                    {aligned + byte_in_slot, operand.width_bits});
                 if (operand.width_bits > 32) {
                     facts.wide_stack_arg = true;
                 }
@@ -1312,8 +1324,11 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                     // (including a 16-bit fnstcw/fldcw word access at an even
                     // sub-offset) observes that dword slot; only >32-bit
                     // accesses and slot-crossing accesses stay fail-closed.
-                    if (operand.width_bits > 32 ||
-                        byte_in_slot + access_bytes > 4u) {
+                    // An aligned 64-bit access spans two complete dword slots
+                    // and is confirmed once its 8-byte interval has no
+                    // conflicting/overlapping access.
+                    if ((operand.width_bits > 32 && !aligned_wide64) ||
+                        (!aligned_wide64 && byte_in_slot + access_bytes > 4u)) {
                         facts.fp_stack_arg_unconfirmed = true;
                     }
                 }
@@ -1563,6 +1578,24 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     facts.edx_param = (entry_live & kBitEdx) != 0;
     facts.other_reg_mask = static_cast<u8>(entry_live & kOtherRegMask);
     facts.other_reg_param = facts.other_reg_mask != 0;
+
+    // An aligned 64-bit stack access is allowed only when its complete 8-byte
+    // interval is itself the only observed access: no narrower/other-width
+    // access may overlap either dword slot. Repeated 64-bit accesses at the
+    // same start offset are the same parameter (e.g. a load followed by a
+    // store). Any conflict re-marks the argument width-unconfirmed.
+    for (auto& [offset, arg] : stack_map) {
+        (void)offset;
+        if (arg.width_bits != 64) continue;
+        for (const StackAccess& access : stack_accesses) {
+            const u32 begin = access.byte_off;
+            const u32 end = begin + access.width_bits / 8u;
+            if (end <= arg.stack_off || begin >= arg.stack_off + 8u) continue;
+            if (begin == arg.stack_off && access.width_bits == 64) continue;
+            arg.width_unconfirmed = true;
+            break;
+        }
+    }
 
     facts.width_unconfirmed = false;
     for (const auto& [offset, arg] : stack_map) {
@@ -2591,10 +2624,16 @@ const ManualAbiSignature* find_manual_signature(
 
 namespace {
 
+u32 stack_arg_dword_slots(const BodyStackArg& param) {
+    const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
+    return width <= 32u ? 1u : (width + 31u) / 32u;
+}
+
 // A confirmed auto-inferred Callee `ret imm` owns `ret_imm_bytes / 4` stack
 // slots even when the body never touches some of them. Complete the sparse
-// observed slot list only when every observed slot is a confirmed 32-bit,
-// aligned slot inside the cleanup span; manual overrides and unconfirmed
+// observed slot list only when every observed slot is a confirmed aligned
+// 8/16/32-bit slot (or an aligned 64-bit slot occupying two complete dword
+// slots) inside the cleanup span; manual overrides and unconfirmed
 // widths/types keep their sparse list untouched.
 void complete_callee_stack_slots(BodyAbiResolution& resolution) {
     if (!resolution.generated || resolution.manual) return;
@@ -2607,23 +2646,30 @@ void complete_callee_stack_slots(BodyAbiResolution& resolution) {
     for (const u32 off : resolution.stack_offsets) {
         if (off % 4 != 0 || off >= resolution.ret_imm_bytes) return;
     }
+    std::vector<u32> covered;
     for (const BodyStackArg& param : resolution.stack_params) {
         const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
         const bool known_slot_width =
-            width == 8 || width == 16 || width == 32;
+            width == 8 || width == 16 || width == 32 || width == 64;
         if (param.width_unconfirmed || !known_slot_width ||
             param.stack_off % 4 != 0 ||
             param.stack_off >= resolution.ret_imm_bytes) {
             return;
         }
-    }
-    for (u32 off = 0; off < resolution.ret_imm_bytes; off += 4) {
-        if (std::find(resolution.stack_offsets.begin(),
-                      resolution.stack_offsets.end(),
-                      off) != resolution.stack_offsets.end()) {
-            continue;
+        for (u32 q = 0; q < stack_arg_dword_slots(param); ++q) {
+            const u32 off = param.stack_off + q * 4u;
+            if (off >= resolution.ret_imm_bytes) return;
+            covered.push_back(off);
         }
-        resolution.stack_offsets.push_back(off);
+    }
+    const auto has_off = [](const std::vector<u32>& list, u32 off) {
+        return std::find(list.begin(), list.end(), off) != list.end();
+    };
+    for (u32 off = 0; off < resolution.ret_imm_bytes; off += 4) {
+        if (!has_off(resolution.stack_offsets, off)) {
+            resolution.stack_offsets.push_back(off);
+        }
+        if (has_off(covered, off)) continue;
         BodyStackArg param;
         param.stack_off = off;
         param.ebp_disp = 8u + off;
@@ -2652,10 +2698,10 @@ void complete_callee_stack_slots(BodyAbiResolution& resolution) {
 // A confirmed auto-inferred Caller-cleanup body still owns a contiguous run of
 // caller-pushed dword arguments: the body only mentions the slots it reads or
 // writes, so a sparse observed set such as {4} or {0,4,12} means the call site
-// pushes every slot from 0 through the highest observed offset. Fill the missing
-// slots with unaccessed 32-bit placeholders only for a confirmed aligned/narrow
-// auto Caller shape; manual overrides, unconfirmed widths/types, unaligned
-// offsets and wide arguments keep their sparse list untouched.
+// pushes every slot from 0 through the highest observed end offset. Fill the
+// missing slots with unaccessed 32-bit placeholders only for a confirmed
+// aligned/narrow auto Caller shape; manual overrides, unconfirmed widths/types,
+// unaligned offsets and wider arguments keep their sparse list untouched.
 void complete_caller_sparse_stack_slots(BodyAbiResolution& resolution) {
     if (!resolution.generated || resolution.manual) return;
     if (resolution.cleanup != CleanupOwner::Caller) return;
@@ -2664,26 +2710,33 @@ void complete_caller_sparse_stack_slots(BodyAbiResolution& resolution) {
     for (const u32 off : resolution.stack_offsets) {
         if (off % 4 != 0) return;
     }
-    u32 max_off = 0;
+    u32 max_end = 0;
     for (const u32 off : resolution.stack_offsets) {
-        if (off > max_off) max_off = off;
+        max_end = std::max(max_end, off + 4u);
     }
+    std::vector<u32> covered;
     for (const BodyStackArg& param : resolution.stack_params) {
         const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
         const bool known_slot_width =
-            width == 8 || width == 16 || width == 32;
+            width == 8 || width == 16 || width == 32 || width == 64;
         if (param.width_unconfirmed || !known_slot_width ||
-            param.stack_off % 4 != 0 || param.stack_off > max_off) {
+            param.stack_off % 4 != 0) {
             return;
         }
-    }
-    for (u32 off = 0; off <= max_off; off += 4) {
-        if (std::find(resolution.stack_offsets.begin(),
-                      resolution.stack_offsets.end(),
-                      off) != resolution.stack_offsets.end()) {
-            continue;
+        for (u32 q = 0; q < stack_arg_dword_slots(param); ++q) {
+            covered.push_back(param.stack_off + q * 4u);
         }
-        resolution.stack_offsets.push_back(off);
+        max_end = std::max(max_end, param.stack_off +
+                                        stack_arg_dword_slots(param) * 4u);
+    }
+    const auto has_off = [](const std::vector<u32>& list, u32 off) {
+        return std::find(list.begin(), list.end(), off) != list.end();
+    };
+    for (u32 off = 0; off < max_end; off += 4) {
+        if (!has_off(resolution.stack_offsets, off)) {
+            resolution.stack_offsets.push_back(off);
+        }
+        if (has_off(covered, off)) continue;
         BodyStackArg param;
         param.stack_off = off;
         param.ebp_disp = 8u + off;
@@ -2712,7 +2765,18 @@ void complete_caller_sparse_stack_slots(BodyAbiResolution& resolution) {
 }  // namespace
 
 bool body_type_unconfirmed(const BodyAbiFacts& body) {
-    return body.fp_stack_arg_unconfirmed || body.wide_stack_arg;
+    if (body.fp_stack_arg_unconfirmed) return true;
+    if (!body.wide_stack_arg) return false;
+    // A confirmed aligned 64-bit stack argument is rendered as uint64_t and
+    // occupies two complete dword slots. Everything wider (80/128-bit) or any
+    // width-unconfirmed 64-bit observation stays type-unconfirmed.
+    for (const BodyStackArg& arg : body.stack_args) {
+        if (arg.width_bits > 32 &&
+            !(arg.width_bits == 64 && !arg.width_unconfirmed)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
