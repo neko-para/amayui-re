@@ -5970,15 +5970,47 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                               const std::vector<ShrinkSlot>& in_s,
                               bool record) -> std::vector<ShrinkSlot> {
         std::vector<ShrinkSlot> s = in_s;
+        std::size_t tentative_top_words = 0;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
-            if (states_[i].structural || states_[i].structural_noop) continue;
+            if (states_[i].structural || states_[i].structural_noop) {
+                std::size_t add_words = 0;
+                if (states_[i].structural && states_[i].clears_pending &&
+                    plain_add_esp_cleanup_delta(insns_[i], &add_words)) {
+                    if (tentative_top_words > 0) {
+                        const std::size_t skip =
+                            std::min(add_words, tentative_top_words);
+                        tentative_top_words -= skip;
+                        add_words -= skip;
+                    }
+                    if (add_words > 0) {
+                        bool ok = add_words <= s.size();
+                        if (ok) {
+                            for (std::size_t k = 0; k < add_words; ++k) {
+                                if (s[s.size() - 1 - k].valid) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ok) {
+                            s.resize(s.size() - add_words);
+                        } else {
+                            s.clear();
+                            tentative_top_words = 0;
+                        }
+                    }
+                }
+                continue;
+            }
             if (states_[i].manual_pre) {
                 s.clear();
+                tentative_top_words = 0;
                 continue;
             }
             const DecodedInsn& insn = insns_[i];
             u8 reg = 0xFF;
             if (is_plain_r32_push_local(insn, &reg)) {
+                tentative_top_words = 0;
                 if (is_callee_saved_gpr(reg)) {
                     s.push_back(ShrinkSlot{true, i, reg});
                 } else {
@@ -5987,6 +6019,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                 continue;
             }
             if (insn.op == Op::Push) {
+                tentative_top_words = 0;
                 s.push_back(ShrinkSlot{false, i, 0xFF});
                 continue;
             }
@@ -6033,6 +6066,13 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                 } else {
                     bool followed_by_add_esp = false;
                     for (std::size_t k = i + 1; k < blocks_[b].end; ++k) {
+                        std::size_t next_add_words = 0;
+                        if (plain_add_esp_cleanup_delta(insns_[k],
+                                                        &next_add_words) &&
+                            next_add_words > 0) {
+                            followed_by_add_esp = true;
+                            break;
+                        }
                         if (states_[k].structural ||
                             states_[k].structural_noop) {
                             continue;
@@ -6040,13 +6080,6 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                         if (insns_[k].op == Op::Call ||
                             insns_[k].op == Op::Push ||
                             insns_[k].op == Op::Pop) {
-                            break;
-                        }
-                        std::size_t next_add_words = 0;
-                        if (plain_add_esp_cleanup_delta(insns_[k],
-                                                        &next_add_words) &&
-                            next_add_words > 0) {
-                            followed_by_add_esp = true;
                             break;
                         }
                     }
@@ -6085,11 +6118,14 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                                     TargetAbiSource::CallSiteInfer &&
                                 plan.stack_args <= unconsumed_pushes) {
                                 s.resize(s.size() - plan.stack_args);
+                                tentative_top_words += plan.stack_args;
                             } else {
                                 s.clear();
+                                tentative_top_words = 0;
                             }
                         } else {
                             s.clear();
+                            tentative_top_words = 0;
                         }
                     }
                 }
@@ -6097,6 +6133,13 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
             }
             std::size_t add_words = 0;
             if (plain_add_esp_cleanup_delta(insn, &add_words)) {
+                if (tentative_top_words > 0) {
+                    const std::size_t skip =
+                        std::min(add_words, tentative_top_words);
+                    tentative_top_words -= skip;
+                    add_words -= skip;
+                    if (add_words == 0) continue;
+                }
                 bool ok = add_words <= s.size();
                 if (ok) {
                     for (std::size_t k = 0; k < add_words; ++k) {
@@ -6110,6 +6153,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                     s.resize(s.size() - add_words);
                 } else {
                     s.clear();
+                    tentative_top_words = 0;
                 }
                 continue;
             }
@@ -6707,7 +6751,35 @@ void Lowerer::recover_save_pairs_by_token() {
                     // pop for candidates that relied on this relaxation, so
                     // a never-rewritten entry-value argument push stays
                     // rejected.
-                    st.d = 0;
+                    bool followed_by_add_esp = false;
+                    const std::size_t blk = insn_block_[idx];
+                    if (blk < blocks_.size()) {
+                        for (std::size_t k = idx + 1; k < blocks_[blk].end;
+                             ++k) {
+                            const DecodedInsn& next = insns_[k];
+                            std::size_t add_words = 0;
+                            if (plain_add_esp_cleanup_delta(next,
+                                                            &add_words) &&
+                                add_words > 0) {
+                                followed_by_add_esp = true;
+                                break;
+                            }
+                            if (states_[k].structural ||
+                                states_[k].structural_noop) {
+                                continue;
+                            }
+                            if (next.op == Op::Call || next.op == Op::Push ||
+                                next.op == Op::Pop || next.op == Op::Jmp ||
+                                next.op == Op::Jcc || next.op == Op::Ret ||
+                                next.op == Op::Leave ||
+                                next.branch != BranchKind::None ||
+                                (next.visible_gpr_write_mask & gpr_bit(4)) !=
+                                    0) {
+                                break;
+                            }
+                        }
+                    }
+                    if (!followed_by_add_esp) st.d = 0;
                 }
                 if (!states_[idx].structural_noop &&
                     (insn.gpr_write_mask & reg_bit) != 0) {
@@ -14259,9 +14331,21 @@ void Lowerer::compute_push_usage() {
     // the caller must then clear both stacks (fail closed).
     const auto consume_add_esp =
         [&](const DecodedInsn& insn, std::vector<PendingRef>& pending,
-            std::vector<CleanupSlot>& cleanup, std::size_t* pending_take) {
+            std::vector<CleanupSlot>& cleanup,
+            std::size_t* tentative_top_words, std::size_t* pending_take) {
             std::size_t words = 0;
             if (!plain_add_esp_cleanup_delta(insn, &words)) return false;
+            if (tentative_top_words != nullptr && *tentative_top_words > 0) {
+                const std::size_t cleanup_first = std::min(
+                    {words, *tentative_top_words, cleanup.size()});
+                cleanup.resize(cleanup.size() - cleanup_first);
+                *tentative_top_words -= cleanup_first;
+                words -= cleanup_first;
+                if (words == 0) {
+                    if (pending_take != nullptr) *pending_take = 0;
+                    return true;
+                }
+            }
             const std::size_t total_pending = pending.size();
             std::size_t take = words;
             if (take < total_pending) {
@@ -14409,22 +14493,27 @@ void Lowerer::compute_push_usage() {
                 }
                 esp_alloc_in_[b] = esp_in;
                 std::vector<ActiveEspAlloc> active_esp_allocs = esp_in;
+                std::size_t tentative_top_words = 0;
                 for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
                      ++i) {
                     if (states_[i].structural) {
                         const auto sub_it = esp_slot_by_sub_.find(i);
                         if (sub_it != esp_slot_by_sub_.end()) {
                             append_esp_slot_refs(pending, sub_it->second);
+                            tentative_top_words = 0;
                         } else if (states_[i].clears_pending) {
                             std::size_t take = 0;
                             if (!consume_add_esp(insns_[i], pending, cleanup,
+                                                 &tentative_top_words,
                                                  &take)) {
                                 pending.clear();
                                 cleanup.clear();
+                                tentative_top_words = 0;
                             }
                         }
                         if (states_[i].reserve_slots > 0) {
                             append_reserve_refs(pending, i);
+                            tentative_top_words = 0;
                         }
                         continue;
                     }
@@ -14432,6 +14521,7 @@ void Lowerer::compute_push_usage() {
                     const DecodedInsn& insn = insns_[i];
                     if (insn.op == Op::Push) {
                         pending.push_back(pending_ref_from_push(i));
+                        tentative_top_words = 0;
                         if (!active_esp_allocs.empty()) {
                             ++active_esp_allocs.back().push_after;
                         }
@@ -14447,6 +14537,7 @@ void Lowerer::compute_push_usage() {
                         }
                         if (states_[i].manual_pre) {
                             cleanup.clear();
+                            tentative_top_words = 0;
                             continue;
                         }
                         if (!pending.empty()) {
@@ -14455,10 +14546,18 @@ void Lowerer::compute_push_usage() {
                             }
                             continue;
                         }
+                        const std::size_t before = cleanup.size();
                         consume_cleanup_pop(i, insn, cleanup, false);
+                        if (cleanup.size() < before &&
+                            tentative_top_words > 0) {
+                            --tentative_top_words;
+                        }
                         continue;
                     }
-                    if (states_[i].manual_pre) cleanup.clear();
+                    if (states_[i].manual_pre) {
+                        cleanup.clear();
+                        tentative_top_words = 0;
+                    }
                     if (insn.op == Op::Call) {
                         if (insn.branch != BranchKind::Direct) {
                             const IndirectPlan plan =
@@ -14468,6 +14567,7 @@ void Lowerer::compute_push_usage() {
                             if (!plan.live) {
                                 cleanup.clear();
                                 pending.clear();
+                                tentative_top_words = 0;
                                 continue;
                             }
                             const std::size_t take = std::min<std::size_t>(
@@ -14479,15 +14579,20 @@ void Lowerer::compute_push_usage() {
                                     slot.push_index = pending[k].push_index;
                                     cleanup.push_back(slot);
                                 }
+                                tentative_top_words = 0;
                             } else if (indirect_tentative_cleanup(i, plan)) {
                                 append_tentative_cleanup(pending, take,
                                                          cleanup);
+                                tentative_top_words += take;
+                            } else {
+                                tentative_top_words = 0;
                             }
                             for (std::size_t k = 0; k < take; ++k) {
                                 pending.pop_back();
                             }
                             continue;
                         }
+                        tentative_top_words = 0;
                         CallGate gate;
                         if (!states_[i].manual_pre) {
                             const guest_ea target =
@@ -14662,6 +14767,7 @@ void Lowerer::compute_push_usage() {
         // Incoming slots were joined from all reachable predecessors; local
         // ones are created below by a live direct caller-cleanup call.
         std::vector<CleanupSlot> cleanup;
+        std::size_t tentative_top_words = 0;
         if (b < cleanup_in.size()) {
             cleanup = cleanup_in[b];
             for (CleanupSlot& slot : cleanup) slot.incoming = true;
@@ -14671,20 +14777,23 @@ void Lowerer::compute_push_usage() {
                 if (states_[i].clears_pending) {
                     std::size_t take = 0;
                     if (consume_add_esp(insns_[i], pending, cleanup,
-                                        &take)) {
+                                        &tentative_top_words, &take)) {
                         esp_cleanup_ok_[i] = true;
                         esp_pending_take_[i] = take;
                     } else {
                         pending.clear();
                         cleanup.clear();
+                        tentative_top_words = 0;
                     }
                 }
                 if (states_[i].reserve_slots > 0) {
                     append_reserve_refs(pending, i);
+                    tentative_top_words = 0;
                 }
                 const auto esp_it = esp_slot_by_sub_.find(i);
                 if (esp_it != esp_slot_by_sub_.end()) {
                     append_esp_slot_refs(pending, esp_it->second);
+                    tentative_top_words = 0;
                 }
                 continue;
             }
@@ -14702,12 +14811,14 @@ void Lowerer::compute_push_usage() {
             }
             if (insn.op == Op::Push) {
                 pending.push_back(pending_ref_from_push(i));
+                tentative_top_words = 0;
                 continue;
             }
             if (insn.op == Op::Pop) {
                 // P1.9: manual non-call pops keep pending.
                 if (states_[i].manual_pre) {
                     cleanup.clear();
+                    tentative_top_words = 0;
                     continue;
                 }
                 if (!pending.empty()) {
@@ -14718,10 +14829,17 @@ void Lowerer::compute_push_usage() {
                 // A live direct caller-cleanup call leaves its consumed
                 // stack slots in the pending order; each following plain
                 // `pop r32` takes one from the top.
+                const std::size_t before = cleanup.size();
                 consume_cleanup_pop(i, insn, cleanup, true);
+                if (cleanup.size() < before && tentative_top_words > 0) {
+                    --tentative_top_words;
+                }
                 continue;
             }
-            if (states_[i].manual_pre) cleanup.clear();
+            if (states_[i].manual_pre) {
+                cleanup.clear();
+                tentative_top_words = 0;
+            }
             if (insn.op == Op::Call) {
                 if (insn.branch != BranchKind::Direct) {
                     const IndirectPlan plan =
@@ -14740,8 +14858,12 @@ void Lowerer::compute_push_usage() {
                                 slot.push_index = pending[k].push_index;
                                 cleanup.push_back(slot);
                             }
+                            tentative_top_words = 0;
                         } else if (indirect_tentative_cleanup(i, plan)) {
                             append_tentative_cleanup(pending, take, cleanup);
+                            tentative_top_words += take;
+                        } else {
+                            tentative_top_words = 0;
                         }
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
@@ -14749,9 +14871,11 @@ void Lowerer::compute_push_usage() {
                     } else {
                         cleanup.clear();
                         pending.clear();
+                        tentative_top_words = 0;
                     }
                     continue;
                 }
+                tentative_top_words = 0;
                 CallGate gate;
                 if (!states_[i].manual_pre) {
                     const guest_ea target =
@@ -16107,7 +16231,50 @@ CallSiteSignature Lowerer::infer_call_site_signature(
              "signature conflict at target slot " + hex_ea(abs_target)});
     }
     const std::size_t arg_window = non_save_pending_count(pending);
-    for (std::size_t k = 0; k < arg_window; ++k) {
+    std::size_t effective_stack_args = arg_window;
+    if (!tail_jump && arg_window > 0) {
+        std::size_t cleanup_words = 0;
+        bool has_cleanup = false;
+        const std::size_t block_end = blocks_[block].end;
+        for (std::size_t j = index + 1; j < block_end; ++j) {
+            if (j < is_branch_target_.size() && is_branch_target_[j]) break;
+            if (j < states_.size() && states_[j].manual_pre) break;
+            const DecodedInsn& next = insns_[j];
+            if (plain_add_esp_cleanup_delta(next, &cleanup_words)) {
+                has_cleanup = true;
+                break;
+            }
+            if (j < states_.size() &&
+                (states_[j].clears_pending || states_[j].reserve_slots > 0)) {
+                break;
+            }
+            if (next.op == Op::Call || next.op == Op::Jmp ||
+                next.op == Op::Jcc || next.op == Op::Ret ||
+                next.op == Op::Push || next.op == Op::Pop ||
+                next.op == Op::Leave ||
+                next.branch != BranchKind::None ||
+                (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
+                break;
+            }
+        }
+        if (!has_cleanup) {
+            ambiguous.push_back(
+                {Reason::IndirectSignatureAmbiguous,
+                 "missing same-block add esp cleanup evidence for " +
+                     std::to_string(arg_window) + " pending stack args"});
+        } else if (cleanup_words > arg_window) {
+            ambiguous.push_back(
+                {Reason::IndirectSignatureAmbiguous,
+                 "add esp cleanup " + std::to_string(cleanup_words) +
+                     " exceeds pending stack args " +
+                     std::to_string(arg_window)});
+        } else {
+            effective_stack_args = cleanup_words;
+            out.stack_args = static_cast<u8>(
+                cleanup_words > 255 ? 255 : cleanup_words);
+        }
+    }
+    for (std::size_t k = 0; k < effective_stack_args; ++k) {
         const PendingRef& p = pending[pending.size() - 1 - k];
         const u8 w = pending_width(p);
         if (w != 32) {
@@ -16117,10 +16284,11 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                      std::to_string(w) + " != 32"});
         }
     }
-    if (arg_window > 16) {
+    if (effective_stack_args > 16) {
         unsupported.push_back(
             {Reason::IndirectSignatureUnsupported,
-             "pending stack args " + std::to_string(arg_window) + " > 16"});
+             "pending stack args " + std::to_string(effective_stack_args) +
+                 " > 16"});
     }
 
     if (!unsupported.empty() || !ambiguous.empty()) {
@@ -16578,6 +16746,7 @@ void Lowerer::analyze_indirect_calls() {
         // indirect/inferred slots still sit on the guest stack and therefore
         // block reactivation of an older direct slot above them.
         std::vector<CleanupSlot> cleanup;
+        std::size_t tentative_top_words = 0;
         const auto reactivate_reuse = [&](std::size_t index) {
             if (index >= states_.size() || states_[index].manual_pre) return;
             const DecodedInsn& insn = insns_[index];
@@ -16623,6 +16792,13 @@ void Lowerer::analyze_indirect_calls() {
                     std::size_t words = 0;
                     bool ok = false;
                     if (plain_add_esp_cleanup_delta(insn, &words)) {
+                        if (tentative_top_words > 0) {
+                            const std::size_t cleanup_first = std::min(
+                                {words, tentative_top_words, cleanup.size()});
+                            cleanup.resize(cleanup.size() - cleanup_first);
+                            tentative_top_words -= cleanup_first;
+                            words -= cleanup_first;
+                        }
                         const std::size_t take =
                             std::min(words, pending.size());
                         if ((take == 0 ||
@@ -16637,6 +16813,7 @@ void Lowerer::analyze_indirect_calls() {
                     if (!ok) {
                         pending.clear();
                         cleanup.clear();
+                        tentative_top_words = 0;
                         lost = false;
                         reliable = 0;
                     }
@@ -16644,6 +16821,7 @@ void Lowerer::analyze_indirect_calls() {
                 if (states_[i].reserve_slots > 0) {
                     append_reserve_refs(pending, i);
                     reliable += states_[i].reserve_slots;
+                    tentative_top_words = 0;
                 }
                 continue;
             }
@@ -16651,11 +16829,13 @@ void Lowerer::analyze_indirect_calls() {
             if (insn.op == Op::Push) {
                 pending.push_back(pending_ref_from_push(i));
                 ++reliable;
+                tentative_top_words = 0;
                 continue;
             }
             if (insn.op == Op::Pop) {
                 if (states_[i].manual_pre) {
                     cleanup.clear();
+                    tentative_top_words = 0;
                     continue;
                 }
                 if (!pending.empty()) {
@@ -16672,6 +16852,7 @@ void Lowerer::analyze_indirect_calls() {
                             !slot.tentative && slot.push_index != kNpos;
                         if (concrete || register_dead_after(i, reg)) {
                             cleanup.pop_back();
+                            if (tentative_top_words > 0) --tentative_top_words;
                         }
                     }
                 }
@@ -16693,6 +16874,7 @@ void Lowerer::analyze_indirect_calls() {
                             ++popped;
                         }
                         consume(popped);
+                        tentative_top_words = 0;
                     } else if (plan.live) {
                         const std::size_t take = std::min<std::size_t>(
                             plan.stack_args, pending.size());
@@ -16717,6 +16899,7 @@ void Lowerer::analyze_indirect_calls() {
                                     cleanup.push_back(slot);
                                 }
                             }
+                            tentative_top_words = 0;
                         } else if (plan.live && !plan.has_override &&
                                    plan.status ==
                                        IndirectStatus::AutoInferred &&
@@ -16740,6 +16923,9 @@ void Lowerer::analyze_indirect_calls() {
                                 }
                                 cleanup.push_back(slot);
                             }
+                            tentative_top_words += take;
+                        } else {
+                            tentative_top_words = 0;
                         }
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
@@ -16748,10 +16934,12 @@ void Lowerer::analyze_indirect_calls() {
                     } else {
                         pending.clear();
                         cleanup.clear();
+                        tentative_top_words = 0;
                         lost = false;
                         reliable = 0;
                     }
                 } else {
+                    tentative_top_words = 0;
                     const guest_ea target =
                         insn.branch_target ? *insn.branch_target : 0;
                     const CallGate gate = evaluate_call_gate(

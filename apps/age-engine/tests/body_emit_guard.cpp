@@ -1603,8 +1603,9 @@ void guard_save_push_recovery() {
         append32(code, 0x11111111u);
         code.insert(code.end(), {0xFF, 0x15});  // call [slotB] (1 arg)
         append32(code, 0x0051d260u);
-        code.insert(code.end(), {0xFF, 0xD0,  // call eax (inferred 1 arg)
-                                 0x5E});      // pop esi
+        code.insert(code.end(), {0xFF, 0xD0,              // call eax (inferred 1 arg)
+                                 0x83, 0xC4, 0x04,        // add esp, 4 (cdecl cleanup)
+                                 0x5E});                  // pop esi
         const guest_ea main_pop_edi_ea =
             kEntry + static_cast<guest_ea>(code.size());
         code.insert(code.end(), {0x5F, 0xC3});  // pop edi; ret
@@ -5213,7 +5214,8 @@ void guard_s2c_indirect_calls() {
     {
         const EmitResult r = emit_bytes(
             bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00, 0x00,
-                      0x00, 0x8B, 0x03, 0x6A, 0x03, 0xFF, 0xD0, 0xC3}),
+                      0x00, 0x8B, 0x03, 0x6A, 0x03, 0xFF, 0xD0, 0x83, 0xC4,
+                      0x04, 0xC3}),
             frameless, abi);
         expect_live(
             r, "s2c indirect r32 stack ecx edx",
@@ -5322,7 +5324,7 @@ void guard_s2c_indirect_calls() {
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
                       0xEB, 0x09, 0x68, 0x02, 0x00, 0x00, 0x00, 0x90, 0x90,
                       0x90, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
-                      0xC3}),
+                      0x83, 0xC4, 0x04, 0xC3}),
             frameless, abi);
         check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
                      "/*arg0*/)>(rt::rd32(0x12345678u))(pj_00401014_0);"),
@@ -5441,7 +5443,7 @@ void guard_s2c_indirect_calls() {
         const EmitResult r = emit_bytes(
             bytes_of({0x68, 0x01, 0x00, 0x00, 0x00, 0x68, 0x02, 0x00, 0x00,
                       0x00, 0x8B, 0x03, 0xFF, 0xD0, 0x8B, 0x03, 0xFF, 0xD0,
-                      0xC3}),
+                      0x83, 0xC4, 0x04, 0xC3}),
             frameless, abi, nullptr, false, true,
             std::span<const IndirectOverride>(overrides.data(),
                                               overrides.size()));
@@ -5491,7 +5493,8 @@ void guard_s2c_indirect_calls() {
 
             const EmitResult written = emit_bytes(
                 bytes_of({save.mov_op, 0x01, 0x00, 0x00, 0x00, save.push_op,
-                          0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}),
+                          0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0x83, 0xC4,
+                          0x04, 0xC3}),
                 frameless, abi);
             require_no_manual(written, label + " written");
             check(has(written, "/*arg0*/"),
@@ -5745,8 +5748,8 @@ void guard_s2c_indirect_fix_round() {
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
                       0xEB, 0x05, 0x68, 0x02, 0x00, 0x00, 0x00, 0x85, 0xC0,
-                      0x74, 0x08, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34,
-                      0x12, 0xC3}),
+                      0x74, 0x0B, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34,
+                      0x12, 0x83, 0xC4, 0x04, 0xC3}),
             frameless, abi);
         require_no_manual(r, "s2c merge join successor");
         check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
@@ -5779,7 +5782,7 @@ void guard_s2c_indirect_fix_round() {
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
                       0xEB, 0x05, 0x68, 0x02, 0x00, 0x00, 0x00, 0x83, 0xC4,
                       0x04, 0x68, 0x03, 0x00, 0x00, 0x00, 0xFF, 0x15, 0x78,
-                      0x56, 0x34, 0x12, 0xC3}),
+                      0x56, 0x34, 0x12, 0x83, 0xC4, 0x04, 0xC3}),
             frameless, abi);
         check(has(r,
                   "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
@@ -5820,7 +5823,7 @@ void guard_s2c_indirect_fix_round() {
         const EmitResult r = emit_bytes(
             bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0x68, 0x01, 0x00, 0x00,
                       0x00, 0x8B, 0x03, 0xFF, 0xD0, 0xEB, 0x00, 0x8B, 0x03,
-                      0xFF, 0xD0, 0xC3}),
+                      0xFF, 0xD0, 0x83, 0xC4, 0x04, 0xC3}),
             frameless, abi, nullptr, false, true,
             std::span<const IndirectOverride>(overrides.data(),
                                               overrides.size()));
@@ -5977,8 +5980,9 @@ void guard_s2c_lost_convergence() {
         emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
         emit_into(code, {0x68, 0x03, 0x00, 0x00, 0x00});        // push 3
         emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // call
+        emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
         emit_into(code, {0xC3});                                // ret
-        check(kEntry + static_cast<guest_ea>(code.size()) == far + 21,
+        check(kEntry + static_cast<guest_ea>(code.size()) == far + 24,
               "s2c fix lost forward long chain: layout");
         const EmitResult r = emit_bytes(code, frameless, abi);
         const IndirectCallRecord* lost = record_at(r, far);
@@ -6015,9 +6019,10 @@ void guard_s2c_lost_convergence() {
         emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
         emit_into(code, {0x68, 0x03, 0x00, 0x00, 0x00});        // push 3
         emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // call
-        emit_into(code, {0x75, 0xEA});                          // jnz loop
+        emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
+        emit_into(code, {0x75, 0xE7});                          // jnz loop
         emit_into(code, {0xC3});                                // ret
-        check(kEntry + static_cast<guest_ea>(code.size()) == loop + 23,
+        check(kEntry + static_cast<guest_ea>(code.size()) == loop + 26,
               "s2c fix lost loop: layout");
         const EmitResult r = emit_bytes(code, frameless, abi);
         const IndirectCallRecord* lost = record_at(r, loop);
@@ -11342,6 +11347,7 @@ void guard_direct_winapi_shim_emission() {
         mov_abs_imm32(code, 0x00500040u, 0);
         push_imm8(code, 1);
         call_abs(code, 0x00500040u);
+        code.insert(code.end(), {0x83, 0xC4, 0x04});  // add esp, 4
         code.push_back(0xC3);
         const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
                                         true, {}, {}, &target);
@@ -12824,13 +12830,14 @@ void guard_s2c_r1_r2_prepositioned_args() {
     };
 
     // mov edi,[0x00500010]; push 0x11111111; push 0x22222222;
-    // call edi; call eax; ret
+    // call edi; call eax; add esp, 4; ret
     const std::vector<u8> code = bytes_of(
         {0x8B, 0x3D, 0x10, 0x00, 0x50, 0x00,
          0x68, 0x11, 0x11, 0x11, 0x11,
          0x68, 0x22, 0x22, 0x22, 0x22,
          0xFF, 0xD7,
          0xFF, 0xD0,
+         0x83, 0xC4, 0x04,
          0xC3});
     {
         GuardTargets t;
@@ -12936,9 +12943,9 @@ void guard_indirect_caller_cleanup_slots() {
           "indirect caller cleanup: target-resolved live record");
     remember("indirect caller cleanup pop ecx", r.definition);
 
-    // Auto-inferred (CallSiteInfer) live indirect call: the unresolved target
-    // leaves the consumed argument push as a tentative cleanup slot. A later
-    // volatile pop ecx may bind the original push snapshot.
+    // Rule B: an unresolved indirect call with pending stack args requires
+    // explicit same-block `add esp, N` cleanup evidence. Without it, a plain
+    // `pop ecx` after the call must fail closed to ManualAmbiguous.
     {
         GuardTargets unresolved_targets;
         const EmitTargetIndex unresolved_target_index =
@@ -12953,14 +12960,60 @@ void guard_indirect_caller_cleanup_slots() {
         const EmitResult ar = emit_bytes(
             auto_code, facts, caller_abi, &unresolved_index, false, true, {},
             {}, &unresolved_target_index);
-        require_no_manual(ar, "auto inferred indirect cleanup pop ecx");
         check(ar.indirect.size() == 1 &&
-                  ar.indirect[0].status == IndirectStatus::AutoInferred &&
-                  ar.indirect[0].stack_args == 1,
-              "auto inferred indirect cleanup: live auto record");
-        check(ar.definition.find("ecx = p0;") != std::string::npos,
-              "auto inferred indirect cleanup: tentative slot binds p0");
+                  ar.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  ar.indirect[0].note.find("missing same-block add esp") !=
+                      std::string::npos,
+              "auto inferred indirect cleanup: missing add esp fails closed");
+        check(ar.definition.find("rt::resolve_fn<") == std::string::npos,
+              "auto inferred indirect cleanup: no live resolve_fn without add esp");
         remember("auto inferred indirect cleanup pop ecx", ar.definition);
+    }
+
+    // Rule B positive: sandwiched cdecl indirect call with explicit same-block
+    // `add esp, 4` consumes only the top pending slot and keeps the outer push.
+    {
+        const std::vector<u8> sandwiched = bytes_of(
+            {0x8B, 0x03,                    // mov eax, [ebx]
+             0x68, 0x11, 0x11, 0x11, 0x11,  // push 0x11111111 (outer)
+             0x68, 0x22, 0x22, 0x22, 0x22,  // push 0x22222222 (inner cdecl)
+             0xFF, 0xD0,                    // call eax
+             0x83, 0xC4, 0x04,              // add esp, 4
+             0x8B, 0x03,                    // mov eax, [ebx]
+             0xFF, 0xD0,                    // call eax
+             0x83, 0xC4, 0x04,              // add esp, 4
+             0xC3});
+        const EmitResult sr = emit_bytes(sandwiched, facts, caller_abi);
+        require_no_manual(sr, "rule B sandwiched cdecl add esp");
+        check(sr.indirect.size() == 2 &&
+                  sr.indirect[0].status == IndirectStatus::AutoInferred &&
+                  sr.indirect[0].stack_args == 1 &&
+                  sr.indirect[1].status == IndirectStatus::AutoInferred &&
+                  sr.indirect[1].stack_args == 1,
+              "rule B sandwiched cdecl add esp: each call consumes 1 slot");
+        check(sr.definition.find("(p1);") != std::string::npos &&
+                  sr.definition.find("(p0);") != std::string::npos,
+              "rule B sandwiched cdecl add esp: outer p0 preserved for 2nd call");
+        remember("rule B sandwiched cdecl add esp", sr.definition);
+    }
+
+    // Rule B negative: unresolved indirect call with pending stack arg and no
+    // `add esp` cleanup must enter ManualAmbiguous.
+    {
+        const std::vector<u8> no_cleanup = bytes_of(
+            {0x8B, 0x03,        // mov eax, [ebx]
+             0x6A, 0x03,        // push 3
+             0xFF, 0xD0,        // call eax
+             0xC3});            // ret
+        const EmitResult nr = emit_bytes(no_cleanup, facts, caller_abi);
+        check(nr.indirect.size() == 1 &&
+                  nr.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  nr.indirect[0].note.find("missing same-block add esp") !=
+                      std::string::npos,
+              "rule B missing add esp: manual_ambiguous");
+        check(nr.definition.find("rt::resolve_fn<") == std::string::npos,
+              "rule B missing add esp: no live resolve_fn");
+        remember("rule B missing add esp", nr.definition);
     }
 
     // Surplus pending negative: three pushes with a two-slot cdecl call leave
@@ -13300,6 +13353,7 @@ void guard_indirect_com_abi_shapes() {
                       0x51,                                // push ecx
                       0x50,                                // push eax (this)
                       0xFF, 0xD2,                          // call edx
+                      0x83, 0xC4, 0x08,                    // add esp, 8
                       0xC3}),
             frameless, abi);
         expect_live(r, "abi: feature B com-this-on-stack");
@@ -13318,6 +13372,7 @@ void guard_indirect_com_abi_shapes() {
                       0x6A, 0x01,  // push 1
                       0x8B, 0xCE,  // mov ecx, esi
                       0xFF, 0xD0,  // call eax
+                      0x83, 0xC4, 0x04,  // add esp, 4
                       0xC3}),
             frameless, abi);
         expect_live(r, "abi: thiscall 0x0047967E shape keeps ecx");
@@ -13341,6 +13396,7 @@ void guard_indirect_com_abi_shapes() {
                       0x8B, 0x56, 0x08,        // mov edx,[esi+8]
                       0x52,                    // push edx
                       0xFF, 0xD0,              // call eax
+                      0x83, 0xC4, 0x08,        // add esp, 8
                       0xC3}),
             frameless, abi);
         expect_live(r, "abi: thiscall 0x00401D21 shape keeps ecx");
@@ -15601,11 +15657,11 @@ void guard_dominating_save_pops() {
     const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
     const BodyAbiResolution abi = make_abi();
     const EmitResult r = emit_bytes(
-        bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x85, 0xC0, 0x74, 0x1B,
+        bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x85, 0xC0, 0x74, 0x1E,
                   0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0x53, 0x85, 0xC0,
-                  0x74, 0x11, 0x89, 0xC3, 0x89, 0x45, 0xFC, 0x53, 0xFF, 0x15,
-                  0x78, 0x56, 0x34, 0x12, 0x5B, 0xC9, 0xC3, 0xC9, 0xC3, 0x5B,
-                  0xC9, 0xC3}),
+                  0x74, 0x14, 0x89, 0xC3, 0x89, 0x45, 0xFC, 0x53, 0xFF, 0x15,
+                  0x78, 0x56, 0x34, 0x12, 0x83, 0xC4, 0x04, 0x5B, 0xC9, 0xC3,
+                  0xC9, 0xC3, 0x5B, 0xC9, 0xC3}),
         standard, abi);
     require_no_manual(r, "dominating save pops");
     std::size_t restores = 0;
