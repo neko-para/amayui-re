@@ -2015,6 +2015,7 @@ struct InsnState {
     bool structural = false;
     bool structural_noop = false;
     bool clears_pending = false;
+    bool prologue = false;
     // A recognized same-block out-argument `sub esp, N`: the reservation
     // appends N/4 pending slots instead of clearing the pending stack.
     std::size_t reserve_slots = 0;
@@ -2582,6 +2583,7 @@ private:
         std::size_t sub_index = kNpos;
         u32 bytes = 0;
         u32 frame_neg_offset = 0;
+        bool is_aligned_4 = true;
     };
     std::vector<EspSlotAlloc> esp_slot_allocs_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_sub_;
@@ -4950,6 +4952,7 @@ void Lowerer::structural_analysis() {
                 mark(index, is_sub_add_esp_imm(insns_[index]) ||
                                prologue_ecx.count(index) != 0 ||
                                prologue_gs_clear.count(index) != 0);
+                states_[index].prologue = true;
             }
         }
         if (gs_keep) {
@@ -6546,8 +6549,8 @@ void Lowerer::analyze_esp_slot_addrs() {
         std::size_t sub_index = kNpos;
         u32 bytes = 0;
     };
-    std::vector<CandAlloc> cands;
-    std::unordered_map<std::size_t, std::size_t> cand_by_sub;
+    std::vector<CandAlloc> unaligned_cands;
+    std::unordered_map<std::size_t, std::size_t> unaligned_cand_by_sub;
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         if (!blocks_[b].reachable) continue;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
@@ -6559,13 +6562,28 @@ void Lowerer::analyze_esp_slot_addrs() {
                 continue;
             }
             const std::int64_t delta = esp_imm_delta(sub);
-            if (delta <= 0 || (delta % 4) != 0 || delta > 4 * 256) continue;
-            const std::size_t cand_idx = cands.size();
-            cands.push_back({i, static_cast<u32>(delta)});
-            cand_by_sub[i] = cand_idx;
+            if (delta <= 0 || delta > 4 * 256) continue;
+            const u32 aligned_bytes = static_cast<u32>((delta + 3) & ~3);
+            const bool is_aligned_4 = (delta % 4) == 0;
+            if (frame_recognized() && !states_[i].prologue) {
+                const std::size_t alloc_idx = esp_slot_allocs_.size();
+                EspSlotAlloc alloc;
+                alloc.sub_index = i;
+                alloc.bytes = aligned_bytes;
+                alloc.is_aligned_4 = is_aligned_4;
+                esp_slot_allocs_.push_back(alloc);
+                esp_slot_by_sub_[i] = alloc_idx;
+                const std::size_t cand_idx = unaligned_cands.size();
+                unaligned_cands.push_back({i, aligned_bytes});
+                unaligned_cand_by_sub[i] = cand_idx;
+            } else {
+                const std::size_t cand_idx = unaligned_cands.size();
+                unaligned_cands.push_back({i, aligned_bytes});
+                unaligned_cand_by_sub[i] = cand_idx;
+            }
         }
     }
-    if (cands.empty()) return;
+    if (esp_slot_by_sub_.empty() && unaligned_cands.empty()) return;
 
     std::vector<std::vector<ActiveEspAlloc>> cand_in(blocks_.size());
     std::vector<std::vector<ActiveEspAlloc>> cand_out(blocks_.size());
@@ -6575,8 +6593,8 @@ void Lowerer::analyze_esp_slot_addrs() {
                                          bool record_movs) {
         std::vector<ActiveEspAlloc> active = in;
         for (std::size_t j = blocks_[b].begin; j < blocks_[b].end; ++j) {
-            const auto sub_it = cand_by_sub.find(j);
-            if (sub_it != cand_by_sub.end()) {
+            const auto sub_it = unaligned_cand_by_sub.find(j);
+            if (sub_it != unaligned_cand_by_sub.end()) {
                 active.push_back({sub_it->second, 0});
                 continue;
             }
@@ -6647,8 +6665,19 @@ void Lowerer::analyze_esp_slot_addrs() {
                         in = cand_out[p];
                         any = true;
                     } else if (cand_out[p] != in) {
-                        same = false;
-                        break;
+                        bool compat = (cand_out[p].size() == in.size());
+                        for (std::size_t k = 0; compat && k < in.size(); ++k) {
+                            if (cand_out[p][k].push_after != in[k].push_after ||
+                                unaligned_cands[cand_out[p][k].alloc_index]
+                                        .bytes !=
+                                    unaligned_cands[in[k].alloc_index].bytes) {
+                                compat = false;
+                            }
+                        }
+                        if (!compat) {
+                            same = false;
+                            break;
+                        }
                     }
                 }
                 if (!any || !same) in.clear();
@@ -6666,21 +6695,21 @@ void Lowerer::analyze_esp_slot_addrs() {
         if (!blocks_[b].reachable) continue;
         simulate_cand_block(b, cand_in[b], true);
     }
-    std::unordered_map<std::size_t, std::size_t> cand_to_final;
     for (const auto& kv : mov_to_cand) {
         const std::size_t mov_idx = kv.first;
         const std::size_t cand_idx = kv.second;
-        auto it = cand_to_final.find(cand_idx);
-        if (it == cand_to_final.end()) {
+        const std::size_t sub_idx = unaligned_cands[cand_idx].sub_index;
+        auto sub_it = esp_slot_by_sub_.find(sub_idx);
+        if (sub_it == esp_slot_by_sub_.end()) {
             const std::size_t alloc_idx = esp_slot_allocs_.size();
             EspSlotAlloc alloc;
-            alloc.sub_index = cands[cand_idx].sub_index;
-            alloc.bytes = cands[cand_idx].bytes;
+            alloc.sub_index = sub_idx;
+            alloc.bytes = unaligned_cands[cand_idx].bytes;
+            alloc.is_aligned_4 = true;
             esp_slot_allocs_.push_back(alloc);
-            esp_slot_by_sub_[alloc.sub_index] = alloc_idx;
-            it = cand_to_final.emplace(cand_idx, alloc_idx).first;
+            sub_it = esp_slot_by_sub_.emplace(sub_idx, alloc_idx).first;
         }
-        esp_slot_by_mov_[mov_idx] = it->second;
+        esp_slot_by_mov_[mov_idx] = sub_it->second;
     }
 }
 
@@ -12211,7 +12240,9 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
                 continue;
             }
             if (!pending.empty()) {
-                pending.pop_back();
+                if (!pending.back().is_addr_slot) {
+                    pending.pop_back();
+                }
             } else if (!retired.empty()) {
                 u8 reg = 0xFF;
                 if (is_plain_r32_pop(insn, &reg) && reg <= 2) {
@@ -13541,7 +13572,9 @@ void Lowerer::compute_push_usage() {
                             continue;
                         }
                         if (!pending.empty()) {
-                            pending.pop_back();
+                            if (!pending.back().is_addr_slot) {
+                                pending.pop_back();
+                            }
                             continue;
                         }
                         consume_cleanup_pop(i, insn, cleanup, false);
@@ -16835,6 +16868,7 @@ void Lowerer::clear_pending_with_spots(guest_ea at_ea,
                                        std::string& code) {
     std::set<std::size_t> seen_origins;
     for (const PendingEntry& entry : pending_) {
+        if (entry.is_addr_slot) continue;
         for (const std::size_t origin : entry.origins) {
             if (!seen_origins.insert(origin).second) continue;
             const PendingEntry src = pending_from_index(origin);
@@ -18823,6 +18857,22 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 }
                 break;
             }
+            if (insn.operands[0].kind == OperandKind::Reg &&
+                insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                insn.operands[0].reg.index != 4 &&
+                insn.operands[1].kind == OperandKind::Reg &&
+                insn.operands[1].reg.cls == RegClass::Gpr32 &&
+                insn.operands[1].reg.index == 4 &&
+                !pending_.empty() &&
+                pending_.back().is_addr_slot &&
+                !pending_.back().value.empty()) {
+                if (!assign_gpr(insn.operands[0].reg, pending_.back().value,
+                                code, fail_reason, fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+                break;
+            }
             const auto slot_it = esp_slot_by_mov_.find(index);
             if (slot_it != esp_slot_by_mov_.end()) {
                 const EspSlotAlloc& alloc = esp_slot_allocs_[slot_it->second];
@@ -19759,8 +19809,8 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             break;
         }
         case Op::Pop: {
-            if (pending_.empty()) {
-                if (index < caller_cleanup_discard_.size() &&
+            if (pending_.empty() || pending_.back().is_addr_slot) {
+                if (pending_.empty() && index < caller_cleanup_discard_.size() &&
                     caller_cleanup_discard_[index]) {
                     // A cross-block caller-cleanup slot whose pop target was
                     // proven dead (or an ambiguous join slot for a dead
@@ -20297,7 +20347,7 @@ EmitResult Lowerer::run() {
     }
     analyze_esp_slot_addrs();
     for (const EspSlotAlloc& alloc : esp_slot_allocs_) {
-        if (alloc.sub_index < states_.size()) {
+        if (alloc.sub_index < states_.size() && alloc.is_aligned_4) {
             states_[alloc.sub_index].clears_pending = false;
         }
     }
@@ -20308,7 +20358,9 @@ EmitResult Lowerer::run() {
             cur_neg += alloc.bytes;
             alloc.frame_neg_offset = cur_neg;
         }
-        frame_bytes_ = cur_neg;
+        if (!frame_buffer_mode_) {
+            frame_bytes_ = cur_neg;
+        }
     }
     analyze_esp_depth();
     if (frame_buffer_mode_ && frame_bytes_ > kMaxFrameBytes) {

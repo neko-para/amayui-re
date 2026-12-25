@@ -18099,6 +18099,79 @@ void guard_esp_slot_diamond_join() {
     remember("esp slot diamond join", r.definition);
 }
 
+void guard_esp_slot_diamond_join_mov_esp() {
+    // StandardEbp:
+    //   push ebp; mov ebp, esp
+    //   test ecx, ecx; jz else
+    //   sub esp, 0x10; jmp join
+    // else:
+    //   sub esp, 0x10
+    // join:
+    //   mov eax, esp; mov [eax], edx; call callee_4; leave; ret
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    abi.edx = true;
+    std::vector<std::uint8_t> bytes = {
+        0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+        0x85, 0xC9,                    // test ecx, ecx
+        0x74, 0x05,                    // jz +5 -> else
+        0x83, 0xEC, 0x10,              // sub esp, 0x10
+        0xEB, 0x03,                    // jmp +3 -> join
+        0x83, 0xEC, 0x10,              // else: sub esp, 0x10
+        0x89, 0xE0,                    // join: mov eax, esp
+        0x89, 0x10,                    // mov [eax], edx
+        0xE8, 0x00, 0x00, 0x00, 0x00,  // call callee_4
+        0xC9, 0xC3                     // leave; ret
+    };
+    const std::size_t call_imm_off = 20;
+    const guest_ea fn_ea = 0x00401000u;
+    const guest_ea callee_ea = 0x00450500u;
+    const std::int32_t rel = static_cast<std::int32_t>(
+        callee_ea - (fn_ea + static_cast<guest_ea>(call_imm_off + 4)));
+    std::memcpy(&bytes[call_imm_off], &rel, 4);
+
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.cleanup = abi::CleanupOwner::Callee;
+    callee_abi.stack_offsets = {0, 4, 8, 12};
+    const std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{callee_ea, &callee_abi, false},
+    };
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+
+    const EmitResult res = emit_bytes(bytes, facts, abi, &index);
+    check(res.status == EmitStatus::EmittedAuto,
+          "esp_slot diamond join mov eax, esp -> emitted_auto");
+    check(res.definition.find("rt::addr32(frame_buf") != std::string::npos ||
+              res.definition.find("rt::frame_base()") != std::string::npos,
+          "esp_slot diamond join uses frame_base");
+    remember("esp_slot_diamond_join_mov_esp", res.definition);
+}
+
+void guard_esp_slot_unaligned_sub_esp() {
+    // StandardEbp:
+    //   push ebp; mov ebp, esp
+    //   sub esp, 13; mov eax, esp
+    //   leave; ret
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    const std::vector<std::uint8_t> bytes = {
+        0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+        0xBA, 0x01, 0x00, 0x00, 0x00,        // mov edx, 1
+        0x83, 0xEC, 0x0D,                    // sub esp, 13
+        0x89, 0xE0,                          // mov eax, esp
+        0xC9, 0xC3                           // leave; ret
+    };
+    const EmitResult res = emit_bytes(bytes, facts, abi);
+    check(res.status == EmitStatus::EmittedAuto,
+          "unaligned sub esp, 13; mov eax, esp -> emitted_auto");
+    check(res.definition.find("rt::addr32(frame_buf") != std::string::npos ||
+              res.definition.find("rt::frame_base()") != std::string::npos,
+          "unaligned sub esp, 13 uses frame_base");
+    remember("esp_slot_unaligned_sub_esp", res.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18215,6 +18288,8 @@ int main() {
     guard_dyn_alloca_cross_jump();
     guard_esp_slot_diamond_join();
     guard_esp_slot_with_surrounding_pushes();
+    guard_esp_slot_diamond_join_mov_esp();
+    guard_esp_slot_unaligned_sub_esp();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
