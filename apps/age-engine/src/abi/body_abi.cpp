@@ -713,8 +713,9 @@ const char* return_source_name(ReturnSource source) noexcept {
     return "unconfirmed";
 }
 
-bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
-                        std::string* error) {
+bool scan_body_function(
+    const BodyInput& input, BodyFunctionScan* out, std::string* error,
+    const std::map<guest_ea, CalleeX87Effect>* callee_x87_effects) {
     if (out == nullptr) {
         if (error != nullptr) *error = "null output";
         return false;
@@ -1976,6 +1977,19 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                     if (desc != nullptr) {
                         depth += x87_stack_delta(insn.mnemonic, *desc);
                         if (depth < 0 || depth > 8) x87_known = false;
+                    } else if (insn.op == Op::Call &&
+                               insn.branch_target.has_value() &&
+                               callee_x87_effects != nullptr) {
+                        const auto eff_it =
+                            callee_x87_effects->find(*insn.branch_target);
+                        if (eff_it != callee_x87_effects->end()) {
+                            depth -= static_cast<int>(eff_it->second.st0_inputs);
+                            if (depth < 0) x87_known = false;
+                            if (eff_it->second.returns_double) {
+                                depth += 1;
+                                if (depth > 8) x87_known = false;
+                            }
+                        }
                     } else if (insn.fp_or_vector && insn.op != Op::Call) {
                         // An x87/FP/vector form outside the shared table is
                         // not modeled: fail closed.

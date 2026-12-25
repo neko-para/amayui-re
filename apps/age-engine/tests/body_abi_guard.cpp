@@ -3758,9 +3758,41 @@ void guard_switch_extent_and_body() {
     }
 }
 
+void guard_x87_direct_call_return_propagation() {
+    const guest_ea kEntry = 0x00401000u;
+    const guest_ea kCallee = 0x00402000u;
+    const std::vector<u8> bytes = {
+        0xE8, 0xFB, 0x0F, 0x00, 0x00,  // call 0x00402000
+        0xC3,                          // ret
+    };
+    const CodeRange range{kEntry, kEntry + static_cast<u32>(bytes.size())};
+    BodyInput input;
+    input.entry_ea = kEntry;
+    input.hull_base_ea = kEntry;
+    input.hull = bytes;
+    input.ranges = std::span<const CodeRange>(&range, 1);
+
+    BodyFunctionScan scan_no_effect;
+    std::string error;
+    check(scan_body_function(input, &scan_no_effect, &error),
+          "x87 direct call propagation: baseline scan ok");
+    check(!scan_no_effect.abi.returns.x87_net_depth_all_rets_plus1,
+          "x87 direct call propagation: without callee effect depth != +1");
+
+    const std::map<guest_ea, CalleeX87Effect> effects = {
+        {kCallee, CalleeX87Effect{0, true}},
+    };
+    BodyFunctionScan scan_with_effect;
+    check(scan_body_function(input, &scan_with_effect, &error, &effects),
+          "x87 direct call propagation: scan with callee effect ok");
+    check(scan_with_effect.abi.returns.x87_net_depth_all_rets_plus1,
+          "x87 direct call propagation: with Double callee depth == +1");
+}
+
 }  // namespace
 
 int main() {
+    guard_x87_direct_call_return_propagation();
     guard_unknown_data_instructions();
     guard_fp_stack_arg_type_confirmation();
     guard_stack_slot_width_confirmation();

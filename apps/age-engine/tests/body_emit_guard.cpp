@@ -4650,7 +4650,6 @@ void guard_x87_helpers() {
     };
     expect_cold_manual(0xF8, "x87 fprem manual");
     expect_cold_manual(0xFD, "x87 fscale depth1 manual");
-    expect_cold_manual(0xE5, "x87 fxam manual");
 
     expect({0xDF, 0x00, 0xC3}, "x87 fild m16int",
            "fp0 = static_cast<double>(static_cast<std::int16_t>("
@@ -17435,7 +17434,29 @@ void guard_esp_alias_and_save_search_esp_delta() {
     }
 }
 
+void guard_x87_ftst_fxam() {
+    const std::vector<u8> bytes = {
+        0xD9, 0xEE,  // fldz
+        0xD9, 0xE4,  // ftst
+        0xD9, 0xE5,  // fxam
+        0xDD, 0xD8,  // fstp st(0)
+        0xC3,        // ret
+    };
+    BodyAbiFacts frameless;
+    BodyAbiResolution abi;
+    abi.generated = true;
+    abi.cleanup = CleanupOwner::Caller;
+    abi.return_kind = ReturnKind::Void;
+    const EmitResult res = emit_bytes(bytes, frameless, abi);
+    check(res.spots.empty(),
+          "x87 ftst/fxam: lowered natively without manual spots");
+    check(res.definition.find("std::fpclassify") != std::string::npos &&
+              res.definition.find("std::signbit") != std::string::npos,
+          "x87 ftst/fxam: emitted fxam classification");
+}
+
 int main() {
+    guard_x87_ftst_fxam();
     guard_standard_frame();
     guard_parameter_names();
     guard_register_direct();

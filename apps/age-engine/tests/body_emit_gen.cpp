@@ -1208,17 +1208,29 @@ int main(int argc, char** argv) {
         const bool infer_own = entry.pending && entry.entry_stack_tail &&
                                entry.own_resolution.generated &&
                                !entry.own_resolution.manual;
-        if (!infer_own &&
-            (entry.pending || !entry.resolution.generated ||
-             entry.resolution.manual)) {
-            continue;
-        }
-        BodyAbiResolution& resolution =
-            infer_own ? entry.own_resolution : entry.resolution;
         const auto use_it = caller_return_use.find(p.input.ea);
         const CallerReturnUse use =
             use_it == caller_return_use.end() ? CallerReturnUse{}
                                               : use_it->second;
+        if (!infer_own &&
+            (entry.pending || !entry.resolution.generated ||
+             entry.resolution.manual)) {
+            // Even when a function has a non-x87 manual reason (e.g.
+            // pop_without_push) that prevents full body generation, a
+            // statically determined x87 exit depth of +1 with an ST0-consuming
+            // caller still establishes ReturnKind::Double for callers.
+            if (!entry.pending && !entry.resolution.generated &&
+                !entry.resolution.manual && p.scan_ok &&
+                p.scan.abi.returns.x87_net_depth_all_rets_plus1 &&
+                use.st0_consumed) {
+                entry.resolution.return_kind = ReturnKind::Double;
+                entry.resolution.return_source = ReturnSource::Inferred;
+                entry.resolution.return_unconfirmed = false;
+            }
+            continue;
+        }
+        BodyAbiResolution& resolution =
+            infer_own ? entry.own_resolution : entry.resolution;
         auto [kind, source] = infer_return_kind(p.scan.abi.returns, use,
                                                 ReturnKind::Unknown);
         if (kind == ReturnKind::U64 && source == ReturnSource::Inferred) {
@@ -1279,6 +1291,77 @@ int main(int argc, char** argv) {
             entry.resolution = BodyAbiResolution{};
             entry.resolution.unsupported_reason = "tail_target_unresolved";
         }
+    }
+
+    // Bounded fixed-point propagation of direct-call ReturnKind::Double (and
+    // st0_inputs) into caller x87 exit-depth scans so wrapper functions that
+    // forward ST0 from a direct call can infer ReturnKind::Double.
+    for (int x87_iter = 0; x87_iter < 8; ++x87_iter) {
+        std::map<guest_ea, CalleeX87Effect> callee_x87_effects;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const BodyAbiResolution& res = entries[i].resolution;
+            if (res.return_kind == ReturnKind::Double || res.st0_inputs != 0) {
+                callee_x87_effects[prepared[i].input.ea] = CalleeX87Effect{
+                    res.st0_inputs,
+                    res.return_kind == ReturnKind::Double,
+                };
+            }
+        }
+        if (callee_x87_effects.empty()) break;
+        bool x87_changed = false;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            Entry& entry = entries[i];
+            if (entry.resolution.manual ||
+                entry.resolution.return_kind == ReturnKind::Double) {
+                continue;
+            }
+            Prepared& p = prepared[i];
+            if (!p.scan_ok || !p.scan.abi.returns.has_normal_ret ||
+                p.scan.direct_calls.empty()) {
+                continue;
+            }
+            bool calls_known_x87 = false;
+            for (const BodyCallSiteFact& call : p.scan.direct_calls) {
+                if (callee_x87_effects.count(call.target_ea) != 0) {
+                    calls_known_x87 = true;
+                    break;
+                }
+            }
+            if (!calls_known_x87) continue;
+            BodyInput body_input;
+            body_input.entry_ea = p.input.ea;
+            body_input.hull_base_ea = p.scan_hull_base;
+            body_input.hull =
+                std::span<const u8>(p.scan_hull.data(), p.scan_hull.size());
+            body_input.ranges = std::span<const CodeRange>(
+                p.scan_ranges.data(), p.scan_ranges.size());
+            body_input.switch_tables = std::span<const SwitchTableFact>(
+                p.switch_tables.data(), p.switch_tables.size());
+            BodyFunctionScan rescan;
+            std::string rescan_error;
+            if (!scan_body_function(body_input, &rescan, &rescan_error,
+                                    &callee_x87_effects)) {
+                continue;
+            }
+            if (rescan.abi.returns.x87_net_depth_all_rets_plus1) {
+                p.scan.abi.returns.x87_net_depth_all_rets_plus1 = true;
+                p.scan.abi.returns.ret_sites_consistent =
+                    rescan.abi.returns.ret_sites_consistent;
+                const auto use_it = caller_return_use.find(p.input.ea);
+                const CallerReturnUse use =
+                    use_it == caller_return_use.end() ? CallerReturnUse{}
+                                                      : use_it->second;
+                auto [kind, source] = infer_return_kind(
+                    p.scan.abi.returns, use, ReturnKind::Unknown);
+                if (kind == ReturnKind::Double) {
+                    entry.resolution.return_kind = ReturnKind::Double;
+                    entry.resolution.return_source = source;
+                    entry.resolution.return_unconfirmed = false;
+                    x87_changed = true;
+                }
+            }
+        }
+        if (!x87_changed) break;
     }
 
     // Verified variadic minimum-fixed-arity annotations (VARARGS records).

@@ -1981,7 +1981,8 @@ bool x87_native_supported(const DecodedInsn& insn, const X87Desc& desc,
                    insn.mnemonic == "fpatan" ||
                    insn.mnemonic == "f2xm1" ||
                    insn.mnemonic == "fnclex" ||
-                   insn.mnemonic == "fclex" || insn.mnemonic == "fnop";
+                   insn.mnemonic == "fclex" || insn.mnemonic == "fnop" ||
+                   insn.mnemonic == "ftst" || insn.mnemonic == "fxam";
     }
     return false;
 }
@@ -9498,6 +9499,21 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             }
             if (mnemonic == "fchs") {
                 emit(top_expr + " = -" + top_expr);
+                return true;
+            }
+            if (mnemonic == "ftst") {
+                emit_compare("0.0");
+                return true;
+            }
+            if (mnemonic == "fxam") {
+                emit(
+                    "fp_sw = static_cast<std::uint16_t>((fp_sw & 0xb8ffu) | "
+                    "(std::signbit(" +
+                    top_expr + ") ? 0x0200u : 0u) | (std::isnan(" + top_expr +
+                    ") ? 0x0100u : (std::isinf(" + top_expr +
+                    ") ? 0x0500u : ((" + top_expr +
+                    " == 0.0) ? 0x4000u : ((std::fpclassify(" + top_expr +
+                    ") == FP_SUBNORMAL) ? 0x4400u : 0x0400u)))))");
                 return true;
             }
             if (mnemonic == "fabs") {

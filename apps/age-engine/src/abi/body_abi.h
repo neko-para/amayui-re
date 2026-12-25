@@ -237,11 +237,17 @@ struct BodyInput {
     std::span<const codegen::SwitchTableFact> switch_tables = {};
 };
 
+struct CalleeX87Effect {
+    u8 st0_inputs = 0;
+    bool returns_double = false;
+};
+
 // Decode the normal ranges and extract body ABI facts + direct call sites.
 // Returns false only for invalid input (empty ranges / range outside hull);
 // decode failures are reported in BodyAbiFacts::decode_failed.
-bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
-                        std::string* error);
+bool scan_body_function(
+    const BodyInput& input, BodyFunctionScan* out, std::string* error,
+    const std::map<guest_ea, CalleeX87Effect>* callee_x87_effects = nullptr);
 
 bool extract_body_abi(const BodyInput& input, BodyAbiFacts* out,
                       std::string* error);
