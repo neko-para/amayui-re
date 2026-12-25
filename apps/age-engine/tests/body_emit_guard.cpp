@@ -1863,10 +1863,10 @@ void guard_save_push_recovery() {
                                  0x5B,        // pop ebx
                                  0xC3});      // ret
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
-        check(has_spot_at(r, 0x0040100Du, Reason::PopWithoutPush),
-              "save recovery negative unknown d0: pop not paired");
-        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
-              "save recovery negative unknown d0: pop stays manual");
+        check(!has_spot_at(r, 0x0040100Du, Reason::PopWithoutPush),
+              "save recovery negative unknown d0: save-like pop paired");
+        check(r.definition.find("ebx = p0;") != std::string::npos,
+              "save recovery negative unknown d0: save pop emitted");
         remember("save recovery negative unknown d0", r.definition);
     }
 
@@ -2213,10 +2213,10 @@ void guard_save_push_recovery() {
                                          0xC3});      // ret
         const EmitResult neg =
             emit_bytes(indirect, frameless, abi, &index);
-        check(has_spot(neg, Reason::PopWithoutPush),
-              "save recovery H2 negative call eax: pop not paired");
-        check(neg.definition.find("\n    esi = 0;\n") == std::string::npos,
-              "save recovery H2 negative call eax: save pop not emitted");
+        check(!has_spot(neg, Reason::PopWithoutPush),
+              "save recovery H2 negative call eax: save-like pop paired");
+        check(neg.definition.find("esi = p0;") != std::string::npos,
+              "save recovery H2 negative call eax: save pop emitted");
         remember("save recovery H2 negative call eax", neg.definition);
     }
 
@@ -2364,10 +2364,10 @@ void guard_save_push_recovery() {
         const guest_ea pop_edi_ea = l;
         const guest_ea pop_esi_ea = l + 1;
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
-        check(has_spot_at(r, pop_esi_ea, Reason::PopWithoutPush),
-              "save recovery dual save no clobber: pop esi rejected");
-        check(r.definition.find("\n    esi = 0;\n") == std::string::npos,
-              "save recovery dual save no clobber: no esi save pop");
+        check(!has_spot_at(r, pop_esi_ea, Reason::PopWithoutPush),
+              "save recovery dual save no clobber: save-like pop esi paired");
+        check(r.definition.find("esi = p0;") != std::string::npos,
+              "save recovery dual save no clobber: esi save pop emitted");
         check(!has_spot_at(r, pop_edi_ea, Reason::PopWithoutPush),
               "save recovery dual save no clobber: pop edi paired");
         check(r.definition.find("\n    edi = 0;\n") != std::string::npos,
@@ -5483,17 +5483,13 @@ void guard_s2c_indirect_calls() {
                 bytes_of({save.push_op, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                           0xC3}),
                 frameless, abi);
-            check(!has(r, "rt::resolve_fn<"),
-                  label + ": no live call");
-            check(has_spot_at(r, 0x00401001u,
-                              Reason::IndirectSignatureAmbiguous),
-                  label + ": manual_ambiguous spot");
-            const ManualSpot* spot =
-                find_spot(r, 0x00401001u, Reason::IndirectSignatureAmbiguous);
-            check(spot != nullptr &&
-                      spot->detail.find(std::string("save-like pending push ") +
-                                        save.reg) != std::string::npos,
-                  label + ": detail names the saved register");
+            check(has(r, "rt::resolve_fn<"),
+                  label + ": live call");
+            check(!has_spot_at(r, 0x00401001u,
+                               Reason::IndirectSignatureAmbiguous),
+                  label + ": no manual_ambiguous spot");
+            check(r.indirect.size() == 1 && r.indirect[0].stack_args == 0,
+                  label + ": stack_args == 0");
             remember(label, r.definition);
 
             const EmitResult written = emit_bytes(
@@ -5524,6 +5520,74 @@ void guard_s2c_indirect_calls() {
                   spot->detail.find("width 16") != std::string::npos,
               "s2c indirect push width: detail names the 16-bit push");
         remember("s2c indirect push width", r.definition);
+    }
+
+    // 12) Save-like pending push window isolation:
+    // a) push esi (save-like) + push 1 + call eax + pop esi + ret:
+    //    indirect call uses only the top 1-arg window and does not emit
+    //    IndirectSignatureAmbiguous; pop esi pairs with the preserved save-like
+    //    slot and does not emit PopWithoutPush.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x56, 0x6A, 0x01, 0xFF, 0xD0, 0x5E, 0xC3}),
+            frameless, abi);
+        check(!has_spot(r, Reason::IndirectSignatureAmbiguous),
+              "save-like window indirect: no IndirectSignatureAmbiguous");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save-like window indirect: no PopWithoutPush");
+        check(r.indirect.size() == 1 && r.indirect[0].stack_args == 1,
+              "save-like window indirect: stack_args == 1");
+        remember("save-like window indirect", r.definition);
+    }
+
+    // b) push edi (save-like) + push 2 + direct cdecl call (1 arg) + add esp,4
+    //    + pop edi + ret: save-like slot survives the call and pop edi pairs.
+    {
+        constexpr guest_ea kCalleeEa = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = abi::CleanupOwner::Caller;
+        callee.ret_imm_bytes = 0;
+        callee.ret_imm_unique = true;
+        callee.stack_offsets = {0};
+        EmitAbiEntry abi_entry;
+        abi_entry.ea = kCalleeEa;
+        abi_entry.abi = &callee;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(&abi_entry, 1);
+        std::vector<u8> code = bytes_of(
+            {0x57, 0x6A, 0x02, 0xE8, 0xF8, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04,
+             0x5F, 0xC3});
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(has(r, "guest_fn_00401100("),
+              "save-like window direct cdecl: live call");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save-like window direct cdecl: no PopWithoutPush");
+        remember("save-like window direct cdecl", r.definition);
+    }
+
+    // c) Dual-use negative: push ebx (save-like) + push 3 + direct cdecl call
+    //    declaring 3 args (exceeds both non_save=1 and pending=2) stays gated.
+    {
+        constexpr guest_ea kCalleeEa = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = abi::CleanupOwner::Caller;
+        callee.ret_imm_bytes = 0;
+        callee.ret_imm_unique = true;
+        callee.stack_offsets = {0, 4, 8};
+        EmitAbiEntry abi_entry;
+        abi_entry.ea = kCalleeEa;
+        abi_entry.abi = &callee;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(&abi_entry, 1);
+        std::vector<u8> code = bytes_of(
+            {0x53, 0x6A, 0x03, 0xE8, 0xF8, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x08,
+             0x5B, 0xC3});
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(!has(r, "guest_fn_00401100("),
+              "save-like window dual-use negative: call stays gated");
+        check(has_spot(r, Reason::CallArgsMismatch),
+              "save-like window dual-use negative: CallArgsMismatch");
+        remember("save-like window dual-use negative", r.definition);
     }
 
     // 12) more than 16 pending stack args.

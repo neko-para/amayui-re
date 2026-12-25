@@ -1505,6 +1505,7 @@ struct PendingEntry {
     // interleaved structural save push from shifting a pending alias.
     bool depth_known = false;
     std::int64_t depth = 0;
+    bool save_like = false;
 };
 
 // Identity of a pending stack slot. Baseline dataflow propagates only when
@@ -1526,6 +1527,7 @@ struct PendingRef {
     std::vector<std::size_t> origins;
     bool depth_known = false;
     std::int64_t depth = 0;
+    bool save_like = false;
 };
 
 bool pending_ref_same_identity(const PendingRef& a, const PendingRef& b) {
@@ -2475,6 +2477,12 @@ private:
     u8 pending_width(const PendingRef& ref) const;
     bool pending_is_save_like(const PendingRef& ref) const;
     guest_ea pending_origin_ea(const PendingRef& ref) const;
+    std::size_t non_save_pending_count(
+        const std::vector<PendingRef>& pending) const;
+    std::size_t non_save_pending_count(
+        const std::vector<PendingEntry>& pending) const;
+    void pop_non_save_pending(std::vector<PendingRef>& pending) const;
+    void pop_non_save_pending(std::vector<PendingEntry>& pending) const;
     void emit_pending_merge_edge(std::size_t from, std::size_t to,
                                  std::string& code,
                                  const std::string& indent);
@@ -2482,7 +2490,8 @@ private:
                                   std::string& code);
     CallGate evaluate_call_gate(std::size_t index, guest_ea target,
                                 std::size_t pending_count,
-                                bool pending_all_32) const;
+                                bool pending_all_32,
+                                std::size_t non_save_count = kNpos) const;
     DirectPendingEffect direct_pending_effect(
         std::size_t index, const CallGate& gate,
         std::size_t pending_count) const;
@@ -11179,6 +11188,7 @@ PendingEntry Lowerer::pending_from_index(std::size_t push_index) const {
     entry.op_class = instruction_class(insn);
     entry.form = instruction_form(insn);
     entry.origins = {push_index};
+    entry.save_like = push_is_save_like(push_index);
     if (entry.width_bits == 32 && push_index < esp_delta_known_.size() &&
         esp_delta_known_[push_index]) {
         entry.depth_known = true;
@@ -11193,6 +11203,7 @@ PendingRef Lowerer::pending_ref_from_push(std::size_t push_index) const {
     ref.push_index = push_index;
     ref.width_bits = push_width_at(push_index);
     ref.origins = {push_index};
+    ref.save_like = push_is_save_like(push_index);
     if (ref.width_bits == 32 && push_index < esp_delta_known_.size() &&
         esp_delta_known_[push_index]) {
         ref.depth_known = true;
@@ -11324,6 +11335,7 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
     entry.mnemonic = "phi";
     entry.depth_known = ref.depth_known;
     entry.depth = ref.depth;
+    entry.save_like = ref.save_like;
     return entry;
 }
 
@@ -11353,6 +11365,7 @@ guest_ea Lowerer::pending_origin_ea(const PendingRef& ref) const {
 }
 
 bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
+    if (ref.save_like) return true;
     if (ref.kind == PendingRef::Kind::Push) {
         return push_is_save_like(ref.push_index);
     }
@@ -11363,6 +11376,38 @@ bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
         if (origin < insns_.size() && push_is_save_like(origin)) return true;
     }
     return false;
+}
+
+std::size_t Lowerer::non_save_pending_count(
+    const std::vector<PendingRef>& pending) const {
+    std::size_t count = 0;
+    for (std::size_t k = pending.size(); k-- > 0;) {
+        if (pending_is_save_like(pending[k])) break;
+        ++count;
+    }
+    return count;
+}
+
+std::size_t Lowerer::non_save_pending_count(
+    const std::vector<PendingEntry>& pending) const {
+    std::size_t count = 0;
+    for (std::size_t k = pending.size(); k-- > 0;) {
+        if (pending[k].save_like) break;
+        ++count;
+    }
+    return count;
+}
+
+void Lowerer::pop_non_save_pending(std::vector<PendingRef>& pending) const {
+    while (!pending.empty() && !pending_is_save_like(pending.back())) {
+        pending.pop_back();
+    }
+}
+
+void Lowerer::pop_non_save_pending(std::vector<PendingEntry>& pending) const {
+    while (!pending.empty() && !pending.back().save_like) {
+        pending.pop_back();
+    }
 }
 
 std::vector<PendingRef> Lowerer::simulate_pending(
@@ -11456,7 +11501,8 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
                     ? *insn.branch_target
                     : 0;
             const CallGate gate = evaluate_call_gate(
-                i, target, pending.size(), pending_ref_all_32(pending));
+                i, target, pending.size(), pending_ref_all_32(pending),
+                non_save_pending_count(pending));
             const DirectPendingEffect effect =
                 direct_pending_effect(i, gate, pending.size());
             if (effect == DirectPendingEffect::PopSlots) {
@@ -11465,13 +11511,30 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
                     retired.clear();
                 }
             } else if (effect == DirectPendingEffect::ClearAll) {
+                const std::size_t arg_window =
+                    non_save_pending_count(pending);
+                const bool dual_use =
+                    gate.kind == CallGate::Kind::LiveTyped &&
+                    gate.slots > arg_window;
                 if (direct_caller_cleanup_call(i, pending)) {
-                    retired.insert(retired.end(), pending.begin(),
-                                   pending.end());
+                    if (dual_use) {
+                        retired.insert(retired.end(), pending.begin(),
+                                       pending.end());
+                        pending.clear();
+                    } else {
+                        const std::size_t base = pending.size() - arg_window;
+                        retired.insert(retired.end(), pending.begin() + base,
+                                       pending.end());
+                        pending.erase(pending.begin() + base, pending.end());
+                    }
                 } else {
                     retired.clear();
+                    if (dual_use) {
+                        pending.clear();
+                    } else {
+                        pop_non_save_pending(pending);
+                    }
                 }
-                pending.clear();
             }
         } else if (states_[i].manual_pre) {
             retired.clear();
@@ -12037,6 +12100,9 @@ void Lowerer::compute_pending_flow() {
                         std::vector<std::size_t> origins;
                         for (const std::size_t p : preds) {
                             const PendingRef& source = pending_out_[p][i];
+                            if (pending_is_save_like(source)) {
+                                ref.save_like = true;
+                            }
                             origins.insert(origins.end(),
                                            source.origins.begin(),
                                            source.origins.end());
@@ -13889,8 +13955,9 @@ CallSiteCandidate Lowerer::call_site_candidates(
     // and the last pending push pushes obj_reg itself (`this` on the stack).
     // A real __thiscall keeps this in ECX (e.g. 0x0047967E) and does not
     // match: its last push is not the object register.
+    const std::size_t arg_window = non_save_pending_count(pending);
     bool com_this_on_stack = false;
-    if (!pending.empty()) {
+    if (arg_window > 0) {
         const std::size_t push_index =
             pending.back().kind == PendingRef::Kind::Push
                 ? pending.back().push_index
@@ -13955,9 +14022,7 @@ CallSiteCandidate Lowerer::call_site_candidates(
     out.ecx = !target_reg_ecx && last_ecx_write != kNpos &&
               !com_vtable_in_ecx && !com_this_on_stack;
     out.edx = false;
-    out.stack_args = static_cast<u8>(pending.size() > 255
-                                         ? 255
-                                         : pending.size());
+    out.stack_args = static_cast<u8>(arg_window > 255 ? 255 : arg_window);
     return out;
 }
 
@@ -14055,26 +14120,6 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             }
         }
     }
-    for (const PendingRef& ref : pending) {
-        if (!pending_is_save_like(ref)) continue;
-        std::size_t origin = ref.push_index;
-        if (ref.kind != PendingRef::Kind::Push) {
-            origin = kNpos;
-            for (const std::size_t o : ref.origins) {
-                if (o < insns_.size() && push_is_save_like(o)) {
-                    origin = o;
-                    break;
-                }
-            }
-            if (origin == kNpos) continue;
-        }
-        const DecodedInsn& pi = insns_[origin];
-        const u8 reg = pi.operands[0].reg.index;
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "save-like pending push " + std::string(reg_name(reg)) + " @" +
-                 hex_ea(pi.ea)});
-    }
     // Same-slot conflicts apply only to fallback sites.
     if (has_abs_target &&
         std::binary_search(conflict_slots_.begin(), conflict_slots_.end(),
@@ -14083,7 +14128,9 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             {Reason::IndirectSignatureAmbiguous,
              "signature conflict at target slot " + hex_ea(abs_target)});
     }
-    for (const PendingRef& p : pending) {
+    const std::size_t arg_window = non_save_pending_count(pending);
+    for (std::size_t k = 0; k < arg_window; ++k) {
+        const PendingRef& p = pending[pending.size() - 1 - k];
         const u8 w = pending_width(p);
         if (w != 32) {
             unsupported.push_back(
@@ -14092,11 +14139,10 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                      std::to_string(w) + " != 32"});
         }
     }
-    if (pending.size() > 16) {
+    if (arg_window > 16) {
         unsupported.push_back(
             {Reason::IndirectSignatureUnsupported,
-             "pending stack args " + std::to_string(pending.size()) +
-                 " > 16"});
+             "pending stack args " + std::to_string(arg_window) + " > 16"});
     }
 
     if (!unsupported.empty() || !ambiguous.empty()) {
@@ -15489,7 +15535,8 @@ void Lowerer::analyze_indirect_tail_jumps() {
 
 CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
                                      std::size_t pending_count,
-                                     bool pending_all_32) const {
+                                     bool pending_all_32,
+                                     std::size_t non_save_count) const {
     CallGate gate;
     const DecodedInsn& insn = insns_[index];
     if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
@@ -15551,7 +15598,12 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             gate.detail = detail;
             return gate;
         }
-        if (pending_count < gate.slots) {
+        const std::size_t effective_pending =
+            (non_save_count != kNpos && non_save_count < pending_count &&
+             gate.slots <= non_save_count)
+                ? non_save_count
+                : pending_count;
+        if (effective_pending < gate.slots) {
             // Verified variadic minimum fixed arity: the trailing declared
             // slots are the address-taken variadic home slot(s); a caller may
             // omit them while it still supplies the fixed prefix. Only the
@@ -15561,7 +15613,7 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             const u32 min_fixed = info.abi->varargs_min_fixed_slots;
             const bool varargs_prefix =
                 min_fixed != 0 && min_fixed < gate.slots &&
-                pending_count >= min_fixed &&
+                effective_pending >= min_fixed &&
                 info.abi->cleanup == abi::CleanupOwner::Caller &&
                 info.abi->ret_imm_bytes == 0 && info.abi->ret_imm_unique &&
                 !info.abi->no_ret && !info.abi->st0 &&
@@ -15571,14 +15623,14 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
                 gate.kind = CallGate::Kind::Gated;
                 gate.reason = Reason::CallArgsMismatch;
                 gate.detail = "pending stack args " +
-                              std::to_string(pending_count) +
+                              std::to_string(effective_pending) +
                               " != declared slots " +
                               std::to_string(gate.slots);
                 gate.missing_stack_only = true;
                 return gate;
             }
         }
-        if (pending_count > gate.slots) {
+        if (effective_pending > gate.slots) {
             const bool direct_call =
                 insn.op == Op::Call && insn.branch == BranchKind::Direct;
             // A Double-returning callee may also take surplus outer pending
@@ -15587,12 +15639,12 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             // own declared slots).
             const bool kind_ok = !info.abi->st0;
             if (!direct_call || !pending_all_32 ||
-                pending_count > 256 || !kind_ok ||
+                effective_pending > 256 || !kind_ok ||
                 !typed_surplus_abi_ok(*info.abi, gate.slots)) {
                 gate.kind = CallGate::Kind::Gated;
                 gate.reason = Reason::CallArgsMismatch;
                 gate.detail = "pending stack args " +
-                              std::to_string(pending_count) +
+                              std::to_string(effective_pending) +
                               " > declared slots " +
                               std::to_string(gate.slots) +
                               " (surplus not allowed)";
@@ -16152,7 +16204,8 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         return;
     }
     const CallGate gate = evaluate_call_gate(
-        index, target_ea, pending_.size(), pending_entry_all_32(pending_));
+        index, target_ea, pending_.size(), pending_entry_all_32(pending_),
+        non_save_pending_count(pending_));
     if (gate.kind == CallGate::Kind::LiveImport) {
         const EmitImportContract* contract =
             find_import_contract(gate.target.slot_ea);
@@ -16355,7 +16408,14 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     pending_.clear();
                 }
             } else if (effect == DirectPendingEffect::ClearAll) {
-                pending_.clear();
+                const std::size_t arg_window =
+                    non_save_pending_count(pending_);
+                if (gate.kind == CallGate::Kind::LiveTyped &&
+                    gate.slots > arg_window) {
+                    pending_.clear();
+                } else {
+                    pop_non_save_pending(pending_);
+                }
             }
             return;
         }
