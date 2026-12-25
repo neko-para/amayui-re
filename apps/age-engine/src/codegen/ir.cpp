@@ -44,6 +44,19 @@ const char* op_name(Op op) noexcept {
         case Op::Adc: return "adc";
         case Op::Movsx: return "movsx";
         case Op::Int3: return "int3";
+        case Op::Ror: return "ror";
+        case Op::Shrd: return "shrd";
+        case Op::Rcr: return "rcr";
+        case Op::Sahf: return "sahf";
+        case Op::Xlat: return "xlat";
+        case Op::Bt: return "bt";
+        case Op::Bts: return "bts";
+        case Op::Btr: return "btr";
+        case Op::Btc: return "btc";
+        case Op::Cwde: return "cwde";
+        case Op::Cbw: return "cbw";
+        case Op::Cwd: return "cwd";
+        case Op::Bswap: return "bswap";
     }
     return "unclassified";
 }
