@@ -2277,7 +2277,8 @@ private:
     void emit_push_snapshot(std::size_t index, const std::string& value,
                             std::string& code);
     void emit_direct_call(std::size_t index, std::string& code);
-    bool try_inline_intra_function_call(guest_ea target, std::string& code);
+    bool try_inline_intra_function_call(std::size_t call_index,
+                                         guest_ea target, std::string& code);
     void emit_tail_call(std::size_t index, const TargetInfo& target,
                         std::string& code);
     void handle_manual_call(std::size_t index, Reason reason,
@@ -2352,6 +2353,8 @@ private:
     std::vector<IndirectTailJumpPlan> tail_jump_plans_;
 
     std::vector<std::size_t> insn_push_temp_;
+    // Local helper entries currently being inline-expanded (recursion guard).
+    std::vector<guest_ea> inline_active_;
     std::size_t push_counter_ = 0;
     std::size_t temp_counter_ = 0;
     // Function-level frame plan (computed once after frame_check()).
@@ -13408,14 +13411,22 @@ void Lowerer::record_gate_diagnostics(const TargetInfo& target,
 }
 
 // A direct call to an address inside this same function's decoded ranges is a
-// local helper entry, not a separate function: MSVC emits the lock/unlock
-// wrappers (and similar out-of-line fragments) inside the owning function's
-// body, and `.lst` never gives them their own function. They are absent from
-// the group index by construction, not by omission. Lower a narrow
-// straight-line thunk by re-emitting its instructions at the call site and
-// dropping the trailing `ret` (the call returns to the next instruction).
-// Anything else stays fail-closed as unknown_target.
-bool Lowerer::try_inline_intra_function_call(guest_ea target,
+// local helper entry, not a separate function: MSVC emits lock/unlock
+// wrappers, EH cleanup epilogues and similar out-of-line fragments inside the
+// owning function's body, and `.lst` never gives them their own function.
+// They are absent from the group index by construction, not by omission.
+//
+// Inline-expand the locally decoded CFG at the call site: each `ret` becomes
+// a branch to an end label (the call's return continuation), and internal
+// jumps keep targeting labels inside the expansion. Every instruction is
+// re-lowered by the normal path, so frame slots (`frame_buf` / promoted
+// locals), guest registers, x87 stack slots, flags and the pending argument
+// stack are exactly those of the owning function. Only direct intra-region
+// control flow that is stack-neutral at every block boundary (empty pending
+// at entry and after each segment) is accepted; anything else stays
+// fail-closed as unknown_target.
+bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
+                                             guest_ea target,
                                              std::string& code) {
     if (in_.index == nullptr) return false;
     if (resolve_target(target).kind != TargetKind::Unknown) return false;
@@ -13430,56 +13441,143 @@ bool Lowerer::try_inline_intra_function_call(guest_ea target,
     }
     if (!inside_own_ranges) return false;
     if (!pending_.empty()) return false;
+    if (inline_active_.size() >= 8) return false;
+    if (std::find(inline_active_.begin(), inline_active_.end(), target) !=
+        inline_active_.end()) {
+        return false;
+    }
 
-    std::vector<std::size_t> inline_sequence;
-    std::size_t pushes = 0;
-    std::size_t pops = 0;
-    bool saw_call = false;
-    bool terminated = false;
-    for (std::size_t i = target_it->second; i < insns_.size(); ++i) {
+    const auto fallthrough_index = [&](std::size_t i) -> std::size_t {
+        if (i + 1 >= insns_.size()) return kNpos;
+        if (insns_[i].ea + insns_[i].length != insns_[i + 1].ea) return kNpos;
+        return i + 1;
+    };
+    const auto target_index = [&](const DecodedInsn& insn) -> std::size_t {
+        if (insn.branch != BranchKind::Direct || !insn.branch_target) {
+            return kNpos;
+        }
+        const auto it = index_by_ea_.find(*insn.branch_target);
+        return it == index_by_ea_.end() ? kNpos : it->second;
+    };
+
+    // ---- collect the local subroutine's decoded CFG ----
+    std::vector<std::size_t> region;
+    std::vector<bool> in_region(insns_.size(), false);
+    std::vector<std::size_t> work;
+    in_region[target_it->second] = true;
+    work.push_back(target_it->second);
+    bool ok = true;
+    const auto add_successor = [&](std::size_t j) {
+        if (j == kNpos || j >= insns_.size()) {
+            ok = false;
+            return;
+        }
+        if (!in_region[j]) {
+            in_region[j] = true;
+            work.push_back(j);
+        }
+    };
+    while (!work.empty() && ok) {
+        const std::size_t i = work.back();
+        work.pop_back();
+        region.push_back(i);
         const DecodedInsn& insn = insns_[i];
-        if (insn.op == Op::Ret) {
-            if (insn.operand_count != 0) return false;
-            terminated = true;
+        if (states_[i].manual_pre) {
+            ok = false;
             break;
         }
-        if (states_[i].structural || states_[i].manual_pre) return false;
+        // The static x87 stack height is planned per original block from the
+        // function entry, so an inline copy at a call site with another depth
+        // would use the wrong fp slots. Keep x87 subroutines fail-closed.
+        if (find_x87_desc(insn.mnemonic) != nullptr) {
+            ok = false;
+            break;
+        }
         switch (insn.op) {
-            case Op::Push:
-                ++pushes;
+            case Op::Ret:
+                if (insn.operand_count != 0) ok = false;
                 break;
-            case Op::Pop:
-                ++pops;
+            case Op::Jmp:
+                add_successor(target_index(insn));
                 break;
-            case Op::Call: {
-                if (insn.branch != BranchKind::Direct ||
-                    !insn.branch_target.has_value()) {
-                    return false;
-                }
-                const TargetInfo nested = resolve_target(*insn.branch_target);
-                if (nested.kind != TargetKind::Import &&
-                    nested.kind != TargetKind::Typed) {
-                    return false;
-                }
-                if (nested.abi != nullptr &&
-                    (resolution_st0_inputs(*nested.abi) != 0 ||
-                     effective_return_kind(nested.abi->return_kind) ==
-                         abi::ReturnKind::Double)) {
-                    return false;
-                }
-                saw_call = true;
+            case Op::Jcc:
+                add_successor(target_index(insn));
+                add_successor(fallthrough_index(i));
                 break;
-            }
-            case Op::Mov:
-            case Op::Lea:
-            case Op::Nop:
+            case Op::Call:
+                if (insn.branch != BranchKind::Direct) {
+                    ok = false;
+                    break;
+                }
+                if (call_st0_input(i) != 0 ||
+                    effective_return_kind(call_return_kind(i)) ==
+                        abi::ReturnKind::Double) {
+                    ok = false;
+                    break;
+                }
+                add_successor(fallthrough_index(i));
+                break;
+            case Op::Int3:
+                ok = false;
                 break;
             default:
-                return false;
+                if (insn.flow == FlowClass::Trap ||
+                    insn.flow == FlowClass::Unsupported) {
+                    ok = false;
+                    break;
+                }
+                add_successor(fallthrough_index(i));
+                break;
         }
-        inline_sequence.push_back(i);
     }
-    if (!terminated || !saw_call || pushes != pops) return false;
+    if (!ok || region.empty()) return false;
+    std::sort(region.begin(), region.end());
+
+    // Every flag consumer inside the expansion must have been planned from a
+    // producer inside it. Cross-block / merge plans need flag phi variables
+    // assigned on edges that this inlined copy does not emit, so they stay
+    // fail-closed.
+    for (const std::size_t i : region) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op != Op::Jcc && insn.op != Op::Setcc &&
+            insn.op != Op::Sbb && insn.op != Op::Adc) {
+            continue;
+        }
+        const ConsumerPlan& plan = consumer_plans_[i];
+        if (!plan.analyzed || !plan.ok) return false;
+        for (int b = 0; b < 5; ++b) {
+            if ((plan.required & static_cast<u8>(1u << b)) == 0) continue;
+            if (!plan.phi_expr[b].empty()) return false;
+            const std::size_t src = plan.src[b];
+            if (src == kNpos || src >= in_region.size() || !in_region[src]) {
+                return false;
+            }
+        }
+        if (!plan.merge_sources.empty()) return false;
+    }
+
+    // One expansion segment per original basic block. A label sits outside
+    // each `{ ... }` scope so temporaries declared in one block never cross a
+    // `goto` (the same scoping shape as emit_body's blocks).
+    std::vector<std::vector<std::size_t>> segments;
+    for (const std::size_t i : region) {
+        if (segments.empty() ||
+            insn_block_[segments.back().back()] != insn_block_[i]) {
+            segments.push_back({});
+        }
+        segments.back().push_back(i);
+    }
+    for (const auto& segment : segments) {
+        for (std::size_t k = 1; k < segment.size(); ++k) {
+            if (segment[k] != segment[k - 1] + 1) return false;
+        }
+    }
+    const auto next_region_index = [&](std::size_t i) -> std::size_t {
+        auto it = std::lower_bound(region.begin(), region.end(), i);
+        if (it == region.end() || *it != i) return kNpos;
+        ++it;
+        return it == region.end() ? kNpos : *it;
+    };
 
     // Emission is transactional: a nested gate may still refuse after the
     // static scan (pending stack args, unresolved import contract). Restore
@@ -13487,51 +13585,131 @@ bool Lowerer::try_inline_intra_function_call(guest_ea target,
     const EmitResult saved_result = result_;
     const std::vector<InsnState> saved_states = states_;
     const std::vector<PendingEntry> saved_pending = pending_;
+    const std::vector<FlagInfo> saved_producer_infos = producer_infos_;
     const std::size_t saved_temp = temp_counter_;
+    const int saved_x87_depth = cur_x87_depth_;
+    const bool saved_note_fallthrough = note_fallthrough_;
+
+    const std::string label_prefix =
+        "L_inl_" + hex8(static_cast<u32>(insns_[call_index].ea)) + "_" +
+        hex8(static_cast<u32>(target));
+    const auto label_of = [&](std::size_t i) {
+        return label_prefix + "_" + hex8(static_cast<u32>(insns_[i].ea));
+    };
+    const std::string end_label = label_prefix + "_end";
+
     std::string inline_code;
-    bool ok = true;
-    for (const std::size_t i : inline_sequence) {
-        const DecodedInsn& insn = insns_[i];
-        if (insn.op == Op::Call) {
-            const std::size_t spots_before = result_.spots.size();
-            emit_direct_call(i, inline_code);
-            if (result_.spots.size() != spots_before) {
-                ok = false;
-                break;
-            }
-        } else {
-            Reason fail_reason = Reason::OpUnsupported;
-            std::string fail_detail;
-            if (!lower_instruction(i, inline_code, &fail_reason,
-                                   &fail_detail)) {
-                ok = false;
-                break;
-            }
+    inline_code += kIndent + "// local thunk @" + hex_ea(target) +
+                   " (same-function helper)\n";
+    inline_active_.push_back(target);
+    bool emitted_ok = true;
+    for (const auto& segment : segments) {
+        if (!pending_.empty()) {
+            emitted_ok = false;
+            break;
         }
-    }
-    if (ok) {
-        if (pending_.size() != saved_pending.size()) {
-            ok = false;
-        } else {
-            for (std::size_t k = 0; k < pending_.size(); ++k) {
-                if (pending_[k].push_index != saved_pending[k].push_index ||
-                    pending_[k].value != saved_pending[k].value ||
-                    pending_[k].origins != saved_pending[k].origins) {
-                    ok = false;
+        inline_code += kIndent + label_of(segment.front()) + ": {\n";
+        for (std::size_t pos = 0; pos < segment.size() && emitted_ok; ++pos) {
+            const std::size_t i = segment[pos];
+            const DecodedInsn& insn = insns_[i];
+            if (x87_static_ok_) cur_x87_depth_ = x87_depth_before_[i];
+            bool falls_through = true;
+            if (states_[i].structural) {
+                // Mirror emit_body's treatment of structural instructions
+                // (frame prologue/epilogue, save pairs, stack updates,
+                // no-ops): they emit no ordinary instruction code.
+                if (states_[i].clears_pending) {
+                    std::size_t words = 0;
+                    if (!(plain_add_esp_cleanup_delta(insn, &words) &&
+                          try_pop_pending_words(pending_, words))) {
+                        emitted_ok = false;
+                        break;
+                    }
+                }
+                if (states_[i].save_pop) {
+                    const u8 reg = states_[i].save_pop_reg;
+                    if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
+                        inline_code += kIndent + std::string(reg_name(reg)) +
+                                       " = 0;\n";
+                    }
+                }
+            } else if (insn.op == Op::Ret) {
+                if (!pending_.empty()) {
+                    emitted_ok = false;
+                    break;
+                }
+                inline_code += kIndent + "goto " + end_label + ";\n";
+                falls_through = false;
+            } else if (insn.op == Op::Jmp) {
+                const std::size_t t = target_index(insn);
+                if (t == kNpos || !in_region[t]) {
+                    emitted_ok = false;
+                    break;
+                }
+                inline_code += kIndent + "goto " + label_of(t) + ";\n";
+                falls_through = false;
+            } else if (insn.op == Op::Jcc) {
+                std::string condition;
+                if (!condition_from_plan(i, &condition)) {
+                    emitted_ok = false;
+                    break;
+                }
+                const std::size_t t = target_index(insn);
+                const std::size_t fall = fallthrough_index(i);
+                if (t == kNpos || !in_region[t] || fall == kNpos ||
+                    !in_region[fall]) {
+                    emitted_ok = false;
+                    break;
+                }
+                inline_code += kIndent + "if (" +
+                               strip_outer_parens(condition) + ") {\n";
+                inline_code += kIndent + kIndent + "goto " + label_of(t) +
+                               ";\n";
+                inline_code += kIndent + "}\n";
+                inline_code += kIndent + "goto " + label_of(fall) + ";\n";
+                falls_through = false;
+            } else if (insn.op == Op::Call) {
+                const std::size_t spots_before = result_.spots.size();
+                emit_direct_call(i, inline_code);
+                if (result_.spots.size() != spots_before) {
+                    emitted_ok = false;
+                    break;
+                }
+            } else {
+                Reason fail_reason = Reason::OpUnsupported;
+                std::string fail_detail;
+                if (!lower_instruction(i, inline_code, &fail_reason,
+                                       &fail_detail)) {
+                    emitted_ok = false;
                     break;
                 }
             }
+            if (!falls_through) continue;
+            const std::size_t fall = fallthrough_index(i);
+            if (fall == kNpos || !in_region[fall]) {
+                emitted_ok = false;
+                break;
+            }
+            if (next_region_index(i) != fall) {
+                inline_code += kIndent + "goto " + label_of(fall) + ";\n";
+            }
         }
+        if (!emitted_ok) break;
+        inline_code += kIndent + "}\n";
     }
-    if (!ok) {
+    inline_active_.pop_back();
+    if (emitted_ok && !pending_.empty()) emitted_ok = false;
+    if (!emitted_ok) {
         result_ = saved_result;
         states_ = saved_states;
         pending_ = saved_pending;
+        producer_infos_ = saved_producer_infos;
         temp_counter_ = saved_temp;
+        cur_x87_depth_ = saved_x87_depth;
+        note_fallthrough_ = saved_note_fallthrough;
         return false;
     }
-    code += kIndent + "// local thunk @" + hex_ea(target) +
-            " (same-function helper)\n";
+    inline_code += kIndent + end_label + ": ;\n";
     code += inline_code;
     return true;
 }
@@ -13539,7 +13717,8 @@ bool Lowerer::try_inline_intra_function_call(guest_ea target,
 void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
-    if (target_ea != 0 && try_inline_intra_function_call(target_ea, code)) {
+    if (target_ea != 0 &&
+        try_inline_intra_function_call(index, target_ea, code)) {
         return;
     }
     const CallGate gate = evaluate_call_gate(
@@ -15824,6 +16003,16 @@ void Lowerer::emit_body(std::string* body) {
                  ";\n";
     }
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        // A block with no path from the entry through the emitted CFG is dead
+        // code: MSVC SEH/C++ exception funclets, shared out-of-line chunks
+        // and orphaned tails are decoded into the function's ranges but no
+        // direct edge reaches them (calls only fall through here; local
+        // subroutine entries are inlined at their reachable call site).
+        // Emitting manual traps for dead blocks would report lowering gaps
+        // that no execution can reach, so omit them entirely. A block that
+        // only becomes reachable through an indirect jump is also dead here:
+        // that dispatch site itself is a manual trap or a tail-call exit.
+        if (!blocks_[b].reachable) continue;
         const Block& block = blocks_[b];
         current_block_ = b;
         cur_x87_depth_ =
@@ -16125,12 +16314,23 @@ EmitResult Lowerer::run() {
         frame_usage.frame_bytes = static_cast<u32>(bytes);
     }
 
+    // A record may only name a site the emitted code can reach; dead-block
+    // analysis records are dropped with the dead block itself.
+    const auto site_is_reachable = [&](guest_ea site_ea) {
+        const auto it = index_by_ea_.find(site_ea);
+        if (it == index_by_ea_.end()) return true;
+        const std::size_t bb = block_of_insn(it->second);
+        if (bb == kNpos || bb >= blocks_.size()) return true;
+        return blocks_[bb].reachable;
+    };
+
     // S2c: one record per emitted indirect call site (EA order).
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         const DecodedInsn& insn = insns_[i];
         if (insn.op != Op::Call || insn.branch == BranchKind::Direct) {
             continue;
         }
+        if (!site_is_reachable(insn.ea)) continue;
         const IndirectPlan plan =
             i < indirect_plans_.size() ? indirect_plans_[i]
                                        : IndirectPlan{};
@@ -16176,6 +16376,7 @@ EmitResult Lowerer::run() {
         if (insn.op != Op::Jmp || insn.branch == BranchKind::Direct) {
             continue;
         }
+        if (!site_is_reachable(insn.ea)) continue;
         const IndirectTailJumpPlan plan =
             i < tail_jump_plans_.size() ? tail_jump_plans_[i]
                                         : IndirectTailJumpPlan{};
@@ -16202,6 +16403,14 @@ EmitResult Lowerer::run() {
         rec.resolved_ea = plan.resolved_ea;
         result_.indirect_jumps.push_back(rec);
     }
+
+    result_.incompatible.erase(
+        std::remove_if(result_.incompatible.begin(),
+                       result_.incompatible.end(),
+                       [&](const IncompatibleCall& rec) {
+                           return !site_is_reachable(rec.site_ea);
+                       }),
+        result_.incompatible.end());
 
     EmitResult result;
     result.spots = std::move(result_.spots);

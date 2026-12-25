@@ -6976,8 +6976,8 @@ void guard_s2c_r2_target_edges() {
               "s2c r2 worklist failure: m_ebp32 stays NotAttempted");
     }
 
-    // 2) Unreachable blocks: resolvable forms Unresolved, memory forms
-    // NotAttempted.
+    // 2) Unreachable blocks: dead-block elision removes their records too,
+    // so a dead site never surfaces in indirect_calls.tsv / incompatible.tsv.
     {
         GuardTargets t;
         t.imports.push_back(make_contract(0x00500230u, "KERNEL32.dll", "FnDead",
@@ -6995,22 +6995,13 @@ void guard_s2c_r2_target_edges() {
         code.push_back(0xC3);
         const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
                                         true, {}, {}, &target);
-        const IndirectCallRecord* rreg = record_at(r, kEntry + 1);
-        const IndirectCallRecord* rabs = record_at(r, kEntry + 3);
-        const IndirectCallRecord* rmem = record_at(r, kEntry + 9);
-        const IndirectCallRecord* rebp = record_at(r, kEntry + 11);
-        check(rreg != nullptr &&
-                  rreg->target_resolution == TargetResolution::Unresolved,
-              "s2c r2 unreachable r32: Unresolved");
-        check(rabs != nullptr &&
-                  rabs->target_resolution == TargetResolution::Unresolved,
-              "s2c r2 unreachable m_abs32: Unresolved");
-        check(rmem != nullptr &&
-                  rmem->target_resolution == TargetResolution::NotAttempted,
-              "s2c r2 unreachable m_mem32: NotAttempted");
-        check(rebp != nullptr &&
-                  rebp->target_resolution == TargetResolution::NotAttempted,
-              "s2c r2 unreachable m_ebp32: NotAttempted");
+        check(record_at(r, kEntry + 1) == nullptr &&
+                  record_at(r, kEntry + 3) == nullptr &&
+                  record_at(r, kEntry + 9) == nullptr &&
+                  record_at(r, kEntry + 11) == nullptr,
+              "s2c r2 unreachable: dead block contributes no indirect record");
+        check(r.spots.empty() && r.incompatible.empty(),
+              "s2c r2 unreachable: dead block contributes no manual row");
     }
 
     // 3) An indirect call kills eax/ecx/edx but preserves ebx/esi/edi.
@@ -8941,15 +8932,14 @@ void guard_seh_prolog4_frame() {
     }), eh, abi);
     check(!positive.whole_reason.has_value(),
           "seh prolog4: unreachable mov esp does not whole-manual");
-    check(positive.status == EmitStatus::EmittedLocalManual,
-          "seh prolog4: positive emits as local-manual");
-    check(positive.spots.size() == 1 &&
-              has_spot_at(positive, kResetEa, Reason::FrameModified),
-          "seh prolog4: only the unreachable mov esp is a frame_modified spot");
+    check(positive.status == EmitStatus::EmittedAuto &&
+              positive.spots.empty(),
+          "seh prolog4: unreachable handler block is dead-code eliminated");
     check(positive.definition.find(
-              "rt::manual_trap(0x00401000u, 0x00401018u, \"mov\", "
-              "\"frame_modified\");") != std::string::npos,
-          "seh prolog4: unreachable mov esp emits a local manual_trap");
+              "L_" + hex_ea(kResetEa).substr(2)) == std::string::npos &&
+              positive.definition.find("manual_trap") ==
+                  std::string::npos,
+          "seh prolog4: dead block emits neither a label nor a trap");
     check(positive.definition.find("eax = local_04;") != std::string::npos &&
               positive.definition.find("local_04 = eax;") !=
                   std::string::npos,
@@ -12332,17 +12322,82 @@ void guard_intra_function_local_call() {
         remember("local thunk call", r.definition);
     }
     {
-        // 0x401000 call 0x401010; 0x401005 ret; nops; 0x401010 inc eax; ret.
-        // Not a straight-line call thunk: the call site stays unknown_target.
+        // Branched local epilogue (the `__ehvec_ctor` / `__ehvec_dtor` shape):
+        //   0x401000 call 0x401020
+        //   0x401005 add eax, 1
+        //   0x401008 ret
+        //   ... nops ...
+        //   0x401020 test eax, eax
+        //   0x401022 jnz 0x40102D
+        //   0x401024 push 0x0D
+        //   0x401026 call 0x401100
+        //   0x40102B pop ecx
+        //   0x40102C nop
+        //   0x40102D ret
+        // The local block has an internal conditional branch, push/pop and a
+        // nested typed call; every path returns through the same local `ret`.
+        std::vector<u8> code = bytes_of(
+            {0xE8, 0x1B, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x01, 0xC3});
+        for (int i = 0; i < 23; ++i) code.push_back(0x90);
+        const std::vector<u8> local = bytes_of({
+            0x85, 0xC0, 0x75, 0x09, 0x6A, 0x0D, 0xE8, 0xD5, 0x00, 0x00,
+            0x00, 0x59, 0x90, 0xC3,
+        });
+        code.insert(code.end(), local.begin(), local.end());
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "local epilogue call");
+        check(r.definition.find("// local thunk @0x00401020") !=
+                  std::string::npos,
+              "local epilogue call: same-function helper is inlined at the site");
+        check(r.definition.find("L_inl_00401000_00401020_") !=
+                  std::string::npos &&
+                  r.definition.find("goto L_inl_") != std::string::npos,
+              "local epilogue call: internal branches target inline labels");
+        check(r.definition.find("std::uint32_t p0 = 0x0000000du;") !=
+                  std::string::npos,
+              "local epilogue call: conditional path materializes the push");
+        check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+                  std::string::npos,
+              "local epilogue call: nested direct call is typed");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "local epilogue call: pop consumes the caller-cleanup slot");
+        check(r.definition.find("guest_fn_00401020") == std::string::npos,
+              "local epilogue call: no fabricated guest function entry");
+        check(r.definition.find("eax = (eax + 0x00000001u);") !=
+                  std::string::npos,
+              "local epilogue call: the caller continues after the call");
+        check(r.incompatible.empty(),
+              "local epilogue call: no incompatible row");
+        remember("local epilogue call", r.definition);
+    }
+    {
+        // 0x401000 call 0x401010; 0x401005 ret; nops; 0x401010 int3; ret.
+        // A local target containing an unsupported instruction stays
+        // fail-closed as unknown_target at the call site.
         std::vector<u8> code = bytes_of(
             {0xE8, 0x0B, 0x00, 0x00, 0x00, 0xC3});
         for (int i = 0; i < 10; ++i) code.push_back(0x90);
-        code.push_back(0x40);
+        code.push_back(0xCC);
         code.push_back(0xC3);
         const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
         check(has_spot_at(r, 0x00401000u, Reason::UnknownTarget),
-              "local thunk call: non-thunk local target stays unknown_target");
+              "local thunk negative: unsupported local body stays unknown_target");
         remember("local thunk negative", r.definition);
+    }
+    {
+        // 0x401000 call 0x401010; 0x401005 ret; nops; 0x401010 fld1; ret.
+        // x87 depth is planned per original block, not per inline call site:
+        // a local body touching the x87 stack stays fail-closed.
+        std::vector<u8> code = bytes_of(
+            {0xE8, 0x0B, 0x00, 0x00, 0x00, 0xC3});
+        for (int i = 0; i < 10; ++i) code.push_back(0x90);
+        code.push_back(0xD9);
+        code.push_back(0xE8);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(has_spot_at(r, 0x00401000u, Reason::UnknownTarget),
+              "local thunk negative: x87 local body stays unknown_target");
+        remember("local thunk x87 negative", r.definition);
     }
 }
 
@@ -12990,10 +13045,11 @@ void guard_pending_slot_merge() {
     }
 }
 
-// 33a) MSVC C++ EH funclet tail: an unreachable block ending in
-// `mov eax, <nonzero aligned imm32>; jmp ___CxxFrameHandler3` is emitted as a
-// structured trap + normal return with no manual spot and no incompatible
-// tail-call row. Every deviation stays on the fail-closed tail-call path.
+// 33a) Dead-block elision: a decoded block with no path from the entry
+// through the emitted CFG (MSVC C++ EH funclets, shared out-of-line chunks,
+// unreachable handler blocks) is not emitted and produces no manual spot or
+// incompatible record. Previously such blocks were lowered in place and
+// produced structured traps even though no emitted edge could reach them.
 void guard_cxx_frame_handler3_tail() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
     const BodyAbiResolution abi = make_abi();
@@ -13018,69 +13074,56 @@ void guard_cxx_frame_handler3_tail() {
         code.push_back(0xE9);
         append32(code, static_cast<u32>(target - next));
     };
-    const auto trap_for = [](guest_ea jmp_ea) {
-        char buffer[16];
-        std::snprintf(buffer, sizeof(buffer), "0x%08xu",
-                      static_cast<unsigned>(jmp_ea));
-        return std::string("rt::manual_trap(0x00401000u, ") + buffer +
-               ", \"jmp\", \"seh_cxx_frame_handler3\");";
-    };
     const std::vector<u8> reachable_prefix =
         bytes_of({0x55, 0x89, 0xE5, 0xC9, 0xC3});
+    const std::string dead_label =
+        "L_" + hex_ea(kEntry + static_cast<guest_ea>(reachable_prefix.size()))
+                  .substr(2);
 
-    // Positive: reachable ret, then the unreachable handler tail.
+    // Positive: reachable ret, then the unreachable ___CxxFrameHandler3
+    // funclet tail. The dead block is elided: no label, trap, spot or
+    // incompatible row; the caller-facing path still returns normally.
     {
         std::vector<u8> code = reachable_prefix;
         mov_eax_imm32(code, 0x00000004u);
-        const std::size_t jmp_off = code.size();
         jmp_direct(code, 0x004E7094u);
-        const guest_ea jmp_ea = kEntry + static_cast<guest_ea>(jmp_off);
         const EmitResult r = emit_bytes(code, facts, abi);
-        require_no_manual(r, "cxx frame handler3 positive");
+        require_no_manual(r, "dead cxx handler tail");
+        check(r.status == EmitStatus::EmittedAuto,
+              "dead cxx handler tail: dead block adds no manual status");
         check(r.incompatible.empty(),
-              "cxx frame handler3 positive: no incompatible call row");
-        check(r.definition.find(trap_for(jmp_ea)) != std::string::npos,
-              "cxx frame handler3 positive: structured trap at the jmp EA",
-              trap_for(jmp_ea).c_str());
-        check(r.definition.find("guest_fn_004E7094") == std::string::npos,
-              "cxx frame handler3 positive: no call to the runtime helper");
-        check(r.definition.find("seh_cxx_frame_handler3") != std::string::npos &&
-                  r.definition.find("return eax;") != std::string::npos,
-              "cxx frame handler3 positive: trap followed by normal return");
-        check(r.definition.find("// MANUAL @" + hex_ea(jmp_ea)) ==
+              "dead cxx handler tail: no incompatible call row");
+        check(r.definition.find("seh_cxx_frame_handler3") ==
                   std::string::npos,
-              "cxx frame handler3 positive: jmp is not a manual spot");
-        remember("cxx frame handler3 positive", r.definition);
+              "dead cxx handler tail: dead block emits no structured trap");
+        check(r.definition.find(dead_label) == std::string::npos,
+              "dead cxx handler tail: dead block label is not emitted");
+        check(r.definition.find("guest_fn_004E7094") == std::string::npos,
+              "dead cxx handler tail: no call to the runtime helper");
+        check(r.definition.find("return eax;") != std::string::npos,
+              "dead cxx handler tail: reachable path still returns");
+        remember("dead cxx handler tail", r.definition);
     }
 
-    // Positive: the entry of an unreachable handler stub block
-    // (`mov edx, [esp+8]; lea eax, [edx+0xc]; ...; jmp
-    // ___CxxFrameHandler3`) specializes the establisher-frame load to a
-    // defined zero; the dead block still ends in the structured trap and
-    // produces no EspRelative manual spot.
+    // Positive: an unreachable handler stub block with the establisher-frame
+    // load is dropped as a whole (no EspRelative spot, no zeroing
+    // specialization emitted).
     {
         std::vector<u8> code = reachable_prefix;
-        const std::size_t load_off = code.size();
         mov_edx_esp8(code);
         lea_eax_edx_0c(code);
         mov_eax_imm32(code, 0x00000004u);
-        const std::size_t jmp_off = code.size();
         jmp_direct(code, 0x004E7094u);
-        const guest_ea load_ea = kEntry + static_cast<guest_ea>(load_off);
-        const guest_ea jmp_ea = kEntry + static_cast<guest_ea>(jmp_off);
         const EmitResult r = emit_bytes(code, facts, abi);
-        require_no_manual(r, "seh handler stub entry");
+        require_no_manual(r, "dead seh handler stub entry");
         check(!has_spot(r, Reason::EspRelative),
-              "seh handler stub entry: no EspRelative spot");
+              "dead seh handler stub entry: no EspRelative spot");
         check(r.definition.find("edx = 0u; /* seh handler stub establisher "
-                                "frame */") != std::string::npos,
-              "seh handler stub entry: edx initialized to zero");
-        check(r.definition.find("// MANUAL @" + hex_ea(load_ea)) ==
-                  std::string::npos,
-              "seh handler stub entry: entry load is not a manual spot");
-        check(r.definition.find(trap_for(jmp_ea)) != std::string::npos,
-              "seh handler stub entry: structured handler trap at jmp");
-        remember("seh handler stub entry", r.definition);
+                                "frame */") == std::string::npos,
+              "dead seh handler stub entry: dead block is not specialized");
+        check(r.definition.find(dead_label) == std::string::npos,
+              "dead seh handler stub entry: dead block label is not emitted");
+        remember("dead seh handler stub entry", r.definition);
     }
 
     // Negative: a reachable entry block's `mov edx, [esp+8]` keeps the
@@ -13100,78 +13143,74 @@ void guard_cxx_frame_handler3_tail() {
               "seh handler stub reachable entry: no stub specialization");
     }
 
-    // Negative: the same load in an unreachable block whose tail is not the
-    // exact ___CxxFrameHandler3 funclet tail stays EspRelative.
+    // Negative: the same load in an unreachable block is also gone, whatever
+    // its tail looks like.
     {
         std::vector<u8> code = reachable_prefix;
-        const std::size_t load_off = code.size();
         mov_edx_esp8(code);
         mov_eax_imm32(code, 0x00000004u);
         jmp_direct(code, 0x004E7098u);
-        const guest_ea load_ea = kEntry + static_cast<guest_ea>(load_off);
         const EmitResult r = emit_bytes(code, facts, abi);
-        check(has_spot_at(r, load_ea, Reason::EspRelative),
-              "seh handler stub wrong tail: EspRelative spot at entry load");
+        check(!has_spot(r, Reason::EspRelative) && r.spots.empty(),
+              "dead seh handler stub wrong tail: dead block adds no spot");
         check(r.definition.find("seh_cxx_frame_handler3") == std::string::npos,
               "seh handler stub wrong tail: no structured handler trap");
     }
 
-    const auto expect_fail_closed = [&](const std::vector<u8>& code,
+    const auto expect_dead_elided = [&](const std::vector<u8>& code,
                                         const char* label) {
         const EmitResult r = emit_bytes(code, facts, abi);
         check(r.definition.find("seh_cxx_frame_handler3") ==
                   std::string::npos,
-              std::string(label) + ": structured trap is not emitted");
-        check(!r.spots.empty(),
-              std::string(label) + ": fail-closed path records a manual spot");
-        check(!r.incompatible.empty(),
-              std::string(label) + ": fail-closed path records incompatible");
+              std::string(label) + ": no structured trap is emitted");
+        check(r.spots.empty() && r.incompatible.empty(),
+              std::string(label) + ": dead block adds no manual/incompatible");
+        check(r.status == EmitStatus::EmittedAuto,
+              std::string(label) + ": dead block adds no manual status");
+        check(r.definition.find(dead_label) == std::string::npos,
+              std::string(label) + ": dead block label is not emitted");
     };
 
-    // Negative: wrong target EA.
+    // All unreachable variants after the reachable ret are dead code: wrong
+    // target EA, a nop between mov and jmp, a different state register, a
+    // pending push, and zero / unaligned state immediates.
     {
         std::vector<u8> code = reachable_prefix;
         mov_eax_imm32(code, 0x00000004u);
         jmp_direct(code, 0x004E7098u);
-        expect_fail_closed(code, "cxx frame handler3 other target");
+        expect_dead_elided(code, "dead cxx handler other target");
     }
-    // Negative: a nop between the mov and the jmp (also breaks address
-    // continuity).
     {
         std::vector<u8> code = reachable_prefix;
         mov_eax_imm32(code, 0x00000004u);
         code.push_back(0x90);
         jmp_direct(code, 0x004E7094u);
-        expect_fail_closed(code, "cxx frame handler3 nop between");
+        expect_dead_elided(code, "dead cxx handler nop between");
     }
-    // Negative: previous instruction is mov ecx, imm32, not mov eax.
     {
         std::vector<u8> code = reachable_prefix;
         code.insert(code.end(), {0xB9, 0x04, 0x00, 0x00, 0x00});
         jmp_direct(code, 0x004E7094u);
-        expect_fail_closed(code, "cxx frame handler3 mov ecx");
+        expect_dead_elided(code, "dead cxx handler mov ecx");
     }
-    // Negative: a pending stack push precedes the mov; the tail must not
-    // silently drop it.
     {
         std::vector<u8> code = reachable_prefix;
         code.insert(code.end(), {0x6A, 0x04});
         mov_eax_imm32(code, 0x00000004u);
         jmp_direct(code, 0x004E7094u);
-        expect_fail_closed(code, "cxx frame handler3 pending push");
+        expect_dead_elided(code, "dead cxx handler pending push");
     }
-    // Negative: zero / unaligned state immediate.
     {
         std::vector<u8> code = reachable_prefix;
         mov_eax_imm32(code, 0x00000000u);
         jmp_direct(code, 0x004E7094u);
-        expect_fail_closed(code, "cxx frame handler3 zero imm");
+        expect_dead_elided(code, "dead cxx handler zero imm");
     }
     {
         std::vector<u8> code = reachable_prefix;
         mov_eax_imm32(code, 0x00000002u);
         jmp_direct(code, 0x004E7094u);
-        expect_fail_closed(code, "cxx frame handler3 unaligned imm");
+        expect_dead_elided(code, "dead cxx handler unaligned imm");
     }
     // Negative: same tail on the reachable entry path stays fail-closed.
     {
@@ -14796,15 +14835,19 @@ void guard_frameless_esp_entry_args() {
         // entry EA: execution must enter at the entry label, not at the
         // lower-address chunk emitted first.
         std::vector<u8> bytes(0x15, 0xCC);
-        bytes[0] = 0xC3;  // chunk @0x401000: ret
-        bytes[0x10] = 0x8B;  // entry @0x401010: mov eax,[esp+4]
-        bytes[0x11] = 0x44;
-        bytes[0x12] = 0x24;
-        bytes[0x13] = 0x04;
-        bytes[0x14] = 0xC3;
+        bytes[0] = 0x8B;  // chunk @0x401000: mov eax,[esp+4]
+        bytes[1] = 0x44;
+        bytes[2] = 0x24;
+        bytes[3] = 0x04;
+        bytes[4] = 0xC3;
+        bytes[0x10] = 0xE9;  // entry @0x401010: jmp 0x401000 (rel32 = -0x15)
+        bytes[0x11] = 0xEB;
+        bytes[0x12] = 0xFF;
+        bytes[0x13] = 0xFF;
+        bytes[0x14] = 0xFF;
         const BodyAbiResolution abi = make_stack_abi({0});
         const EmitResult r = emit_bytes_disjoint_ranges_entry(
-            bytes, {{0, 1}, {0x10, 0x15}}, 0x10, facts, abi);
+            bytes, {{0, 5}, {0x10, 0x15}}, 0x10, facts, abi);
         const std::size_t entry_goto =
             r.definition.find("goto L_00401010;");
         const std::size_t chunk_label = r.definition.find("L_00401000:");
