@@ -13621,6 +13621,191 @@ void Lowerer::compute_pending_flow() {
                 }
             }
         }
+        // L1: Single-block stack-neutral, call-free self-loop propagation.
+        // A self-loop block with exactly one non-self reachable predecessor
+        // and one self-edge predecessor that performs no push/pop/call/esp
+        // write preserves its entry pending stack verbatim (including plain
+        // argument pushes and EspSlot address slots). All pending entries are
+        // verified to be snapshot/frame-base/function-scoped before seeding.
+        for (;;) {
+            std::vector<bool> l1_seeded(count, false);
+            std::vector<std::vector<PendingRef>> l1_seed_val(count);
+            bool any_l1_seeded = false;
+            for (std::size_t b = 0; b < count; ++b) {
+                if (b == entry_block_ || !blocks_[b].reachable ||
+                    !pending_in_[b].empty()) {
+                    continue;
+                }
+                std::size_t self_preds = 0;
+                std::size_t other_preds = 0;
+                std::size_t entry_pred = kNpos;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (p == b) {
+                        ++self_preds;
+                    } else {
+                        ++other_preds;
+                        entry_pred = p;
+                    }
+                }
+                if (self_preds != 1 || other_preds != 1 ||
+                    entry_pred == kNpos) {
+                    continue;
+                }
+                const std::vector<PendingRef>& seed = pending_out_[entry_pred];
+                if (seed.empty() || seed.size() > 256) continue;
+                bool neutral = true;
+                for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
+                     ++i) {
+                    const DecodedInsn& insn = insns_[i];
+                    if (states_[i].manual_pre || states_[i].clears_pending ||
+                        states_[i].reserve_slots > 0 ||
+                        esp_slot_by_sub_.count(i) != 0) {
+                        neutral = false;
+                        break;
+                    }
+                    if (insn.op == Op::Push || insn.op == Op::Pop ||
+                        insn.op == Op::Call || insn.op == Op::Leave ||
+                        is_unmodeled_stack_effect(insn)) {
+                        neutral = false;
+                        break;
+                    }
+                    if ((insn.gpr_write_mask & gpr_bit(4)) != 0) {
+                        neutral = false;
+                        break;
+                    }
+                    for (u8 k = 0; k < insn.operand_count; ++k) {
+                        u8 width = 0;
+                        if (esp_relative_pending_write_shape(
+                                insn, insn.operands[k], &width)) {
+                            neutral = false;
+                            break;
+                        }
+                    }
+                    if (!neutral) break;
+                }
+                if (!neutral) continue;
+                bool refs_safe = true;
+                for (const PendingRef& ref : seed) {
+                    if (ref.kind == PendingRef::Kind::Push) {
+                        if (ref.push_index >= insns_.size() ||
+                            ref.push_index >= states_.size() ||
+                            insns_[ref.push_index].op != Op::Push ||
+                            states_[ref.push_index].structural ||
+                            states_[ref.push_index].manual_pre) {
+                            refs_safe = false;
+                            break;
+                        }
+                    } else if (ref.kind == PendingRef::Kind::EspSlot ||
+                               ref.kind == PendingRef::Kind::Reuse ||
+                               ref.kind == PendingRef::Kind::Phi) {
+                        // Pure frame-base address or function-scoped snapshot.
+                    } else {
+                        // Kind::Reserve is block-scoped and cannot cross blocks.
+                        refs_safe = false;
+                        break;
+                    }
+                }
+                if (!refs_safe) continue;
+                if (!pending_ref_stack_same_identity(simulate_pending(b, seed),
+                                                     seed)) {
+                    continue;
+                }
+                l1_seeded[b] = true;
+                l1_seed_val[b] = seed;
+                any_l1_seeded = true;
+            }
+            if (!any_l1_seeded) break;
+            bool committed = false;
+            while (any_l1_seeded) {
+                std::vector<std::vector<PendingRef>> trial_in = pending_in_;
+                std::vector<std::vector<PendingRef>> trial_out = pending_out_;
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (l1_seeded[b]) {
+                        trial_in[b] = l1_seed_val[b];
+                        trial_out[b] = simulate_pending(b, trial_in[b]);
+                        if (trial_out[b].size() > 256) trial_out[b].clear();
+                    }
+                }
+                bool trial_changed = true;
+                std::size_t trial_iter = 0;
+                while (trial_changed && trial_iter++ < 64) {
+                    trial_changed = false;
+                    for (std::size_t b = 0; b < count; ++b) {
+                        if (b == entry_block_ || !blocks_[b].reachable) {
+                            continue;
+                        }
+                        std::vector<PendingRef> in;
+                        if (l1_seeded[b]) {
+                            in = l1_seed_val[b];
+                        } else {
+                            bool any = false;
+                            bool same = true;
+                            std::vector<PendingRef> first;
+                            for (const std::size_t p : block_preds_[b]) {
+                                if (!blocks_[p].reachable) continue;
+                                if (!any) {
+                                    first = trial_out[p];
+                                    any = true;
+                                } else if (!pending_ref_stack_same_identity(
+                                               trial_out[p], first)) {
+                                    same = false;
+                                }
+                            }
+                            if (any && same) in = first;
+                        }
+                        if (in.size() > 256) in.clear();
+                        if (!pending_ref_stack_same_identity(in,
+                                                             trial_in[b])) {
+                            trial_in[b] = in;
+                            trial_changed = true;
+                        }
+                        std::vector<PendingRef> out =
+                            simulate_pending(b, trial_in[b]);
+                        if (out.size() > 256) out.clear();
+                        if (!pending_ref_stack_same_identity(out,
+                                                             trial_out[b])) {
+                            trial_out[b] = out;
+                            trial_changed = true;
+                        }
+                    }
+                }
+                if (trial_changed) {
+                    break;
+                }
+                bool all_valid = true;
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (!l1_seeded[b]) continue;
+                    bool preds_agree = true;
+                    for (const std::size_t p : block_preds_[b]) {
+                        if (!blocks_[p].reachable) continue;
+                        if (!pending_ref_stack_same_identity(trial_out[p],
+                                                             l1_seed_val[b])) {
+                            preds_agree = false;
+                            break;
+                        }
+                    }
+                    if (!preds_agree) {
+                        l1_seeded[b] = false;
+                        all_valid = false;
+                    }
+                }
+                if (all_valid) {
+                    pending_in_ = std::move(trial_in);
+                    pending_out_ = std::move(trial_out);
+                    committed = true;
+                    break;
+                }
+                any_l1_seeded = false;
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (l1_seeded[b]) {
+                        any_l1_seeded = true;
+                        break;
+                    }
+                }
+            }
+            if (!committed) break;
+        }
     }
     pending_join_conflict_.assign(count, false);
     if (changed) {

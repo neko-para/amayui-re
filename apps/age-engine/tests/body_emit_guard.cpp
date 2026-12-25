@@ -18508,6 +18508,61 @@ void guard_fuzzy_sp_frame_lowering() {
     }
 }
 
+void guard_l1_self_loop_pending() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const guest_ea callee_ea = 0x00401200u;
+    BodyAbiResolution callee_abi = make_stack_abi({0});
+    callee_abi.cleanup = CleanupOwner::Callee;
+    callee_abi.ret_imm_bytes = 4;
+    EmitAbiEntry entry{};
+    entry.ea = callee_ea;
+    entry.symbol = "sub_401200";
+    entry.abi = &callee_abi;
+    std::vector<EmitAbiEntry> abis{entry};
+    EmitIndex index{abis};
+
+    // 1) Neutral single-block strlen-like self-loop with plain `push eax`
+    //    before the loop, loop mutates dl and eax, then calls callee(1 arg):
+    //      0x00401000: push eax                (50)
+    //    loop (0x00401001):
+    //      0x00401001: mov dl, [eax]           (8A 10)
+    //      0x00401003: inc eax                 (40)
+    //      0x00401004: cmp dl, bl              (3A D3)
+    //      0x00401006: jnz loop                (75 F9 -> -7 -> 0x00401001)
+    //      0x00401008: call 0x00401200         (E8 F3 01 00 00)
+    //      0x0040100D: ret                     (C3)
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x50, 0x8A, 0x10, 0x40, 0x3A, 0xD3, 0x75, 0xF9, 0xE8,
+                      0xF3, 0x01, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        check(r.spots.empty(),
+              "l1 self-loop neutral: zero manual spots");
+        check(!has_spot(r, Reason::PushCrossBlock) &&
+                  !has_spot(r, Reason::CallArgsMismatch),
+              "l1 self-loop neutral: pending survives self-loop");
+        check(r.definition.find("guest_fn_00401200(p") != std::string::npos,
+              "l1 self-loop neutral: call consumes snapshotted push temp");
+        check(r.definition.find("= eax;") != std::string::npos,
+              "l1 self-loop neutral: push snapshots eax before loop");
+        remember("l1 self-loop neutral", r.definition);
+    }
+
+    // 2) Non-neutral single-block self-loop (contains a call) must stay
+    //    fail-closed and must not propagate plain pending push through.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x50, 0xE8, 0xFA, 0x01, 0x00, 0x00, 0x85, 0xC0, 0x75,
+                      0xF7, 0xE8, 0xF1, 0x01, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        check(has_spot(r, Reason::PushCrossBlock) ||
+                  has_spot(r, Reason::CallArgsMismatch),
+              "l1 self-loop with call: stays fail-closed");
+        remember("l1 self-loop with call", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18629,6 +18684,7 @@ int main() {
     guard_shrink_wrapped_callee_save_all_paths_agree();
     guard_esp_slot_mov_to_ebp_local();
     guard_fuzzy_sp_frame_lowering();
+    guard_l1_self_loop_pending();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
