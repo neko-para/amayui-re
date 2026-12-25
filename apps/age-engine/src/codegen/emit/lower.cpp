@@ -2002,6 +2002,9 @@ struct InsnState {
     std::size_t reserve_slots = 0;
     std::size_t reserve_owner = kNpos;
     std::int64_t reserve_push_bytes = 0;
+    bool has_reserve_alias = false;
+    u8 reserve_alias_reg = 0;
+    std::int64_t reserve_alias_push_bytes = 0;
     bool save_push = false;
     bool save_pop = false;
     u8 save_pop_reg = 0;
@@ -3801,15 +3804,80 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
     std::vector<bool> written(slots, false);
     bool found_call = false;
     std::int64_t stack_adj = 0;
+    bool has_alias = false;
+    u8 alias_reg = 0;
+    std::int64_t alias_stack_adj = 0;
+    std::size_t call_index = kNpos;
+    auto is_mov_r32_esp = [](const DecodedInsn& insn, u8* out_reg) -> bool {
+        if (insn.op != Op::Mov || insn.operand_count != 2 || insn.lock ||
+            insn.rep != 0 || insn.seg_override != SegOverride::None) {
+            return false;
+        }
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+            dst.reg.index == 4) {
+            return false;
+        }
+        if (src.kind != OperandKind::Reg || src.reg.cls != RegClass::Gpr32 ||
+            src.reg.index != 4) {
+            return false;
+        }
+        if (out_reg) *out_reg = dst.reg.index;
+        return true;
+    };
     for (std::size_t j = index + 1; j < blocks_[block].end; ++j) {
         const DecodedInsn& d = insns_[j];
         if (d.op == Op::Call) {
+            if (has_alias) {
+                for (u8 k = 0; k < d.operand_count; ++k) {
+                    const Operand& op = d.operands[k];
+                    if (op.kind == OperandKind::Reg &&
+                        (op.reg.cls == RegClass::Gpr32 ||
+                         op.reg.cls == RegClass::Gpr16 ||
+                         op.reg.cls == RegClass::Gpr8) &&
+                        op.reg.index == alias_reg) {
+                        return 0;
+                    }
+                    if (op.kind == OperandKind::Mem &&
+                        ((op.mem.has_base &&
+                          op.mem.base.cls == RegClass::Gpr32 &&
+                          op.mem.base.index == alias_reg) ||
+                         (op.mem.has_index &&
+                          op.mem.index.cls == RegClass::Gpr32 &&
+                          op.mem.index.index == alias_reg))) {
+                        return 0;
+                    }
+                }
+                bool reg_param_used = (alias_reg == 1 || alias_reg == 2);
+                if (d.branch == BranchKind::Direct && d.branch_target) {
+                    const TargetInfo target = resolve_target(*d.branch_target);
+                    if (target.kind == TargetKind::Typed &&
+                        target.abi != nullptr) {
+                        reg_param_used = (alias_reg == 1 && target.abi->ecx) ||
+                                         (alias_reg == 2 && target.abi->edx);
+                    }
+                }
+                if (reg_param_used) return 0;
+            }
+            call_index = j;
             found_call = true;
             break;
         }
         if (d.op == Op::Jmp || d.op == Op::Jcc || d.op == Op::Ret ||
             d.op == Op::Int3 || d.op == Op::Pop || d.op == Op::Leave ||
             is_unmodeled_stack_effect(d) || is_sub_add_esp_imm(d)) {
+            return 0;
+        }
+        u8 mov_reg = 0;
+        if (is_mov_r32_esp(d, &mov_reg)) {
+            if (has_alias) return 0;
+            has_alias = true;
+            alias_reg = mov_reg;
+            alias_stack_adj = stack_adj;
+            continue;
+        }
+        if (has_alias && (d.gpr_write_mask & gpr_bit(alias_reg)) != 0) {
             return 0;
         }
         if (d.op == Op::Push) {
@@ -3834,6 +3902,22 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
                   src.mem.index.index == 4))) {
                 return 0;
             }
+            if (has_alias) {
+                if (src.kind == OperandKind::Reg &&
+                    (src.reg.cls == RegClass::Gpr32 ||
+                     src.reg.cls == RegClass::Gpr16) &&
+                    src.reg.index == alias_reg) {
+                    return 0;
+                }
+                if (src.kind == OperandKind::Mem &&
+                    ((src.mem.has_base && src.mem.base.cls == RegClass::Gpr32 &&
+                      src.mem.base.index == alias_reg) ||
+                     (src.mem.has_index &&
+                      src.mem.index.cls == RegClass::Gpr32 &&
+                      src.mem.index.index == alias_reg))) {
+                    return 0;
+                }
+            }
             stack_adj += 4;
             continue;
         }
@@ -3846,6 +3930,13 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
                     op.reg.index == 4) {
                     return 0;
                 }
+                if (has_alias &&
+                    (op.reg.cls == RegClass::Gpr32 ||
+                     op.reg.cls == RegClass::Gpr16 ||
+                     op.reg.cls == RegClass::Gpr8) &&
+                    op.reg.index == alias_reg) {
+                    return 0;
+                }
                 continue;
             }
             if (op.kind != OperandKind::Mem) continue;
@@ -3856,8 +3947,15 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
             const bool index_esp =
                 mem.has_index && mem.index.cls == RegClass::Gpr32 &&
                 mem.index.index == 4;
-            if (!base_esp && !index_esp) continue;
-            if (!base_esp || index_esp || mem.has_index ||
+            const bool base_alias =
+                has_alias && mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                mem.base.index == alias_reg;
+            const bool index_alias =
+                has_alias && mem.has_index &&
+                mem.index.cls == RegClass::Gpr32 &&
+                mem.index.index == alias_reg;
+            if (!base_esp && !index_esp && !base_alias && !index_alias) continue;
+            if (index_esp || index_alias || mem.has_index ||
                 mem.address_width_bits != 32) {
                 return 0;
             }
@@ -3873,7 +3971,9 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
                 return 0;
             }
             if ((mem.disp % 4) != 0) return 0;
-            const std::int64_t relative = mem.disp - stack_adj;
+            const std::int64_t base_adj =
+                base_alias ? alias_stack_adj : stack_adj;
+            const std::int64_t relative = mem.disp - base_adj;
             if (relative < 0 || relative >= raw) return 0;
             if ((relative % 4) != 0) return 0;
             const std::size_t q =
@@ -3889,6 +3989,21 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
         }
     }
     if (!found_call) return 0;
+    if (has_alias) {
+        bool overwritten = false;
+        for (std::size_t k = call_index + 1; k < blocks_[block].end; ++k) {
+            const DecodedInsn& post = insns_[k];
+            if ((post.gpr_read_mask & gpr_bit(alias_reg)) != 0) {
+                return 0;
+            }
+            if ((post.gpr_write_mask & gpr_bit(alias_reg)) != 0) {
+                overwritten = true;
+                break;
+            }
+        }
+        const bool caller_saved = (alias_reg == 0 || alias_reg == 1 || alias_reg == 2);
+        if (!overwritten && !caller_saved) return 0;
+    }
     for (const bool slot : written) {
         if (!slot) return 0;
     }
@@ -4850,13 +4965,37 @@ void Lowerer::structural_analysis() {
         states_[i].reserve_slots = slots;
         const std::size_t block = block_of_insn(i);
         std::int64_t push_bytes = 0;
+        bool has_alias = false;
+        u8 alias_reg = 0;
+        std::int64_t alias_push_bytes = 0;
         for (std::size_t j = i + 1;
              block != kNpos && block < blocks_.size() &&
              j < blocks_[block].end;
              ++j) {
             if (insns_[j].op == Op::Call) break;
+            const DecodedInsn& dj = insns_[j];
+            if (dj.op == Op::Mov && dj.operand_count == 2 && !dj.lock &&
+                dj.rep == 0 && dj.seg_override == SegOverride::None &&
+                dj.operands[0].kind == OperandKind::Reg &&
+                dj.operands[0].reg.cls == RegClass::Gpr32 &&
+                dj.operands[0].reg.index != 4 &&
+                dj.operands[1].kind == OperandKind::Reg &&
+                dj.operands[1].reg.cls == RegClass::Gpr32 &&
+                dj.operands[1].reg.index == 4) {
+                has_alias = true;
+                alias_reg = dj.operands[0].reg.index;
+                alias_push_bytes = push_bytes;
+                mark(j, false);
+                states_[j].structural_noop = true;
+                continue;
+            }
             states_[j].reserve_owner = i;
             states_[j].reserve_push_bytes = push_bytes;
+            if (has_alias) {
+                states_[j].has_reserve_alias = true;
+                states_[j].reserve_alias_reg = alias_reg;
+                states_[j].reserve_alias_push_bytes = alias_push_bytes;
+            }
             if (insns_[j].op == Op::Push) push_bytes += 4;
         }
     }
@@ -5021,6 +5160,24 @@ std::size_t Lowerer::save_search(
             depth += call_arg_estimate(i);
         } else if (insn.op == Op::Leave) {
             ++depth;
+        } else if (is_sub_add_esp_imm(insn)) {
+            const std::int64_t raw = static_cast<std::int64_t>(
+                static_cast<std::int32_t>(
+                    static_cast<std::uint32_t>(insn.operands[1].imm)));
+            if ((raw % 4) != 0) {
+                failed = true;
+                break;
+            }
+            const long delta = static_cast<long>(raw / 4);
+            if (insn.op == Op::Add) {
+                depth += delta;
+            } else {
+                depth -= delta;
+            }
+            if (depth <= 0) {
+                failed = true;
+                break;
+            }
         }
         if (depth > 100000) {
             failed = true;
@@ -7605,10 +7762,6 @@ bool Lowerer::reserve_pending_slot_info(const DecodedInsn& insn,
     if (width != 32 && width != 64) return false;
     if (width == 64 && find_x87_desc(insn.mnemonic) == nullptr) return false;
     const MemOperand& mem = operand.mem;
-    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
-          mem.base.index == 4)) {
-        return false;
-    }
     if (mem.has_index || mem.address_width_bits != 32) return false;
     if (insn.seg_override != SegOverride::None ||
         is_fsgs_segment(mem.segment)) {
@@ -7619,13 +7772,23 @@ bool Lowerer::reserve_pending_slot_info(const DecodedInsn& insn,
     if (it == index_by_ea_.end()) return false;
     const std::size_t index = it->second;
     if (index >= states_.size()) return false;
+    const bool is_esp =
+        mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+        mem.base.index == 4;
+    const bool is_alias =
+        states_[index].has_reserve_alias && mem.has_base &&
+        mem.base.cls == RegClass::Gpr32 &&
+        mem.base.index == states_[index].reserve_alias_reg;
+    if (!is_esp && !is_alias) return false;
     const std::size_t sub_owner = states_[index].reserve_owner;
     if (sub_owner == kNpos || sub_owner >= states_.size() ||
         states_[sub_owner].reserve_slots == 0) {
         return false;
     }
     const std::size_t slots = states_[sub_owner].reserve_slots;
-    const std::int64_t adj = states_[index].reserve_push_bytes;
+    const std::int64_t adj = is_alias
+        ? states_[index].reserve_alias_push_bytes
+        : states_[index].reserve_push_bytes;
     const std::int64_t relative = mem.disp - adj;
     if (relative < 0 ||
         relative >= static_cast<std::int64_t>(slots) * 4) {

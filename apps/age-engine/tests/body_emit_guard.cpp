@@ -17283,6 +17283,101 @@ void guard_switch_jump_tables() {
     }
 }
 
+void guard_esp_alias_and_save_search_esp_delta() {
+    BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const guest_ea callee_ea = 0x00450100;
+    auto push_call_rel32 = [](std::vector<u8>& bytes, guest_ea caller_base,
+                              guest_ea target) {
+        const guest_ea call_ea = caller_base + static_cast<guest_ea>(bytes.size());
+        const std::int32_t rel = static_cast<std::int32_t>(target - (call_ea + 5));
+        const std::uint32_t u = static_cast<std::uint32_t>(rel);
+        bytes.push_back(0xE8);
+        bytes.push_back(static_cast<u8>(u & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 8) & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 16) & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 24) & 0xFFu));
+    };
+
+    // 1) sub esp, 8; mov eax, esp; mov [eax], ecx; mov [eax+4], edx; call; add esp, 8; ret
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        caller_abi.ecx = true;
+        caller_abi.edx = true;
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.cleanup = abi::CleanupOwner::Caller;
+        callee_abi.stack_offsets = {0, 4};
+
+        std::vector<u8> bytes = bytes_of({0x83, 0xEC, 0x08, 0x8B, 0xC4, 0x89, 0x08,
+                                          0x89, 0x50, 0x04});
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.push_back(0x83);
+        bytes.push_back(0xC4);
+        bytes.push_back(0x08);
+        bytes.push_back(0xC3);
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(res.status == EmitStatus::EmittedAuto &&
+                  (!res.whole_reason.has_value() ||
+                   *res.whole_reason != Reason::FrameRegisterRead),
+              "esp alias normalization: sub esp, 8; mov eax, esp; ...; call emits auto without frame_register_read");
+    }
+
+    // 2) sub esp, 8; mov ecx, esp; mov [ecx], eax; call thiscall (fail-closed)
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.ecx = true;
+        callee_abi.cleanup = abi::CleanupOwner::Callee;
+        callee_abi.stack_offsets = {0, 4};
+
+        std::vector<u8> bytes = bytes_of({0x83, 0xEC, 0x08, 0x8B, 0xCC, 0x89, 0x01});
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.push_back(0xC3);
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(res.status == EmitStatus::ManualFunction &&
+                  res.whole_reason.has_value() &&
+                  *res.whole_reason == Reason::FrameRegisterRead,
+              "esp alias fail-closed: mov ecx, esp passed to thiscall stays frame_register_read");
+    }
+
+    // 3) push esi; push edi; push eax; call cdecl_1arg; add esp, 4; pop edi; pop esi; ret
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.cleanup = abi::CleanupOwner::Caller;
+        callee_abi.stack_offsets = {0};
+
+        std::vector<u8> bytes = bytes_of({0x56, 0x57, 0x50});
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.push_back(0x83);
+        bytes.push_back(0xC4);
+        bytes.push_back(0x04);
+        bytes.push_back(0x5F);
+        bytes.push_back(0x5E);
+        bytes.push_back(0xC3);
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(!has_spot(res, Reason::PopWithoutPush),
+              "save_search esp delta: push esi/edi + call cdecl + add esp, 4 + pop edi/esi has no pop_without_push");
+    }
+}
+
 int main() {
     guard_standard_frame();
     guard_parameter_names();
@@ -17377,6 +17472,7 @@ int main() {
     guard_indirect_entry_arguments();
     guard_flag_phi_branch_target();
     guard_dominating_save_pops();
+    guard_esp_alias_and_save_search_esp_delta();
     guard_frameless_esp_entry_args();
     guard_tail_entry_stack_forward();
     guard_pending_esp_alias_and_reserve();
