@@ -20,6 +20,8 @@ public:
     explicit FrameScope(std::uint32_t frame_bytes) noexcept;
     ~FrameScope() noexcept;
 
+    std::uint32_t alloca_16(std::uint32_t size) noexcept;
+
     FrameScope(const FrameScope&) = delete;
     FrameScope& operator=(const FrameScope&) = delete;
     FrameScope(FrameScope&&) = delete;

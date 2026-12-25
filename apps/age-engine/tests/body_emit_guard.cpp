@@ -17724,6 +17724,64 @@ void guard_save_push_before_live_typed_call() {
     remember("save_push_before_live_typed_call", r.definition);
 }
 
+void guard_alloca_probe_lowering() {
+    // 1. Static __alloca_probe (0x004E7480): mov eax, 0x10020; call 0x004E7480;
+    //    mov dword ptr [ebp-0x10020], 1; mov eax, [ebp-0x10020]; leave; ret
+    //    call rel32 = 0x004E7480 - (0x00401000 + 13) = 0x000E6473
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    auto push_rel32 = [](std::vector<u8>& code, guest_ea target) {
+        const std::uint32_t next_ea =
+            kEntry + static_cast<std::uint32_t>(code.size()) + 4u;
+        const std::uint32_t rel = target - next_ea;
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5, 0xB8, 0x20, 0x00, 0x01, 0x00, 0xE8,
+        };
+        push_rel32(code, 0x004E7480u);
+        const std::vector<u8> tail = {
+            0xC6, 0x85, 0xE0, 0xFF, 0xFE, 0xFF, 0x01,
+            0x8B, 0x85, 0xE0, 0xFF, 0xFE, 0xFF,
+            0xC9, 0xC3,
+        };
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, standard, make_abi());
+        check(r.status == EmitStatus::EmittedAuto,
+              "static __alloca_probe: EmittedAuto");
+        check(r.definition.find("manual_trap") == std::string::npos,
+              "static __alloca_probe: no manual_trap");
+        remember("static_alloca_probe", r.definition);
+    }
+    // 2. Dynamic __alloca_probe_16 (0x004EEB20): push ebp; mov ebp, esp; push edi;
+    //    mov eax, 64; call 0x004EEB20; mov edi, esp; mov eax, edi; pop edi; pop ebp; ret
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5, 0x57,
+            0xB8, 0x40, 0x00, 0x00, 0x00,
+            0xE8,
+        };
+        push_rel32(code, 0x004EEB20u);
+        const std::vector<u8> tail = {
+            0x89, 0xE7,
+            0x89, 0xF8,
+            0x5F, 0x5D, 0xC3,
+        };
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, standard, make_abi());
+        check(r.status == EmitStatus::EmittedAuto,
+              "dynamic __alloca_probe_16: EmittedAuto");
+        check(r.definition.find("frame_scope.alloca_16(") != std::string::npos,
+              "dynamic __alloca_probe_16: emits frame_scope.alloca_16");
+        check(r.definition.find("dyn_esp") != std::string::npos,
+              "dynamic __alloca_probe_16: lowers mov edi, esp to dyn_esp");
+        remember("dynamic_alloca_probe_16", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17834,6 +17892,7 @@ int main() {
     guard_zero_slot_st0_surplus();
     guard_delayed_save_with_arg_push();
     guard_save_push_before_live_typed_call();
+    guard_alloca_probe_lowering();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

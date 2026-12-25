@@ -221,6 +221,10 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    explicit FrameScope(std::uint32_t frame_bytes) noexcept {\n";
     text += "        (void)frame_bytes;\n";
     text += "    }\n";
+    text += "    std::uint32_t alloca_16(std::uint32_t size) noexcept {\n";
+    text += "        (void)size;\n";
+    text += "        return 0;\n";
+    text += "    }\n";
     text += "    FrameScope(const FrameScope&) = delete;\n";
     text += "    FrameScope& operator=(const FrameScope&) = delete;\n";
     text += "    FrameScope(FrameScope&&) = delete;\n";

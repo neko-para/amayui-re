@@ -137,6 +137,15 @@ bool is_push_reg(const DecodedInsn& insn, u8* index) {
     return true;
 }
 
+constexpr std::uint32_t kAllocaProbeEa = 0x004E7480u;
+
+bool is_call_alloca_probe(const DecodedInsn& insn) {
+    return insn.op == Op::Call && insn.operand_count == 1 &&
+           insn.operands[0].kind == OperandKind::Imm &&
+           static_cast<std::uint32_t>(insn.operands[0].imm) ==
+               kAllocaProbeEa;
+}
+
 bool is_sub_esp_imm(const DecodedInsn& insn) {
     if (insn.op != Op::Sub || insn.operand_count != 2) {
         return false;
@@ -262,9 +271,20 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
         if (e2 && e3 && e4 && e5) {
             std::size_t index = 6;
             bool gs_seen = false;
+            bool pending_alloca_mov = false;
             while (index < insns.size()) {
                 const DecodedInsn& insn = insns[index];
                 if (is_sub_esp_imm(insn)) {
+                    ++index;
+                    continue;
+                }
+                if (!pending_alloca_mov && is_mov_eax_imm32(insn)) {
+                    pending_alloca_mov = true;
+                    ++index;
+                    continue;
+                }
+                if (pending_alloca_mov && is_call_alloca_probe(insn)) {
+                    pending_alloca_mov = false;
                     ++index;
                     continue;
                 }
@@ -361,9 +381,21 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
     }
 
     std::size_t last = push_index + 1;
+    bool pending_alloca_mov = false;
     for (std::size_t index = push_index + 2; index < insns.size(); ++index) {
         const DecodedInsn& insn = insns[index];
         if (is_sub_esp_imm(insn)) {
+            if (!pending_alloca_mov) {
+                last = index;
+            }
+            continue;
+        }
+        if (!pending_alloca_mov && is_mov_eax_imm32(insn)) {
+            pending_alloca_mov = true;
+            continue;
+        }
+        if (pending_alloca_mov && is_call_alloca_probe(insn)) {
+            pending_alloca_mov = false;
             last = index;
             continue;
         }
@@ -373,7 +405,9 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
             (reg == static_cast<u8>(Gpr32::Ebx) ||
              reg == static_cast<u8>(Gpr32::Esi) ||
              reg == static_cast<u8>(Gpr32::Edi))) {
-            last = index;
+            if (!pending_alloca_mov) {
+                last = index;
+            }
             continue;
         }
         break;

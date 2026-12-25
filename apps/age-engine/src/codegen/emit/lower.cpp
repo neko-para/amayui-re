@@ -2564,6 +2564,7 @@ private:
     std::vector<EspSlotAlloc> esp_slot_allocs_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_sub_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_mov_;
+    std::unordered_map<std::size_t, bool> dyn_esp_read_insns_;
     struct CallEspSlotFeed {
         std::size_t alloc_index = kNpos;
         std::size_t push_after_sub = 0;
@@ -2626,6 +2627,7 @@ private:
     std::uint64_t frame_bytes_ = 0;
     bool frame_buffer_mode_ = false;
     guest_ea dynamic_frame_probe_ea_ = 0;
+    bool uses_dyn_alloca_16_ = false;
     std::vector<PendingEntry> pending_;
     // Per write instruction that reactivates caller-cleanup residual slots:
     // number of 32-bit lanes (1 or 2) reinserted into pending_ at that site.
@@ -4028,16 +4030,19 @@ std::size_t Lowerer::classify_arg_reserve(std::size_t index) const {
 void Lowerer::structural_analysis() {
     states_.assign(insns_.size(), InsnState{});
     dynamic_frame_probe_ea_ = 0;
+    uses_dyn_alloca_16_ = false;
     for (const DecodedInsn& insn : insns_) {
         if (insn.op != Op::Call && insn.op != Op::Jmp) continue;
         if (insn.branch != BranchKind::Direct || !insn.branch_target) {
             continue;
         }
         const guest_ea target = *insn.branch_target;
-        if (target == kAllocaProbeEa || target == kAllocaProbe16Ea ||
-            target == kAllocaProbe8Ea) {
+        if (target == kAllocaProbe8Ea) {
             dynamic_frame_probe_ea_ = insn.ea;
             break;
+        }
+        if (target == kAllocaProbe16Ea) {
+            uses_dyn_alloca_16_ = true;
         }
     }
     const auto mark = [&](std::size_t index, bool clears_pending) {
@@ -4252,6 +4257,57 @@ void Lowerer::structural_analysis() {
                     i = next_contiguous(i);
                     continue;
                 }
+                if (insns_[i].op == Op::Mov && insns_[i].operand_count == 2 &&
+                    insns_[i].operands[0].kind == OperandKind::Reg &&
+                    insns_[i].operands[0].reg.cls == RegClass::Gpr32 &&
+                    insns_[i].operands[0].reg.index == 0 &&
+                    insns_[i].operands[1].kind == OperandKind::Imm) {
+                    const std::uint32_t probe_bytes =
+                        static_cast<std::uint32_t>(
+                            insns_[i].operands[1].imm);
+                    std::size_t scan = next_contiguous(i);
+                    bool found_probe = false;
+                    while (scan != kNpos && scan < insns_.size()) {
+                        const DecodedInsn& s = insns_[scan];
+                        if (s.op == Op::Call && s.branch == BranchKind::Direct &&
+                            s.branch_target &&
+                            *s.branch_target == kAllocaProbeEa) {
+                            found_probe = true;
+                            break;
+                        }
+                        u8 s_reg = 0;
+                        if ((s.op == Op::Push && is_push_reg(s, &s_reg) &&
+                             (s_reg == 3 || s_reg == 6 || s_reg == 7)) ||
+                            is_sub_add_esp_imm(s)) {
+                            scan = next_contiguous(scan);
+                            continue;
+                        }
+                        break;
+                    }
+                    if (found_probe) {
+                        esp_depth += static_cast<std::int64_t>(probe_bytes);
+                        candidate.push_back(i);
+                        std::size_t cur = next_contiguous(i);
+                        while (cur != scan) {
+                            u8 s_reg = 0;
+                            if (insns_[cur].op == Op::Push &&
+                                is_push_reg(insns_[cur], &s_reg) &&
+                                (prologue_written & gpr_bit(s_reg)) == 0) {
+                                esp_depth += 4;
+                                saved_regs.insert(s_reg);
+                                candidate.push_back(cur);
+                            } else if (is_sub_add_esp_imm(insns_[cur])) {
+                                esp_depth += esp_imm_delta(insns_[cur]);
+                                if (esp_depth < 0) esp_depth = 0;
+                                candidate.push_back(cur);
+                            }
+                            cur = next_contiguous(cur);
+                        }
+                        candidate.push_back(scan);
+                        i = next_contiguous(scan);
+                        continue;
+                    }
+                }
                 u8 reg = 0;
                 if (is_push_reg(insns_[i], &reg) &&
                     (reg == 3 || reg == 6 || reg == 7)) {
@@ -4346,6 +4402,57 @@ void Lowerer::structural_analysis() {
                     i = next_contiguous(i);
                     continue;
                 }
+                if (insns_[i].op == Op::Mov && insns_[i].operand_count == 2 &&
+                    insns_[i].operands[0].kind == OperandKind::Reg &&
+                    insns_[i].operands[0].reg.cls == RegClass::Gpr32 &&
+                    insns_[i].operands[0].reg.index == 0 &&
+                    insns_[i].operands[1].kind == OperandKind::Imm) {
+                    const std::uint32_t probe_bytes =
+                        static_cast<std::uint32_t>(
+                            insns_[i].operands[1].imm);
+                    std::size_t scan = next_contiguous(i);
+                    bool found_probe = false;
+                    while (scan != kNpos && scan < insns_.size()) {
+                        const DecodedInsn& s = insns_[scan];
+                        if (s.op == Op::Call && s.branch == BranchKind::Direct &&
+                            s.branch_target &&
+                            *s.branch_target == kAllocaProbeEa) {
+                            found_probe = true;
+                            break;
+                        }
+                        u8 s_reg = 0;
+                        if ((s.op == Op::Push && is_push_reg(s, &s_reg) &&
+                             (s_reg == 3 || s_reg == 6 || s_reg == 7)) ||
+                            is_sub_add_esp_imm(s)) {
+                            scan = next_contiguous(scan);
+                            continue;
+                        }
+                        break;
+                    }
+                    if (found_probe) {
+                        esp_depth += static_cast<std::int64_t>(probe_bytes);
+                        candidate.push_back(i);
+                        std::size_t cur = next_contiguous(i);
+                        while (cur != scan) {
+                            u8 s_reg = 0;
+                            if (insns_[cur].op == Op::Push &&
+                                is_push_reg(insns_[cur], &s_reg) &&
+                                (prologue_written & gpr_bit(s_reg)) == 0) {
+                                esp_depth += 4;
+                                saved_regs.insert(s_reg);
+                                candidate.push_back(cur);
+                            } else if (is_sub_add_esp_imm(insns_[cur])) {
+                                esp_depth += esp_imm_delta(insns_[cur]);
+                                if (esp_depth < 0) esp_depth = 0;
+                                candidate.push_back(cur);
+                            }
+                            cur = next_contiguous(cur);
+                        }
+                        candidate.push_back(scan);
+                        i = next_contiguous(scan);
+                        continue;
+                    }
+                }
                 if (is_disp_below_zero(insns_[i])) {
                     const std::size_t next = next_contiguous(i);
                     u8 write_reg = 0;
@@ -4361,6 +4468,68 @@ void Lowerer::structural_analysis() {
                         seh_slot =
                             static_cast<std::int32_t>(
                                 insns_[i].operands[1].mem.disp);
+                        std::size_t after_seh = next_contiguous(next);
+                        if (after_seh != kNpos && after_seh < insns_.size() &&
+                            insns_[after_seh].op == Op::Mov &&
+                            insns_[after_seh].operand_count == 2 &&
+                            insns_[after_seh].operands[0].kind ==
+                                OperandKind::Reg &&
+                            insns_[after_seh].operands[0].reg.cls ==
+                                RegClass::Gpr32 &&
+                            insns_[after_seh].operands[0].reg.index == 0 &&
+                            insns_[after_seh].operands[1].kind ==
+                                OperandKind::Imm) {
+                            const std::uint32_t probe_bytes =
+                                static_cast<std::uint32_t>(
+                                    insns_[after_seh].operands[1].imm);
+                            std::size_t scan = next_contiguous(after_seh);
+                            bool found_probe = false;
+                            while (scan != kNpos && scan < insns_.size()) {
+                                const DecodedInsn& s = insns_[scan];
+                                if (s.op == Op::Call &&
+                                    s.branch == BranchKind::Direct &&
+                                    s.branch_target &&
+                                    *s.branch_target == kAllocaProbeEa) {
+                                    found_probe = true;
+                                    break;
+                                }
+                                u8 s_reg = 0;
+                                if ((s.op == Op::Push &&
+                                     is_push_reg(s, &s_reg) &&
+                                     (s_reg == 3 || s_reg == 6 ||
+                                      s_reg == 7)) ||
+                                    is_sub_add_esp_imm(s)) {
+                                    scan = next_contiguous(scan);
+                                    continue;
+                                }
+                                break;
+                            }
+                            if (found_probe) {
+                                esp_depth +=
+                                    static_cast<std::int64_t>(probe_bytes);
+                                candidate.push_back(after_seh);
+                                std::size_t cur = next_contiguous(after_seh);
+                                while (cur != scan) {
+                                    u8 s_reg = 0;
+                                    if (insns_[cur].op == Op::Push &&
+                                        is_push_reg(insns_[cur], &s_reg) &&
+                                        (prologue_written & gpr_bit(s_reg)) ==
+                                            0) {
+                                        esp_depth += 4;
+                                        saved_regs.insert(s_reg);
+                                        candidate.push_back(cur);
+                                    } else if (is_sub_add_esp_imm(
+                                                   insns_[cur])) {
+                                        esp_depth +=
+                                            esp_imm_delta(insns_[cur]);
+                                        if (esp_depth < 0) esp_depth = 0;
+                                        candidate.push_back(cur);
+                                    }
+                                    cur = next_contiguous(cur);
+                                }
+                                candidate.push_back(scan);
+                            }
+                        }
                         break;
                     }
                     ok = false;
@@ -6256,6 +6425,52 @@ void Lowerer::analyze_esp_slot_addrs() {
     esp_slot_allocs_.clear();
     esp_slot_by_sub_.clear();
     esp_slot_by_mov_.clear();
+    dyn_esp_read_insns_.clear();
+    if (uses_dyn_alloca_16_) {
+        bool in_dyn_esp_block = false;
+        for (std::size_t i = 0; i < insns_.size(); ++i) {
+            const DecodedInsn& insn = insns_[i];
+            if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
+                insn.branch_target && *insn.branch_target == kAllocaProbe16Ea) {
+                in_dyn_esp_block = true;
+                continue;
+            }
+            if (!in_dyn_esp_block) continue;
+            if (insn.op == Op::Mov && insn.operand_count == 2 &&
+                insn.operands[1].kind == OperandKind::Reg &&
+                insn.operands[1].reg.cls == RegClass::Gpr32 &&
+                insn.operands[1].reg.index == 4) {
+                const Operand& dst = insn.operands[0];
+                if (dst.kind == OperandKind::Reg &&
+                    dst.reg.cls == RegClass::Gpr32 &&
+                    dst.reg.index != 4) {
+                    dyn_esp_read_insns_[i] = true;
+                    continue;
+                }
+                if (dst.kind == OperandKind::Mem && dst.mem.has_base &&
+                    dst.mem.base.cls == RegClass::Gpr32 &&
+                    dst.mem.base.index == 5 && !dst.mem.has_index &&
+                    dst.mem.disp < 0 && dst.width_bits == 32) {
+                    dyn_esp_read_insns_[i] = true;
+                    continue;
+                }
+            }
+            bool writes_esp = false;
+            for (u8 k = 0; k < insn.operand_count; ++k) {
+                if (insn.operands[k].kind == OperandKind::Reg &&
+                    insn.operands[k].write &&
+                    insn.operands[k].reg.index == 4) {
+                    writes_esp = true;
+                    break;
+                }
+            }
+            if (writes_esp || insn.flow != FlowClass::None ||
+                insn.op == Op::Push || insn.op == Op::Pop ||
+                insn.op == Op::Leave || insn.op == Op::Ret) {
+                in_dyn_esp_block = false;
+            }
+        }
+    }
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         if (!blocks_[b].reachable) continue;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
@@ -6354,7 +6569,9 @@ bool Lowerer::frame_check(Reason* reason, std::string* detail) {
             if (operand.read) {
                 const bool mapped_frame_base =
                     (operand.reg.index == 5 && frame_recognized()) ||
-                    (operand.reg.index == 4 && esp_slot_by_mov_.count(i) != 0);
+                    (operand.reg.index == 4 &&
+                     (esp_slot_by_mov_.count(i) != 0 ||
+                      dyn_esp_read_insns_.count(i) != 0));
                 if (!mapped_frame_base) {
                     if (!read) read_ea = insn.ea;
                     read = true;
@@ -16675,6 +16892,17 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     }
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
+    if (target_ea == kAllocaProbe16Ea) {
+        Operand eax_op{};
+        eax_op.kind = OperandKind::Reg;
+        eax_op.reg = Reg{RegClass::Gpr32, 0};
+        eax_op.width_bits = 32;
+        const ReadResult eax_val = read_operand(eax_op, insn, false);
+        code += kIndent + "dyn_esp = frame_scope.alloca_16(" +
+                (eax_val.ok ? eax_val.expr : std::string("rt::eax()")) +
+                ");\n";
+        return;
+    }
     if (target_ea != 0 &&
         try_inline_intra_function_call(index, target_ea, code)) {
         return;
@@ -18186,6 +18414,23 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
     }
     switch (insn.op) {
         case Op::Mov: {
+            if (dyn_esp_read_insns_.count(index) != 0) {
+                const Operand& dst = insn.operands[0];
+                if (dst.kind == OperandKind::Reg) {
+                    if (!assign_gpr(dst.reg, "dyn_esp", code, fail_reason,
+                                    fail_detail)) {
+                        temp_counter_ = saved_counter;
+                        return false;
+                    }
+                } else {
+                    if (!write_memory(dst, "dyn_esp", insn, code, fail_reason,
+                                      fail_detail)) {
+                        temp_counter_ = saved_counter;
+                        return false;
+                    }
+                }
+                break;
+            }
             const auto slot_it = esp_slot_by_mov_.find(index);
             if (slot_it != esp_slot_by_mov_.end()) {
                 const EspSlotAlloc& alloc = esp_slot_allocs_[slot_it->second];
@@ -19651,6 +19896,17 @@ EmitResult Lowerer::run() {
     }
     compute_reachability();
     structural_analysis();
+    if (dynamic_frame_probe_ea_ == 0) {
+        for (std::size_t i = 0; i < insns_.size(); ++i) {
+            if (states_[i].structural) continue;
+            const DecodedInsn& insn = insns_[i];
+            if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
+                insn.branch_target && *insn.branch_target == kAllocaProbeEa) {
+                dynamic_frame_probe_ea_ = insn.ea;
+                break;
+            }
+        }
+    }
     analyze_esp_slot_addrs();
     if (dynamic_frame_probe_ea_ != 0) {
         return make_whole(
@@ -19864,8 +20120,8 @@ EmitResult Lowerer::run() {
         text += comment_safe(header_comment(result.status));
     }
     text += signature_ + "\n{\n";
-    if (frame_usage.uses_frame) {
-        if (frame_usage.frame_bytes <= kMaxFrameBytes) {
+    if (frame_usage.uses_frame || uses_dyn_alloca_16_) {
+        if (!uses_dyn_alloca_16_ && frame_usage.frame_bytes <= kMaxFrameBytes) {
             const u32 buf_bytes =
                 frame_buffer_mode_ ? frame_bytes_ : frame_usage.frame_bytes;
             const std::string buf_lit = hex_compact(buf_bytes);
@@ -19884,6 +20140,9 @@ EmitResult Lowerer::run() {
         } else {
             text += kIndent + "rt::FrameScope frame_scope(" +
                     hex_u32(frame_usage.frame_bytes) + ");\n";
+            if (uses_dyn_alloca_16_) {
+                text += kIndent + "std::uint32_t dyn_esp = 0;\n";
+            }
         }
     }
     text += body;

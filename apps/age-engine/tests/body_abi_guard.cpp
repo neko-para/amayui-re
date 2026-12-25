@@ -3789,6 +3789,20 @@ void guard_x87_direct_call_return_propagation() {
           "x87 direct call propagation: with Double callee depth == +1");
 }
 
+void guard_alloca_probe_prologue() {
+    // 0x00401000: push ebp; mov ebp, esp; mov eax, 0x10020; call 0x004E7480;
+    //             mov eax, 1; leave; ret
+    // call rel32 = 0x004E7480 - (0x00401000 + 13) = 0x000E6473
+    const BodyFunctionScan s = scan_bytes(bytes_of({
+        0x55, 0x89, 0xE5, 0xB8, 0x20, 0x00, 0x01, 0x00,
+        0xE8, 0x73, 0x64, 0x0E, 0x00,
+        0xB8, 0x01, 0x00, 0x00, 0x00, 0xC9, 0xC3,
+    }));
+    const BodyAbiResolution r = resolve_auto(s.abi);
+    check(s.abi.frame == BodyFrameKind::StandardEbp && r.generated,
+          "alloca_probe prologue: recognized as StandardEbp and generated");
+}
+
 }  // namespace
 
 int main() {
@@ -3819,6 +3833,7 @@ int main() {
     guard_seh_prolog4_frame();
     guard_eh_prolog3_frame();
     guard_switch_extent_and_body();
+    guard_alloca_probe_prologue();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;
