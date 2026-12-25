@@ -1770,6 +1770,17 @@ struct IndirectTailJumpPlan {
     std::string note;
 };
 
+// A validated switch jump-table site. The plan is derived from a SwitchTableFact
+// and the decoded indirect-memory jmp instruction; `cases` is the dword-table
+// value -> target map consumed by the C++ switch lowering.
+struct SwitchJumpPlan {
+    bool valid = false;
+    guest_ea default_ea = 0;
+    u8 index_reg = 0;
+    SwitchShape shape = SwitchShape::DirectDword;
+    std::vector<SwitchCaseFact> cases;
+};
+
 // Shared call-site signature inference for unresolved indirect calls and
 // dynamic indirect tail jumps. The candidate values are written to audit
 // records even when inference later fails closed.
@@ -2375,6 +2386,7 @@ private:
                                   std::string* detail) const;
     bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
     u8 push_width_at(std::size_t push_index) const;
+    void analyze_switch_jumps();
     void analyze_indirect_tail_jumps();
     CallSiteCandidate call_site_candidates(
         std::size_t index, std::size_t block,
@@ -2517,6 +2529,7 @@ private:
     std::vector<Interval> target_written_abs_;  // whole-function abs writes
     bool target_worklist_failed_ = false;
     std::vector<IndirectTailJumpPlan> tail_jump_plans_;
+    std::vector<SwitchJumpPlan> switch_plans_;
 
     std::vector<std::size_t> insn_push_temp_;
     // Local helper entries currently being inline-expanded (recursion guard).
@@ -3470,6 +3483,77 @@ bool Lowerer::decode_ranges() {
     return true;
 }
 
+void Lowerer::analyze_switch_jumps() {
+    switch_plans_.assign(insns_.size(), SwitchJumpPlan{});
+    if (in_.switch_tables.empty()) return;
+    std::map<guest_ea, std::size_t> site_counts;
+    for (const SwitchTableFact& fact : in_.switch_tables) {
+        ++site_counts[fact.site_ea];
+    }
+    for (const SwitchTableFact& fact : in_.switch_tables) {
+        if (site_counts[fact.site_ea] != 1) continue;
+        if (fact.shape != SwitchShape::DirectDword &&
+            fact.shape != SwitchShape::ByteMappedDword) {
+            continue;
+        }
+        const auto site_it = index_by_ea_.find(fact.site_ea);
+        if (site_it == index_by_ea_.end()) continue;
+        const std::size_t site_index = site_it->second;
+        if (site_index >= insns_.size()) continue;
+        const DecodedInsn& insn = insns_[site_index];
+        if (insn.op != Op::Jmp || insn.flow != FlowClass::Jump ||
+            insn.branch != BranchKind::IndirectMem ||
+            insn.operand_count != 1 || insn.legacy_prefix_count != 0 ||
+            insn.rep != 0 || insn.lock ||
+            insn.seg_override != SegOverride::None ||
+            insn.operand_size_override || insn.address_size_override ||
+            insn.has_other_prefix ||
+            insn.encoding != InstructionEncoding::Legacy ||
+            insn.address_width_bits != 32) {
+            continue;
+        }
+        const Operand& operand = insn.operands[0];
+        if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
+            continue;
+        }
+        const MemOperand& mem = operand.mem;
+        if (mem.address_width_bits != 32 || mem.has_base ||
+            !mem.has_index || mem.index.cls != RegClass::Gpr32 ||
+            mem.index.index != fact.index_reg ||
+            !is_value_gpr(fact.index_reg) ||
+            (mem.scale == 0 ? 1 : mem.scale) != 4 || !mem.has_disp ||
+            mem.disp < 0 ||
+            mem.disp > static_cast<std::int64_t>(0xFFFFFFFFull) ||
+            static_cast<guest_ea>(mem.disp) != fact.table_ea) {
+            continue;
+        }
+        if (mem.segment == SegOverride::Fs ||
+            mem.segment == SegOverride::Gs || fact.cases.empty()) {
+            continue;
+        }
+        std::set<u32> seen_indices;
+        bool ok = true;
+        for (const SwitchCaseFact& row : fact.cases) {
+            if (!seen_indices.insert(row.index).second) {
+                ok = false;
+                break;
+            }
+            if (index_by_ea_.find(row.target_ea) == index_by_ea_.end()) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        SwitchJumpPlan plan;
+        plan.valid = true;
+        plan.default_ea = fact.default_ea;
+        plan.index_reg = fact.index_reg;
+        plan.shape = fact.shape;
+        plan.cases = fact.cases;
+        switch_plans_[site_index] = std::move(plan);
+    }
+}
+
 bool Lowerer::build_blocks() {
     std::vector<bool> leader(insns_.size(), false);
     if (!insns_.empty()) leader[0] = true;
@@ -3495,6 +3579,13 @@ bool Lowerer::build_blocks() {
                 static_cast<guest_ea>(insn.ea + insn.length);
             const auto next = index_by_ea_.find(next_ea);
             if (next != index_by_ea_.end()) leader[next->second] = true;
+        }
+    }
+    for (const SwitchJumpPlan& plan : switch_plans_) {
+        if (!plan.valid) continue;
+        for (const SwitchCaseFact& row : plan.cases) {
+            const auto target = index_by_ea_.find(row.target_ea);
+            if (target != index_by_ea_.end()) leader[target->second] = true;
         }
     }
     const auto entry_index = index_by_ea_.find(in_.entry_ea);
@@ -3552,6 +3643,15 @@ bool Lowerer::build_blocks() {
                 if (last_insn.branch == BranchKind::Direct &&
                     last_insn.branch_target) {
                     add_succ(block_for_start(*last_insn.branch_target));
+                } else if (last_insn.branch == BranchKind::IndirectMem) {
+                    const std::size_t last_index = block.end - 1;
+                    if (last_index < switch_plans_.size() &&
+                        switch_plans_[last_index].valid) {
+                        for (const SwitchCaseFact& row :
+                             switch_plans_[last_index].cases) {
+                            add_succ(block_for_start(row.target_ea));
+                        }
+                    }
                 }
                 break;
             case FlowClass::Conditional:
@@ -14327,6 +14427,12 @@ void Lowerer::analyze_indirect_tail_jumps() {
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;
                 }
+                if (i < switch_plans_.size() && switch_plans_[i].valid) {
+                    // Recognized switch: an internal multi-successor branch,
+                    // never an indirect tail jump. Keep pending intact for
+                    // propagation along the switch's CFG edges.
+                    continue;
+                }
                 std::string target_expr;
                 std::string target_kind;
                 std::string shape_detail;
@@ -16236,6 +16342,57 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         return;
     }
     if (insn.op == Op::Jmp) {
+        if (index < switch_plans_.size() && switch_plans_[index].valid) {
+            const SwitchJumpPlan& plan = switch_plans_[index];
+            code += kIndent + "switch (static_cast<std::uint32_t>(" +
+                    reg_name(plan.index_reg) + ")) {\n";
+            struct CaseGroup {
+                guest_ea target_ea = 0;
+                std::vector<u32> labels;
+            };
+            std::vector<CaseGroup> groups;
+            for (const SwitchCaseFact& row : plan.cases) {
+                auto group = std::find_if(
+                    groups.begin(), groups.end(),
+                    [&](const CaseGroup& g) {
+                        return g.target_ea == row.target_ea;
+                    });
+                if (group == groups.end()) {
+                    groups.push_back(CaseGroup{row.target_ea, {}});
+                    group = groups.end() - 1;
+                }
+                group->labels.push_back(row.index);
+            }
+            const std::string body_indent = kIndent + "    ";
+            for (const CaseGroup& group : groups) {
+                for (const u32 label : group.labels) {
+                    code += kIndent + "case " + hex_u32(label) + ":\n";
+                }
+                const std::size_t target_block =
+                    block_for_start(group.target_ea);
+                if (target_block == kNpos) {
+                    // Defensive: analyze_switch_jumps proved every target is
+                    // a decoded instruction start, hence a block leader.
+                    code += body_indent +
+                            "rt::manual_trap(" + hex_u32(in_.entry_ea) +
+                            ", " + hex_u32(insn.ea) +
+                            ", \"jmp\", \"indirect_jump\");\n";
+                    continue;
+                }
+                emit_pending_merge_edge(block_index, target_block, code,
+                                        body_indent);
+                emit_flag_phi_edge(block_index, target_block, code,
+                                   body_indent);
+                code += body_indent + "goto " +
+                        label_for(blocks_[target_block].start) + ";\n";
+            }
+            code += kIndent + "default:\n";
+            code += body_indent + "rt::manual_trap(" +
+                    hex_u32(in_.entry_ea) + ", " + hex_u32(insn.ea) +
+                    ", \"jmp\", \"indirect_jump\");\n";
+            code += kIndent + "}\n";
+            return;
+        }
         if (insn.branch != BranchKind::Direct || !insn.branch_target) {
             const Reason reason = Reason::IndirectJump;
             std::string detail = "indirect jump not lowered";
@@ -18279,6 +18436,7 @@ EmitResult Lowerer::run() {
                               insns_.size());
         }
     }
+    analyze_switch_jumps();
     if (!build_blocks()) {
         return make_whole(Reason::CfgFailed, "cannot build blocks",
                           insns_.size());

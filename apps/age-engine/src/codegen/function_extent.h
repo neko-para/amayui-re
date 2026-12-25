@@ -101,6 +101,7 @@
 
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
+#include "codegen/switch_facts.h"
 
 namespace age::engine::loader {
 struct PeImage;
@@ -152,6 +153,10 @@ struct FunctionExtent {
     std::vector<FunctionTailTarget> tail_targets;  // appended after complete
     std::vector<FunctionExtentGap> gaps;           // appended; empty iff complete
     std::size_t reachable_instructions = 0;        // appended; diagnostic only
+    // Proved switch jump-table sites (sorted by site_ea). A site listed here
+    // does not produce an IndirectJmp gap and its unique case targets are part
+    // of the recovered normal ranges.
+    std::vector<SwitchTableFact> switch_tables;
 };
 
 // Recover the normal-code extent for `entry_ea` from `image`. See the file

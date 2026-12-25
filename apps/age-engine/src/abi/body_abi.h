@@ -27,6 +27,7 @@
 
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
+#include "codegen/switch_facts.h"
 
 namespace age::engine::abi {
 
@@ -226,6 +227,9 @@ struct BodyInput {
     guest_ea hull_base_ea = 0;
     std::span<const u8> hull;
     std::span<const CodeRange> ranges;
+    // Proved switch jump-table facts; empty keeps the legacy fail-closed
+    // indirect-jump behavior.
+    std::span<const codegen::SwitchTableFact> switch_tables = {};
 };
 
 // Decode the normal ranges and extract body ABI facts + direct call sites.

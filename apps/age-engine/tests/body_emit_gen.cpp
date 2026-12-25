@@ -620,6 +620,9 @@ struct Prepared {
     std::vector<CodeRange> ranges;
     std::vector<u8> hull;
     guest_ea hull_base = 0;
+    // Switch jump-table facts recovered alongside the proc extent. Kept in
+    // Prepared so the BodyInput/EmitInput spans stay valid for both passes.
+    std::vector<SwitchTableFact> switch_tables;
 };
 
 struct Entry {
@@ -1008,6 +1011,7 @@ int main(int argc, char** argv) {
             }
             p.extent_ok = true;
             p.extent_complete = extent.complete;
+            p.switch_tables = extent.switch_tables;
             {
                 std::map<std::string, std::size_t> gap_counts;
                 for (const FunctionExtentGap& gap : extent.gaps) {
@@ -1056,6 +1060,8 @@ int main(int argc, char** argv) {
             std::span<const u8>(p.scan_hull.data(), p.scan_hull.size());
         body_input.ranges = std::span<const CodeRange>(p.scan_ranges.data(),
                                                        p.scan_ranges.size());
+        body_input.switch_tables = std::span<const SwitchTableFact>(
+            p.switch_tables.data(), p.switch_tables.size());
         std::string scan_error;
         if (!scan_body_function(body_input, &p.scan, &scan_error)) {
             p.prep_reason = "scan_fail";
@@ -1063,6 +1069,46 @@ int main(int argc, char** argv) {
                 scan_error.empty() ? "scan_body_function failed" : scan_error;
             prepared.push_back(std::move(p));
             continue;
+        }
+        // Sidecar (collapsed/label) groups keep their sidecar code ranges,
+        // but an indirect jmp may still be a proved switch table. Recover the
+        // extent in that rare case only to obtain switch_tables, then rescan
+        // the body with the facts (any unmatched fact is ignored fail-closed).
+        if (sidecar_group && p.scan.abi.has_indirect_jump &&
+            p.switch_tables.empty()) {
+            std::vector<guest_ea> others;
+            others.reserve(all_entries.size() > 0 ? all_entries.size() - 1
+                                                  : 0);
+            for (const guest_ea other : all_entries) {
+                if (other != input.ea) others.push_back(other);
+            }
+            FunctionExtentInputs extent_inputs;
+            extent_inputs.other_function_entries =
+                std::span<const guest_ea>(others.data(), others.size());
+            std::vector<FunctionExtentWindow> no_windows;
+            extent_inputs.non_normal_windows =
+                std::span<const FunctionExtentWindow>(no_windows.data(),
+                                                      no_windows.size());
+            FunctionExtent extent;
+            std::string extent_error;
+            if (recover_function_extent(image, kModuleId, input.ea,
+                                        extent_inputs, &extent,
+                                        &extent_error) &&
+                !extent.switch_tables.empty()) {
+                std::vector<SwitchTableFact> recovered =
+                    std::move(extent.switch_tables);
+                body_input.switch_tables =
+                    std::span<const SwitchTableFact>(recovered.data(),
+                                                     recovered.size());
+                BodyFunctionScan rescan;
+                std::string rescan_error;
+                if (scan_body_function(body_input, &rescan, &rescan_error)) {
+                    p.scan = std::move(rescan);
+                    p.switch_tables = std::move(recovered);
+                } else {
+                    body_input.switch_tables = {};
+                }
+            }
         }
         p.scan_ok = true;
         prepared.push_back(std::move(p));
@@ -1417,6 +1463,8 @@ int main(int argc, char** argv) {
                 std::span<const guest_ea>(conflict_slots.data(),
                                           conflict_slots.size());
             input.target_index = target_enabled ? &target_index : nullptr;
+            input.switch_tables = std::span<const SwitchTableFact>(
+                p.switch_tables.data(), p.switch_tables.size());
             EmitResult result = emit_function(input);
             for (const ImportUse& use : result.imports) {
                 all_imports.push_back(use);

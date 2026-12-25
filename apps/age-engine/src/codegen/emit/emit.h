@@ -25,6 +25,7 @@
 
 #include "abi/body_abi.h"
 #include "age/contracts/types.h"
+#include "codegen/switch_facts.h"
 
 namespace age::engine::codegen::emit {
 
@@ -316,6 +317,9 @@ struct EmitInput {
     // S2c-r2: target-resolution inputs (import contracts, PE initial slots,
     // executable ranges). Null keeps the S2c call-site-inference behavior.
     const EmitTargetIndex* target_index = nullptr;
+    // Proved switch jump-table facts recovered by the extent layer. Empty
+    // keeps the historical manual indirect-jump behavior.
+    std::span<const SwitchTableFact> switch_tables = {};
 };
 
 struct EmitOptions {

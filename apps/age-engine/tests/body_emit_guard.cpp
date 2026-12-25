@@ -153,6 +153,30 @@ EmitResult emit_bytes(const std::vector<u8>& bytes, const BodyAbiFacts& facts,
                             overrides, conflict_slots, target_index, options);
 }
 
+EmitResult emit_switch_bytes(const std::vector<u8>& bytes,
+                             const BodyAbiFacts& facts,
+                             const BodyAbiResolution& abi,
+                             const std::vector<SwitchTableFact>& switch_tables) {
+    CodeRange range;
+    range.module = 1;
+    range.role = RangeRole::NormalBody;
+    range.begin = kEntry;
+    range.end = kEntry + static_cast<guest_ea>(bytes.size());
+    EmitInput input;
+    input.entry_ea = kEntry;
+    input.hull_base_ea = kEntry;
+    input.hull = std::span<const u8>(bytes.data(), bytes.size());
+    input.ranges = std::span<const CodeRange>(&range, 1);
+    input.facts = &facts;
+    input.abi = &abi;
+    input.symbol = "sub_401000";
+    input.kind = "proc";
+    input.extent_complete = true;
+    input.switch_tables = std::span<const SwitchTableFact>(
+        switch_tables.data(), switch_tables.size());
+    return emit_function(input, EmitOptions{});
+}
+
 // Emit a synthetic function whose decoded ranges are disjoint (main body plus
 // an out-of-line chunk). Intervals are byte offsets from kEntry; the hull pads
 // the gaps with zeros, which are not decoded because they are outside ranges.
@@ -217,6 +241,10 @@ bool has_spot_at(const EmitResult& result, guest_ea ea, Reason reason) {
         if (spot.ea == ea && spot.reason == reason) return true;
     }
     return false;
+}
+
+bool has(const EmitResult& result, const std::string& text) {
+    return result.definition.find(text) != std::string::npos;
 }
 
 const ManualSpot* find_spot(const EmitResult& result, guest_ea ea,
@@ -16442,6 +16470,220 @@ void guard_indirect_tail_jump_callsite_inference() {
     }
 }
 
+void guard_switch_jump_tables() {
+    constexpr guest_ea kTable = 0x00402000u;
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+
+    // 1) DirectDword with duplicate target labels merged (case 0 and case 2
+    //    share one goto edge).
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xF8, 0x02,                    // cmp eax, 2
+            0x77, 0x07,                          // ja default (+12)
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                    // default
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // case0/case2 target
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // case1 target
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 5;
+        fact.default_ea = kEntry + 12;
+        fact.table_ea = kTable;
+        fact.index_reg = 0;
+        fact.shape = SwitchShape::DirectDword;
+        fact.cases = {{0, kEntry + 15}, {1, kEntry + 21},
+                      {2, kEntry + 15}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "switch direct: emitted auto without spots");
+        check(has(r, "switch (static_cast<std::uint32_t>(eax)) {"),
+              "switch direct: switch on the index register");
+        check(has(r, "case 0x00000000u:") && has(r, "case 0x00000002u:") &&
+                  has(r, "case 0x00000001u:"),
+              "switch direct: all case labels emitted");
+        check(has(r, "default:") && has(r, "rt::manual_trap("),
+              "switch direct: default traps loudly");
+        const std::string goto_edge = "goto L_0040100F;";
+        const std::size_t first = r.definition.find(goto_edge);
+        check(first != std::string::npos &&
+                  r.definition.find(goto_edge, first + 1) == std::string::npos,
+              "switch direct: duplicate target labels share one goto");
+        check(!has_spot_at(r, kEntry + 5, Reason::IndirectJump),
+              "switch direct: switch site is not an indirect jump spot");
+        check(r.indirect_jumps.empty(),
+              "switch direct: not reported as an indirect tail jump");
+        remember("switch direct", r.definition);
+    }
+
+    // 2) ByteMappedDword with r_new != r_old and an intermediate mov.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xF9, 0x01,                    // cmp ecx, 1
+            0x77, 0x13,                          // ja default (+24)
+            0x0F, 0xB6, 0x81, 0x00, 0x20, 0x40, 0x00,  // movzx eax, byte[ecx+bt]
+            0xBA, 0x18, 0x00, 0x00, 0x00,        // mov edx, 0x18
+            0xFF, 0x24, 0x85, 0x04, 0x20, 0x40, 0x00,  // jmp [eax*4+dt]
+            0x31, 0xD2, 0xC3,                    // default
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // v=5 target
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // v=2 target
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 17;
+        fact.default_ea = kEntry + 24;
+        fact.table_ea = kTable + 4;
+        fact.byte_table_ea = kTable;
+        fact.index_reg = 0;
+        fact.shape = SwitchShape::ByteMappedDword;
+        fact.cases = {{2, kEntry + 33}, {5, kEntry + 27}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "switch bytemap: emitted auto without spots");
+        check(has(r, "switch (static_cast<std::uint32_t>(eax)) {") &&
+                  has(r, "case 0x00000002u:") &&
+                  has(r, "case 0x00000005u:"),
+              "switch bytemap: switch and mapped case labels");
+        check(has(r, "default:") && has(r, "rt::manual_trap("),
+              "switch bytemap: default traps loudly");
+        remember("switch bytemap", r.definition);
+    }
+
+    // 3) ByteMappedDword in-place (r_new == r_old).
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xF9, 0x01,
+            0x77, 0x0E,
+            0x0F, 0xB6, 0x89, 0x00, 0x20, 0x40, 0x00,
+            0xFF, 0x24, 0x8D, 0x04, 0x20, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 12;
+        fact.default_ea = kEntry + 19;
+        fact.table_ea = kTable + 4;
+        fact.byte_table_ea = kTable;
+        fact.index_reg = 1;
+        fact.shape = SwitchShape::ByteMappedDword;
+        fact.cases = {{2, kEntry + 28}, {5, kEntry + 22}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "switch bytemap in-place: emitted auto");
+        check(has(r, "switch (static_cast<std::uint32_t>(ecx)) {") &&
+                  has(r, "case 0x00000002u:") &&
+                  has(r, "case 0x00000005u:"),
+              "switch bytemap in-place: index register and labels");
+        remember("switch bytemap inline", r.definition);
+    }
+
+    // 4) Direct trampoline jmp in front of the switch jmp.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xFA, 0x01,
+            0x77, 0x09,
+            0xEB, 0x00,
+            0xFF, 0x24, 0x95, 0x00, 0x20, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 7;
+        fact.default_ea = kEntry + 14;
+        fact.table_ea = kTable;
+        fact.index_reg = 2;
+        fact.shape = SwitchShape::DirectDword;
+        fact.cases = {{0, kEntry + 17}, {1, kEntry + 23}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "switch trampoline: emitted auto");
+        check(has(r, "switch (static_cast<std::uint32_t>(edx)) {") &&
+                  has(r, "case 0x00000000u:") &&
+                  has(r, "case 0x00000001u:"),
+              "switch trampoline: switch through transparent jmp");
+        remember("switch trampoline", r.definition);
+    }
+
+    // 5) Negative: a case target that is not a decoded block is rejected and
+    //    leaves the historical manual indirect-jump spot.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xF8, 0x01, 0x77, 0x07,
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 5;
+        fact.default_ea = kEntry + 12;
+        fact.table_ea = kTable;
+        fact.index_reg = 0;
+        fact.shape = SwitchShape::DirectDword;
+        fact.cases = {{0, kEntry + 15}, {1, kEntry + 0x500}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(has_spot_at(r, kEntry + 5, Reason::IndirectJump) &&
+                  !has(r, "switch ("),
+              "switch negative missing target: manual indirect jump");
+    }
+
+    // 6) Negative: index register mismatch rejects the fact.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x83, 0xF8, 0x01, 0x77, 0x07,
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 5;
+        fact.default_ea = kEntry + 12;
+        fact.table_ea = kTable;
+        fact.index_reg = 1;
+        fact.shape = SwitchShape::DirectDword;
+        fact.cases = {{0, kEntry + 15}, {1, kEntry + 21}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(has_spot_at(r, kEntry + 5, Reason::IndirectJump) &&
+                  !has(r, "switch ("),
+              "switch negative index mismatch: manual indirect jump");
+    }
+
+    // 7) Pending pushes survive the recognized switch's multi-successor
+    //    branch and are consumed independently in every target block.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x6A, 0x01,                          // push 1
+            0x83, 0xF8, 0x01,                    // cmp eax, 1
+            0x77, 0x07,                          // ja default (+14)
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x40, 0x00,  // jmp [eax*4+table]
+            0x59, 0x31, 0xC0, 0xC3,              // default: pop ecx; xor eax,eax; ret
+            0x59, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // case0
+            0x59, 0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // case1
+        });
+        SwitchTableFact fact;
+        fact.site_ea = kEntry + 7;
+        fact.default_ea = kEntry + 14;
+        fact.table_ea = kTable;
+        fact.index_reg = 0;
+        fact.shape = SwitchShape::DirectDword;
+        fact.cases = {{0, kEntry + 18}, {1, kEntry + 25}};
+        const EmitResult r =
+            emit_switch_bytes(bytes, frameless, abi, {fact});
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  has(r, "switch (static_cast<std::uint32_t>(eax)) {"),
+              "switch pending: branch keeps pending stack without spots");
+        remember("switch pending", r.definition);
+    }
+}
+
 int main() {
     guard_standard_frame();
     guard_parameter_names();
@@ -16539,6 +16781,7 @@ int main() {
     guard_frameless_esp_entry_args();
     guard_tail_entry_stack_forward();
     guard_pending_esp_alias_and_reserve();
+    guard_switch_jump_tables();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

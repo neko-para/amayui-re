@@ -21,11 +21,15 @@
 #include "abi/abi_model.h"
 #include "abi/body_abi.h"
 #include "age/contracts/types.h"
+#include "codegen/function_extent.h"
+#include "codegen/switch_facts.h"
+#include "loader/pe_image.h"
 
 namespace {
 
 using namespace age::engine;
 using namespace age::engine::abi;
+using namespace age::engine::codegen;
 
 constexpr guest_ea kFunctionEa = 0x00401000u;
 
@@ -81,6 +85,78 @@ BodyFunctionScan scan_custom(guest_ea entry, guest_ea hull_base,
 BodyAbiResolution resolve_auto(const BodyAbiFacts& body) {
     BodyRegCompletion completion;
     return resolve_body_abi(body, completion, nullptr, true, true);
+}
+
+struct SyntheticSwitchImage {
+    loader::PeImage image;
+};
+
+SyntheticSwitchImage make_switch_image() {
+    SyntheticSwitchImage fixture;
+    loader::PeImage& image = fixture.image;
+    image.image_base = 0x00400000u;
+    image.bytes.assign(0x4000, 0u);
+    loader::PeSection text;
+    text.name = ".text";
+    text.va = 0x1000;
+    text.vsize = 0x2000;
+    text.raw_offset = 0x200;
+    text.raw_size = 0x2000;
+    text.characteristics = 0xE0000060u;  // RWE executable (dumped AGE PE)
+    image.sections.push_back(text);
+    loader::PeSection data;
+    data.name = ".data";
+    data.va = 0x3000;
+    data.vsize = 0x1000;
+    data.raw_offset = 0x2200;
+    data.raw_size = 0x1000;
+    data.characteristics = 0xC0000040u;  // RW non-executable
+    image.sections.push_back(data);
+    return fixture;
+}
+
+void write_image_bytes(loader::PeImage& image, guest_ea ea,
+                       const std::vector<u8>& bytes) {
+    const u32 rva = static_cast<u32>(ea - image.image_base);
+    const loader::PeSection* section = image.section_of_rva(rva);
+    if (section == nullptr) return;
+    const std::size_t offset =
+        static_cast<std::size_t>(section->raw_offset) + (rva - section->va);
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        image.bytes[offset + i] = bytes[i];
+    }
+}
+
+void write_image_u32(loader::PeImage& image, guest_ea ea, u32 value) {
+    write_image_bytes(image, ea,
+                      {static_cast<u8>(value & 0xFF),
+                       static_cast<u8>((value >> 8) & 0xFF),
+                       static_cast<u8>((value >> 16) & 0xFF),
+                       static_cast<u8>((value >> 24) & 0xFF)});
+}
+
+FunctionExtent recover_switch_extent(const loader::PeImage& image,
+                                     guest_ea entry) {
+    std::vector<guest_ea> no_others;
+    FunctionExtentInputs inputs;
+    inputs.other_function_entries =
+        std::span<const guest_ea>(no_others.data(), no_others.size());
+    FunctionExtent extent;
+    std::string error;
+    const bool ok = recover_function_extent(image, 1, entry, inputs, &extent,
+                                            &error);
+    check(ok, "switch extent: recovery succeeds", error.c_str());
+    return extent;
+}
+
+bool has_extent_gap(const FunctionExtent& extent, guest_ea site) {
+    for (const FunctionExtentGap& gap : extent.gaps) {
+        if (gap.site_ea == site &&
+            gap.kind == FunctionExtentGapKind::IndirectJmp) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // 1) Unknown data instructions (MOVZX / IMUL / FLD) still contribute stack /
@@ -3370,6 +3446,267 @@ void guard_frameless_esp_entry_args() {
     }
 }
 
+void guard_switch_extent_and_body() {
+    constexpr guest_ea kEntry = 0x00401000u;
+    constexpr guest_ea kTable = 0x00401800u;
+
+    // 1) DirectDword positive: recovered table facts + body CFG case edges.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF8, 0x01,                    // cmp eax, 1
+            0x77, 0x07,                          // ja default (+12)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                    // default: xor eax,eax; ret
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // case0
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // case1
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kTable, kEntry + 15u);
+        write_image_u32(image, kTable + 4u, kEntry + 21u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.gaps.empty(),
+              "switch extent direct: complete");
+        check(extent.switch_tables.size() == 1,
+              "switch extent direct: one table fact");
+        if (extent.switch_tables.size() == 1) {
+            const SwitchTableFact& fact = extent.switch_tables[0];
+            check(fact.site_ea == kEntry + 5u && fact.default_ea == kEntry + 12u &&
+                      fact.table_ea == kTable && fact.shape == SwitchShape::DirectDword &&
+                      fact.index_reg == 0 && fact.cases.size() == 2,
+                  "switch extent direct: fact fields");
+            check(fact.cases[0].index == 0 &&
+                      fact.cases[0].target_ea == kEntry + 15u &&
+                      fact.cases[1].index == 1 &&
+                      fact.cases[1].target_ea == kEntry + 21u,
+                  "switch extent direct: case map");
+        }
+
+        // Body scan: the switch CFG makes the trailing dead ret unreachable,
+        // so cfg_closed accepts the unique reachable ret imm.
+        const std::vector<u8> dead_code = bytes_of({
+            0x83, 0xF8, 0x01, 0x77, 0x07,
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+            0xC2, 0x04, 0x00,  // unreachable ret 4
+        });
+        CodeRange range;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(dead_code.size());
+        range.module = 1;
+        BodyFunctionScan with_switch;
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull = std::span<const u8>(dead_code.data(), dead_code.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        if (extent.switch_tables.size() == 1) {
+            input.switch_tables = std::span<const SwitchTableFact>(
+                extent.switch_tables.data(), extent.switch_tables.size());
+        }
+        std::string error;
+        check(scan_body_function(input, &with_switch, &error),
+              "switch body: scan with facts", error.c_str());
+        check(with_switch.abi.has_indirect_jump &&
+                  with_switch.abi.ret_imm_unique &&
+                  !with_switch.abi.ret_imm_conflict &&
+                  with_switch.abi.ret_imm_bytes == 0,
+              "switch body: case edges close the CFG");
+
+        BodyFunctionScan without_switch;
+        BodyInput plain = input;
+        plain.switch_tables = {};
+        check(scan_body_function(plain, &without_switch, &error),
+              "switch body: scan without facts", error.c_str());
+        check(!without_switch.abi.ret_imm_unique &&
+                  without_switch.abi.ret_imm_conflict,
+              "switch body: no facts keeps the fail-closed indirect CFG");
+    }
+
+    // 2) ByteMappedDword with r_new != r_old and an unrelated intermediate.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF9, 0x01,                    // cmp ecx, 1
+            0x77, 0x13,                          // ja default (+24)
+            0x0F, 0xB6, 0x81, 0x00, 0x18, 0x40, 0x00,  // movzx eax, byte[ecx+bt]
+            0xBA, 0x18, 0x00, 0x00, 0x00,        // mov edx, 0x18 (unrelated)
+            0xFF, 0x24, 0x85, 0x04, 0x18, 0x40, 0x00,  // jmp [eax*4+dt]
+            0x31, 0xD2, 0xC3,                    // default: xor edx,edx; ret
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // v=5 target
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // v=2 target
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_bytes(image, kTable, {5, 2});
+        write_image_u32(image, kTable + 4u, 0xDEADBEEFu);  // v=0 (unused)
+        write_image_u32(image, kTable + 12u, kEntry + 33u);  // v=2
+        write_image_u32(image, kTable + 24u, kEntry + 27u);  // v=5
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.switch_tables.size() == 1,
+              "switch extent bytemap: complete with one fact");
+        if (extent.switch_tables.size() == 1) {
+            const SwitchTableFact& fact = extent.switch_tables[0];
+            check(fact.shape == SwitchShape::ByteMappedDword &&
+                      fact.site_ea == kEntry + 17u &&
+                      fact.default_ea == kEntry + 24u &&
+                      fact.byte_table_ea == kTable &&
+                      fact.table_ea == kTable + 4u &&
+                      fact.index_reg == 0 && fact.cases.size() == 2,
+                  "switch extent bytemap: fact fields");
+            check(fact.cases[0].index == 2 &&
+                      fact.cases[0].target_ea == kEntry + 33u &&
+                      fact.cases[1].index == 5 &&
+                      fact.cases[1].target_ea == kEntry + 27u,
+                  "switch extent bytemap: only referenced dwords mapped");
+        }
+    }
+
+    // 3) ByteMappedDword in-place (r_new == r_old).
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF9, 0x01,                    // cmp ecx, 1
+            0x77, 0x0E,                          // ja default (+19)
+            0x0F, 0xB6, 0x89, 0x00, 0x18, 0x40, 0x00,  // movzx ecx, byte[ecx+bt]
+            0xFF, 0x24, 0x8D, 0x04, 0x18, 0x40, 0x00,  // jmp [ecx*4+dt]
+            0x31, 0xC0, 0xC3,                    // default
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // v=5 target (offset 22)
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // v=2 target (offset 28)
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_bytes(image, kTable, {5, 2});
+        write_image_u32(image, kTable + 12u, kEntry + 28u);  // v=2
+        write_image_u32(image, kTable + 24u, kEntry + 22u);  // v=5
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.switch_tables.size() == 1,
+              "switch extent bytemap in-place: complete");
+        if (extent.switch_tables.size() == 1) {
+            const SwitchTableFact& fact = extent.switch_tables[0];
+            check(fact.shape == SwitchShape::ByteMappedDword &&
+                      fact.index_reg == 1 && fact.cases.size() == 2 &&
+                      fact.cases[0].index == 2 &&
+                      fact.cases[0].target_ea == kEntry + 28u &&
+                      fact.cases[1].index == 5 &&
+                      fact.cases[1].target_ea == kEntry + 22u,
+                  "switch extent bytemap in-place: fact fields");
+        }
+    }
+
+    // 4) Transparent direct trampoline jmp before the switch site.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xFA, 0x01,                    // cmp edx, 1
+            0x77, 0x09,                          // ja default (+14)
+            0xEB, 0x00,                          // jmp +0 -> switch jmp
+            0xFF, 0x24, 0x95, 0x00, 0x18, 0x40, 0x00,  // jmp [edx*4+table]
+            0x31, 0xC0, 0xC3,                    // default
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // case0
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // case1
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kTable, kEntry + 17u);
+        write_image_u32(image, kTable + 4u, kEntry + 23u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.switch_tables.size() == 1,
+              "switch extent trampoline: complete with one fact");
+        if (extent.switch_tables.size() == 1) {
+            const SwitchTableFact& fact = extent.switch_tables[0];
+            check(fact.site_ea == kEntry + 7u &&
+                      fact.default_ea == kEntry + 14u &&
+                      fact.index_reg == 2 &&
+                      fact.cases.size() == 2 &&
+                      fact.cases[0].target_ea == kEntry + 17u &&
+                      fact.cases[1].target_ea == kEntry + 23u,
+                  "switch extent trampoline: fact fields");
+        }
+    }
+
+    // 5) Negative: no range guard stays an IndirectJmp gap.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF8, 0x01, 0x90,
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kTable, kEntry + 11u);
+        write_image_u32(image, kTable + 4u, kEntry + 11u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.switch_tables.empty() && !extent.complete &&
+                  has_extent_gap(extent, kEntry + 4u),
+              "switch extent no-guard: rejected atomically");
+    }
+
+    // 6) Negative: a target outside executable raw-backed bytes rejects.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF8, 0x01, 0x77, 0x07,
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kTable, kEntry + 15u);
+        write_image_u32(image, kTable + 4u, 0x00404000u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.switch_tables.empty() && !extent.complete &&
+                  has_extent_gap(extent, kEntry + 5u),
+              "switch extent out-of-range target: rejected atomically");
+    }
+
+    // 7) Negative: table bytes in the writable non-executable .data section.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x83, 0xF8, 0x01, 0x77, 0x07,
+            0xFF, 0x24, 0x85, 0x00, 0x32, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, 0x00403200u, kEntry + 15u);
+        write_image_u32(image, 0x00403204u, kEntry + 21u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.switch_tables.empty() && !extent.complete &&
+                  has_extent_gap(extent, kEntry + 5u),
+              "switch extent writable data table: rejected atomically");
+    }
+
+    // 8) Negative: cmp imm 0xFFFFFFFF (N would wrap) rejects.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x3D, 0xFF, 0xFF, 0xFF, 0xFF,  // cmp eax, 0xFFFFFFFF
+            0x77, 0x07,                    // ja default (+14)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,
+            0x31, 0xC0, 0xC3,
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,
+        });
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kTable, kEntry + 14u);
+        write_image_u32(image, kTable + 4u, kEntry + 14u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.switch_tables.empty() && !extent.complete &&
+                  has_extent_gap(extent, kEntry + 7u),
+              "switch extent imm 0xFFFFFFFF: rejected atomically");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3398,6 +3735,7 @@ int main() {
     guard_return_facts_scan();
     guard_seh_prolog4_frame();
     guard_eh_prolog3_frame();
+    guard_switch_extent_and_body();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;

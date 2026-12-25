@@ -788,8 +788,68 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         }
     }
 
+    std::map<guest_ea, std::size_t> index_by_ea;
+    for (std::size_t i = 0; i < insns.size(); ++i) {
+        index_by_ea[insns[i].ea] = i;
+    }
+    // Match switch facts to the decoded indirect jump instruction and require
+    // every case target to be a decoded instruction in this body. Unmatched
+    // facts leave the legacy fail-closed indirect-jump behavior untouched.
+    std::map<std::size_t, std::vector<const codegen::SwitchTableFact*>>
+        matched_switches;
+    for (const codegen::SwitchTableFact& fact : input.switch_tables) {
+        if (fact.shape != codegen::SwitchShape::DirectDword &&
+            fact.shape != codegen::SwitchShape::ByteMappedDword) {
+            continue;
+        }
+        const auto site_it = index_by_ea.find(fact.site_ea);
+        if (site_it == index_by_ea.end()) continue;
+        const DecodedInsn& insn = insns[site_it->second];
+        if (insn.op != Op::Jmp || insn.flow != FlowClass::Jump ||
+            insn.branch != BranchKind::IndirectMem ||
+            insn.operand_count != 1 || insn.legacy_prefix_count != 0 ||
+            insn.rep != 0 || insn.lock ||
+            insn.seg_override != SegOverride::None ||
+            insn.operand_size_override || insn.address_size_override ||
+            insn.has_other_prefix ||
+            insn.encoding != InstructionEncoding::Legacy ||
+            insn.address_width_bits != 32 ||
+            insn.operands[0].kind != OperandKind::Mem ||
+            insn.operands[0].width_bits != 32) {
+            continue;
+        }
+        const MemOperand& mem = insn.operands[0].mem;
+        if (mem.address_width_bits != 32 || mem.has_base ||
+            !mem.has_index || mem.index.cls != RegClass::Gpr32 ||
+            mem.index.index != fact.index_reg ||
+            (mem.scale == 0 ? 1 : mem.scale) != 4 || !mem.has_disp ||
+            mem.disp < 0 ||
+            mem.disp > static_cast<std::int64_t>(0xFFFFFFFFull) ||
+            static_cast<guest_ea>(mem.disp) != fact.table_ea ||
+            fact.cases.empty()) {
+            continue;
+        }
+        bool targets_decoded = true;
+        for (const codegen::SwitchCaseFact& row : fact.cases) {
+            if (index_by_ea.find(row.target_ea) == index_by_ea.end()) {
+                targets_decoded = false;
+                break;
+            }
+        }
+        if (!targets_decoded) continue;
+        matched_switches[site_it->second].push_back(&fact);
+    }
+
     std::set<guest_ea> block_starts;
     block_starts.insert(input.entry_ea);
+    for (const auto& [insn_index, facts] : matched_switches) {
+        (void)insn_index;
+        for (const codegen::SwitchTableFact* fact : facts) {
+            for (const codegen::SwitchCaseFact& row : fact->cases) {
+                block_starts.insert(row.target_ea);
+            }
+        }
+    }
     for (std::size_t i = 0; i < insns.size(); ++i) {
         const DecodedInsn& insn = insns[i];
         if ((insn.flow == FlowClass::Conditional ||
@@ -819,10 +879,6 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     // Build a small instruction CFG from decoded control flow. It is shared by
     // the frameless entry-ESP depth scan below and by the backward liveness
     // pass later.
-    std::map<guest_ea, std::size_t> index_by_ea;
-    for (std::size_t i = 0; i < insns.size(); ++i) {
-        index_by_ea[insns[i].ea] = i;
-    }
     const auto next_contiguous = [&](std::size_t i) -> std::size_t {
         if (i + 1 >= insns.size()) return static_cast<std::size_t>(-1);
         if (insns[i + 1].ea !=
@@ -849,6 +905,21 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                     insn.branch_target.has_value()) {
                     const auto target = index_by_ea.find(*insn.branch_target);
                     if (target != index_by_ea.end()) add_edge(target->second);
+                } else if (insn.branch == BranchKind::IndirectMem) {
+                    const auto matched = matched_switches.find(i);
+                    if (matched != matched_switches.end()) {
+                        for (const codegen::SwitchTableFact* fact :
+                             matched->second) {
+                            for (const codegen::SwitchCaseFact& row :
+                                 fact->cases) {
+                                const auto target =
+                                    index_by_ea.find(row.target_ea);
+                                if (target != index_by_ea.end()) {
+                                    add_edge(target->second);
+                                }
+                            }
+                        }
+                    }
                 }
                 break;
             case FlowClass::Conditional: {
@@ -896,11 +967,18 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     // CFG does not resolve) may reach any decoded block, so keep the old
     // all-decoded-rets fail-closed rule for those bodies.
     bool cfg_closed = facts.unsupported_control_flow_count == 0;
-    for (const DecodedInsn& insn : insns) {
+    for (std::size_t insn_index = 0; insn_index < insns.size();
+         ++insn_index) {
+        const DecodedInsn& insn = insns[insn_index];
         if ((insn.flow == FlowClass::Jump ||
              insn.flow == FlowClass::Conditional) &&
             (insn.branch != BranchKind::Direct ||
              !insn.branch_target.has_value())) {
+            if (insn.flow == FlowClass::Jump &&
+                insn.branch == BranchKind::IndirectMem &&
+                matched_switches.find(insn_index) != matched_switches.end()) {
+                continue;
+            }
             cfg_closed = false;
             break;
         }
