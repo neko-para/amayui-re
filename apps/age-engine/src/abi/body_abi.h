@@ -122,7 +122,9 @@ struct BodyAbiFacts {
     u32 decode_failures = 0;
     u32 decoded_insns = 0;
     u32 unsupported_control_flow_count = 0;
+    u32 indirect_call_count = 0;
 
+    bool eax_param = false;
     bool ecx_param = false;
     bool edx_param = false;
     bool ecx_push_dummy_excluded = false;

@@ -1289,6 +1289,7 @@ bool scan_body_function(
     }
 
     std::vector<u8> use_masks(insns.size(), 0);
+    std::vector<u8> use_masks_no_ret(insns.size(), 0);
     std::vector<u8> def_masks(insns.size(), 0);
     std::vector<u8> explicit_write_masks(insns.size(), 0);
     struct StackAccess {
@@ -1521,6 +1522,7 @@ bool scan_body_function(
                               ? kBitEax
                               : static_cast<u8>(kBitEax | kBitEcx | kBitEdx);
         }
+        use_masks_no_ret[i] = static_cast<u8>(read_mask & kTrackMask);
         if (insn.op == Op::Ret) {
             // `ret` consumes the EAX return value (EAX only: EDX may be
             // caller-local and is never an implicit ret use).
@@ -1557,6 +1559,11 @@ bool scan_body_function(
     // Tail/ESP-tail shape facts used by the all-functions lifecycle.
     for (std::size_t i = 0; i < insns.size(); ++i) {
         const DecodedInsn& insn = insns[i];
+        if (insn.flow == FlowClass::Call &&
+            (insn.branch == BranchKind::IndirectReg ||
+             insn.branch == BranchKind::IndirectMem)) {
+            ++facts.indirect_call_count;
+        }
         if (insn.flow == FlowClass::Jump) {
             if (insn.branch == BranchKind::Direct &&
                 insn.branch_target.has_value()) {
@@ -1593,6 +1600,7 @@ bool scan_body_function(
     // is the use set of the entry instruction, not a linear text-order guess:
     // a write on one branch must not hide a read on another branch/loop path.
     std::vector<u8> live_in(insns.size(), 0);
+    std::vector<u8> live_in_no_ret(insns.size(), 0);
     bool liveness_changed = true;
     std::size_t liveness_iterations = 0;
     while (liveness_changed) {
@@ -1603,18 +1611,31 @@ bool scan_body_function(
         }
         for (std::size_t i = insns.size(); i-- > 0;) {
             u8 live_out = 0;
+            u8 live_out_no_ret = 0;
             for (const std::size_t succ : successors[i]) {
                 live_out = static_cast<u8>(live_out | live_in[succ]);
+                live_out_no_ret =
+                    static_cast<u8>(live_out_no_ret | live_in_no_ret[succ]);
             }
             const u8 in = static_cast<u8>(
                 use_masks[i] | (live_out & static_cast<u8>(~def_masks[i])));
+            const u8 in_no_ret = static_cast<u8>(
+                use_masks_no_ret[i] |
+                (live_out_no_ret & static_cast<u8>(~def_masks[i])));
             if (in != live_in[i]) {
                 live_in[i] = in;
+                liveness_changed = true;
+            }
+            if (in_no_ret != live_in_no_ret[i]) {
+                live_in_no_ret[i] = in_no_ret;
                 liveness_changed = true;
             }
         }
     }
     const u8 entry_live = live_in.empty() ? 0 : live_in[0];
+    const u8 entry_live_no_ret =
+        live_in_no_ret.empty() ? 0 : live_in_no_ret[0];
+    facts.eax_param = (entry_live_no_ret & kBitEax) != 0;
     facts.ecx_param = (entry_live & kBitEcx) != 0;
     facts.edx_param = (entry_live & kBitEdx) != 0;
     facts.other_reg_mask = static_cast<u8>(entry_live & kOtherRegMask);
@@ -2947,6 +2968,35 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                 resolution.type_unconfirmed = false;
                 resolution.unknown_reasons.clear();
             }
+        }
+        if (resolution.unknown_reasons == "regs_unconfirmed" && extent_ok &&
+            extent_complete && !body.decode_failed && !body.liveness_unknown &&
+            body.unsupported_control_flow_count == 0 &&
+            body.indirect_call_count == 0) {
+            resolution.eax = resolution.eax || body.eax_param;
+            if (!resolution.ecx &&
+                (body.ecx_param ||
+                 completion.ecx_source != BodyRegSource::None)) {
+                resolution.ecx = true;
+                resolution.ecx_source =
+                    body.ecx_param ? BodyRegSource::Body
+                                   : completion.ecx_source;
+            }
+            if (!resolution.edx &&
+                (body.edx_param ||
+                 completion.edx_source != BodyRegSource::None)) {
+                resolution.edx = true;
+                resolution.edx_source =
+                    body.edx_param ? BodyRegSource::Body
+                                   : completion.edx_source;
+            }
+            resolution.ebx =
+                resolution.ebx || (body.other_reg_mask & kBitEbx) != 0;
+            resolution.esi =
+                resolution.esi || (body.other_reg_mask & kBitEsi) != 0;
+            resolution.edi =
+                resolution.edi || (body.other_reg_mask & kBitEdi) != 0;
+            resolution.unknown_reasons.clear();
         }
         return resolution;
     }

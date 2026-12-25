@@ -1831,6 +1831,34 @@ void guard_manual_unknown_reconfirmed() {
         }
     }
 
+    // A void function that does not write EAX before `ret` must not
+    // misidentify `eax_param = true` during `regs_unconfirmed` recheck.
+    {
+        const std::string text =
+            "GROUP\tvoid_ret\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "UNKNOWN\tvoid_ret\tregs_unconfirmed\n"
+            "MEMBER\tvoid_ret\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: void_ret TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401000u);
+        const auto body = scan_bytes(
+            {0x55, 0x89, 0xE5, 0x5D, 0xC3}, 0x00401000u);
+        check(!body.abi.eax_param,
+              "manual recheck: void ret does not set eax_param");
+        if (sig != nullptr) {
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, sig, true, true);
+            check(resolved.generated && resolved.manual &&
+                      !resolved.eax &&
+                      resolved.unknown_reasons.empty(),
+                  "manual recheck: void ret clears regs_unconfirmed without eax");
+        }
+    }
+
     // Auto unfinished because extent_complete is false: keep manual UNKNOWN.
     {
         const std::string text =
