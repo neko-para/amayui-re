@@ -1161,6 +1161,7 @@ bool is_known_no_flag_mnemonic(const std::string& m) {
     static const std::set<std::string> kSafe = {
         "movsx", "movsxd", "not", "xchg", "bswap", "lahf", "cpuid",
         "rdtsc", "xlat", "pause",
+        "cwde", "cbw", "cwd",
         "movsb", "movsw", "movsd", "movsq", "stosb", "stosw", "stosd",
         "stosq", "lodsb", "lodsw", "lodsd", "lodsq",
         // x87 instructions that do not affect EFLAGS. Only the compare-into-
@@ -1912,6 +1913,12 @@ enum class FlagKind : u8 {
     Mul,
     Imul,
     Adc,
+    Ror,
+    Shld,
+    Shrd,
+    Rcr,
+    Sahf,
+    Bt,
 };
 
 // What a flag producer can contribute to one or more consumers. Expressions
@@ -6404,7 +6411,8 @@ bool Lowerer::check_instruction(std::size_t index) {
         case Op::Shl:
         case Op::Shr:
         case Op::Sar:
-        case Op::Rol: {
+        case Op::Rol:
+        case Op::Ror: {
             if (insn.operand_count != 2) {
                 return fail(Reason::FormUnsupported, "shift operand count");
             }
@@ -6413,7 +6421,7 @@ bool Lowerer::check_instruction(std::size_t index) {
             if (!(is_reg(dst) || is_mem(dst))) {
                 return fail(Reason::FormUnsupported, "shift destination");
             }
-            if (insn.op == Op::Rol) {
+            if (insn.op == Op::Rol || insn.op == Op::Ror) {
                 if (dst.width_bits != 32) {
                     return fail(Reason::FormUnsupported, "shift width");
                 }
@@ -6431,6 +6439,132 @@ bool Lowerer::check_instruction(std::size_t index) {
             }
             if (!is_imm(src)) {
                 return fail(Reason::FormUnsupported, "shift count form");
+            }
+            return true;
+        }
+        case Op::Shld:
+        case Op::Shrd: {
+            if (insn.operand_count != 3) {
+                return fail(Reason::FormUnsupported,
+                            "double shift operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            const Operand& count = insn.operands[2];
+            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32 ||
+                dst.width_bits != 32) {
+                return fail(Reason::FormUnsupported,
+                            "double shift destination");
+            }
+            if (!is_reg(src) || src.reg.cls != RegClass::Gpr32 ||
+                src.width_bits != 32) {
+                return fail(Reason::FormUnsupported, "double shift source");
+            }
+            if (is_reg(count)) {
+                if (count.reg.cls != RegClass::Gpr8 || count.reg.index != 1) {
+                    return fail(Reason::FormUnsupported,
+                                "double shift count register");
+                }
+                return true;
+            }
+            if (!is_imm(count) || count.imm_relative) {
+                return fail(Reason::FormUnsupported,
+                            "double shift count form");
+            }
+            return true;
+        }
+        case Op::Rcr: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "rcr operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& count = insn.operands[1];
+            if (!(is_reg(dst) || is_mem(dst)) || dst.width_bits != 32) {
+                return fail(Reason::FormUnsupported, "rcr destination");
+            }
+            if (!is_imm(count) || count.imm_relative) {
+                return fail(Reason::FormUnsupported, "rcr count form");
+            }
+            return true;
+        }
+        case Op::Sahf:
+        case Op::Xlat: {
+            if (insn.operand_count != 0) {
+                return fail(Reason::FormUnsupported,
+                            insn.op == Op::Sahf ? "sahf operand count"
+                                                : "xlat operand count");
+            }
+            if (insn.address_size_override ||
+                insn.address_width_bits != 32) {
+                return fail(Reason::FormUnsupported, "address width");
+            }
+            return true;
+        }
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "bit test operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& bit = insn.operands[1];
+            if (is_reg(dst)) {
+                if (dst.reg.cls != RegClass::Gpr32 ||
+                    dst.width_bits != 32) {
+                    return fail(Reason::FormUnsupported,
+                                "bit test destination");
+                }
+            } else if (is_mem(dst)) {
+                if (dst.width_bits != 32) {
+                    return fail(Reason::FormUnsupported,
+                                "bit test memory width");
+                }
+            } else {
+                return fail(Reason::FormUnsupported,
+                            "bit test destination");
+            }
+            if (is_reg(bit)) {
+                if (bit.reg.cls != RegClass::Gpr32 || bit.width_bits != 32) {
+                    return fail(Reason::FormUnsupported,
+                                "bit test index register");
+                }
+                return true;
+            }
+            if (!is_imm(bit) || bit.imm_relative) {
+                return fail(Reason::FormUnsupported, "bit test index form");
+            }
+            return true;
+        }
+        case Op::Cwde:
+        case Op::Cbw:
+        case Op::Cwd:
+        case Op::Bswap: {
+            if (insn.op == Op::Bswap) {
+                if (insn.operand_count != 1) {
+                    return fail(Reason::FormUnsupported,
+                                "bswap operand count");
+                }
+                const Operand& dst = insn.operands[0];
+                if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32 ||
+                    dst.width_bits != 32) {
+                    return fail(Reason::FormUnsupported,
+                                "bswap destination");
+                }
+                return true;
+            }
+            if (insn.operand_count != 0) {
+                return fail(Reason::FormUnsupported,
+                            "sign extension operand count");
+            }
+            if (insn.op == Op::Cwde && insn.operand_size_override) {
+                return fail(Reason::FormUnsupported,
+                            "cwde operand size override");
+            }
+            if ((insn.op == Op::Cbw || insn.op == Op::Cwd) &&
+                !insn.operand_size_override) {
+                return fail(Reason::FormUnsupported,
+                            "16-bit sign extension form");
             }
             return true;
         }
@@ -6826,6 +6960,9 @@ void Lowerer::analyze_gpr_definitions() {
                     break;
                 case Op::Cdq:
                     def |= gpr_bit(2);
+                    break;
+                case Op::Cwde:
+                    def |= gpr_bit(0);
                     break;
                 default:
                     break;
@@ -9406,6 +9543,70 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
                           ") ^ (" + result + " & 0x00000001u)) != 0x00000000u)";
             }
             break;
+        case FlagKind::Ror:
+            bits.has_cf = true;
+            bits.cf = "(((" + result + " >> " + hex_u32(info.width - 1) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((((" + result + " >> " +
+                          hex_u32(info.width - 1) + ") ^ (" + result +
+                          " >> " + hex_u32(info.width - 2) +
+                          ")) & 0x00000001u) != 0x00000000u))";
+            }
+            break;
+        case FlagKind::Shld:
+            bits.has_cf = true;
+            bits.cf = "(((" + lhs + " >> " +
+                      hex_u32(info.count == 0 ? 0u : 32u - info.count) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((" + lhs + " ^ " + result + ") & " + sign +
+                          ") != 0x00000000u)";
+            }
+            set_zsp();
+            break;
+        case FlagKind::Shrd:
+            bits.has_cf = true;
+            bits.cf = "(((" + lhs + " >> " +
+                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((" + lhs + " ^ " + result + ") & " + sign +
+                          ") != 0x00000000u)";
+            }
+            set_zsp();
+            break;
+        case FlagKind::Rcr:
+            bits.has_cf = true;
+            bits.cf = "(((" + lhs + " >> " +
+                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((" + info.cf_in +
+                          " ? 0x00000001u : 0x00000000u) ^ (" + lhs +
+                          " & 0x00000001u)) != 0x00000000u)";
+            }
+            break;
+        case FlagKind::Sahf:
+            bits.has_cf = true;
+            bits.cf = "((" + lhs + " & 0x00000001u) != 0x00000000u)";
+            bits.has_pf = true;
+            bits.pf = "((" + lhs + " & 0x00000004u) != 0x00000000u)";
+            bits.has_zf = true;
+            bits.zf = "((" + lhs + " & 0x00000040u) != 0x00000000u)";
+            bits.has_sf = true;
+            bits.sf = "((" + lhs + " & 0x00000080u) != 0x00000000u)";
+            bits.has_of = true;
+            bits.of = "(false)";
+            break;
+        case FlagKind::Bt:
+            bits.has_cf = true;
+            bits.cf = "(" + result + " != 0x00000000u)";
+            break;
         case FlagKind::Mul:
             bits.has_cf = true;
             bits.has_of = true;
@@ -9514,6 +9715,55 @@ ProducerMeta Lowerer::meta_for_insn(const DecodedInsn& insn) const {
                 }
             }
             return meta;
+        case Op::Ror:
+            meta.kind = FlagKind::Ror;
+            meta.width = 32;
+            if (insn.operand_count == 2) {
+                if (insn.operands[1].kind == OperandKind::Imm) {
+                    meta.count =
+                        static_cast<u32>(insn.operands[1].imm) & 31u;
+                } else if (insn.operands[1].kind == OperandKind::Reg) {
+                    meta.variable_count = true;
+                }
+            }
+            return meta;
+        case Op::Shld:
+        case Op::Shrd:
+            meta.kind = insn.op == Op::Shld ? FlagKind::Shld
+                                            : FlagKind::Shrd;
+            meta.width = 32;
+            if (insn.operand_count == 3) {
+                if (insn.operands[2].kind == OperandKind::Imm) {
+                    meta.count =
+                        static_cast<u32>(insn.operands[2].imm) & 31u;
+                } else if (insn.operands[2].kind == OperandKind::Reg) {
+                    meta.variable_count = true;
+                }
+            }
+            return meta;
+        case Op::Rcr:
+            meta.kind = FlagKind::Rcr;
+            meta.width = 32;
+            if (insn.operand_count == 2) {
+                if (insn.operands[1].kind == OperandKind::Imm) {
+                    meta.count =
+                        static_cast<u32>(insn.operands[1].imm) & 31u;
+                } else if (insn.operands[1].kind == OperandKind::Reg) {
+                    meta.variable_count = true;
+                }
+            }
+            return meta;
+        case Op::Sahf:
+            meta.kind = FlagKind::Sahf;
+            meta.width = 32;
+            return meta;
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+            meta.kind = FlagKind::Bt;
+            meta.width = 32;
+            return meta;
         case Op::Sbb:
             meta.kind = FlagKind::Sbb;
             if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
@@ -9613,6 +9863,23 @@ bool Lowerer::bit_components(FlagKind kind, u8 width, u32 count, u8 bits,
         case FlagKind::Rol:
             *need_result = cf || (of && count == 1);
             return true;
+        case FlagKind::Ror:
+            *need_result = cf || (of && count == 1);
+            return true;
+        case FlagKind::Shld:
+        case FlagKind::Shrd:
+            *need_lhs = cf || (of && count == 1);
+            *need_result = zsp || (of && count == 1);
+            return true;
+        case FlagKind::Rcr:
+            *need_lhs = cf || (of && count == 1);
+            return true;
+        case FlagKind::Sahf:
+            *need_lhs = cf || zf || sf || pf;
+            return true;
+        case FlagKind::Bt:
+            *need_result = cf;
+            return true;
         case FlagKind::Mul:
             *need_result = cf || of;
             return true;
@@ -9647,8 +9914,13 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
     }
     const ProducerMeta meta = meta_for_insn(insn);
     if (!states_[index].manual_pre && meta.kind != FlagKind::None) {
-        if ((meta.kind == FlagKind::Sbb || meta.kind == FlagKind::Adc) &&
+        if ((meta.kind == FlagKind::Sbb || meta.kind == FlagKind::Adc ||
+             meta.kind == FlagKind::Rcr) &&
             !carry_lowered) {
+            if (meta.kind == FlagKind::Rcr && !meta.variable_count &&
+                meta.count == 0) {
+                return effect;
+            }
             effect.writes = kFlagAll;
             return effect;
         }
@@ -9699,6 +9971,45 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
                 effect.defines = kFlagCf;
                 if (meta.count == 1) effect.defines |= kFlagOf;
                 return effect;
+            case FlagKind::Ror:
+                if (meta.variable_count) {
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
+                if (meta.count == 0) return effect;
+                effect.writes = kFlagCf | kFlagOf;
+                effect.defines = kFlagCf;
+                if (meta.count == 1) effect.defines |= kFlagOf;
+                return effect;
+            case FlagKind::Shld:
+            case FlagKind::Shrd:
+                if (meta.variable_count) {
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
+                if (meta.count == 0) return effect;
+                effect.writes = kFlagAll;
+                effect.defines = kFlagCf | kFlagZf | kFlagSf | kFlagPf;
+                if (meta.count == 1) effect.defines |= kFlagOf;
+                return effect;
+            case FlagKind::Rcr:
+                if (meta.variable_count) {
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
+                if (meta.count == 0) return effect;
+                effect.writes = kFlagCf | kFlagOf;
+                effect.defines = kFlagCf;
+                if (meta.count == 1) effect.defines |= kFlagOf;
+                return effect;
+            case FlagKind::Sahf:
+                effect.writes = kFlagAll;
+                effect.defines = kFlagAll;
+                return effect;
+            case FlagKind::Bt:
+                effect.writes = kFlagAll;
+                effect.defines = kFlagCf;
+                return effect;
             case FlagKind::Mul:
             case FlagKind::Imul:
                 effect.writes = kFlagAll;
@@ -9713,7 +10024,9 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
         insn.op == Op::Not || insn.op == Op::Lea || insn.op == Op::Push ||
         insn.op == Op::Pop || insn.op == Op::Nop || insn.op == Op::Cdq ||
         insn.op == Op::Leave || insn.op == Op::Setcc || insn.op == Op::Jcc ||
-        insn.op == Op::Fld || insn.op == Op::Stosd) {
+        insn.op == Op::Fld || insn.op == Op::Stosd || insn.op == Op::Xlat ||
+        insn.op == Op::Bswap || insn.op == Op::Cwde || insn.op == Op::Cbw ||
+        insn.op == Op::Cwd) {
         return effect;
     }
     if (meta.kind != FlagKind::None) {
@@ -9884,7 +10197,8 @@ void Lowerer::analyze_flags() {
     for (std::size_t i = 0; i < count; ++i) {
         const Op op = insns_[i].op;
         flag_effects_[i] =
-            flag_effect_for(i, op != Op::Sbb && op != Op::Adc);
+            flag_effect_for(i, op != Op::Sbb && op != Op::Adc &&
+                                   op != Op::Rcr);
     }
 
     // Block-exit flag producer dataflow (for cross-block / branch-target
@@ -10061,15 +10375,29 @@ void Lowerer::analyze_flags() {
             }
             continue;
         }
+        if (insn.op == Op::Rcr) {
+            const ProducerMeta meta = meta_for_insn(insn);
+            if (meta.count == 0) continue;  // rotate by zero: no CF read
+            ConsumerPlan plan;
+            plan.analyzed = true;
+            plan_consumer(i, kFlagCf, &plan);
+            consumer_plans_[i] = plan;
+            if (plan.ok) {
+                attribute(i, plan);
+                flag_effects_[i] = flag_effect_for(i, true);
+            }
+            continue;
+        }
     }
 
     for (std::size_t i = 0; i < count; ++i) {
         if (states_[i].structural || states_[i].manual_pre) continue;
         const ProducerMeta meta = meta_for_insn(insns_[i]);
         if (meta.kind == FlagKind::None) continue;
-        if ((insns_[i].op == Op::Sbb || insns_[i].op == Op::Adc) &&
+        if ((insns_[i].op == Op::Sbb || insns_[i].op == Op::Adc ||
+             insns_[i].op == Op::Rcr) &&
             !(consumer_plans_[i].analyzed && consumer_plans_[i].ok)) {
-            continue;  // Sbb/Adc rejected by the CF gate: manual writer
+            continue;  // Sbb/Adc/Rcr rejected by the CF gate: manual writer
         }
         if (used_bits[i] == 0) continue;
         bool need_lhs = false;
@@ -10248,7 +10576,7 @@ bool Lowerer::resolve_flag_merge(std::size_t consumer_index, u8 required,
             }
             const ProducerMeta meta = meta_for_insn(insns_[src]);
             if (meta.kind == FlagKind::None || meta.kind == FlagKind::Sbb ||
-                meta.kind == FlagKind::Adc) {
+                meta.kind == FlagKind::Adc || meta.kind == FlagKind::Rcr) {
                 return false;
             }
             if ((flag_effects_[src].defines & bit) == 0) return false;
@@ -11956,6 +12284,7 @@ bool Lowerer::register_dead_after(std::size_t index, u8 reg) const {
                 full_write = true;
             }
             if (insn.op == Op::Cdq && reg == 2) full_write = true;
+            if (insn.op == Op::Cwde && reg == 0) full_write = true;
         }
         if (full_write) continue;
         if (!enqueue_after(i)) return false;
@@ -16665,7 +16994,8 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         case Op::Shl:
         case Op::Shr:
         case Op::Sar:
-        case Op::Rol: {
+        case Op::Rol:
+        case Op::Ror: {
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
             const bool variable = src.kind == OperandKind::Reg;
@@ -16715,12 +17045,19 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 expr = "static_cast<std::uint32_t>(" + signed_lhs + " >> " +
                        shift_expr + ")";
             } else if (variable) {
-                // std::rotl reduces the count modulo the 32-bit width and
-                // defines count == 0 as the unchanged value without UB.
+                // std::rotl/std::rotr reduce the count modulo the 32-bit
+                // width and define count == 0 as the unchanged value without
+                // UB.
+                const char* rotate =
+                    insn.op == Op::Ror ? "std::rotr" : "std::rotl";
                 expr =
-                    "static_cast<std::uint32_t>(std::rotl("
+                    "static_cast<std::uint32_t>(" + std::string(rotate) + "("
                     "static_cast<std::uint32_t>(" +
                     lhs_val + "), static_cast<int>(" + shift_expr + ")))";
+            } else if (insn.op == Op::Ror) {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
+                       hex_u32(count) + ") | (" + lhs_val + " << " +
+                       hex_u32(32u - count) + "))";
             } else {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
                        hex_u32(count) + ") | (" + lhs_val + " >> " +
@@ -16757,9 +17094,297 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 if (insn.op == Op::Shr) kind = FlagKind::Shr;
                 if (insn.op == Op::Sar) kind = FlagKind::Sar;
                 if (insn.op == Op::Rol) kind = FlagKind::Rol;
+                if (insn.op == Op::Ror) kind = FlagKind::Ror;
                 store_info(kind, 32, count,
                            plan.need_lhs ? plan.lhs_temp : std::string(),
                            std::string(), result, std::string());
+            }
+            break;
+        }
+        case Op::Shld:
+        case Op::Shrd: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            const Operand& count_op = insn.operands[2];
+            const bool variable = count_op.kind == OperandKind::Reg;
+            u32 count = 0;
+            if (!variable) {
+                count = static_cast<u32>(count_op.imm) & 31u;
+                if (count == 0) break;
+            }
+            ReadResult lhs = read_reg(dst.reg);
+            if (!lhs.ok) return fail(lhs.reason, lhs.detail);
+            ReadResult rhs = read_reg(src.reg);
+            if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+            std::string lhs_val = mask_expr(lhs.expr, 32);
+            const std::string rhs_val = mask_expr(rhs.expr, 32);
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            std::string expr;
+            if (variable) {
+                const std::string n = "(ecx & 0x0000001fu)";
+                if (insn.op == Op::Shld) {
+                    expr = "static_cast<std::uint32_t>((" + n +
+                           " == 0x00000000u ? (" + lhs_val + ") : ((" +
+                           lhs_val + " << " + n + ") | (" + rhs_val +
+                           " >> (0x00000020u - " + n + ")))))";
+                } else {
+                    expr = "static_cast<std::uint32_t>((" + n +
+                           " == 0x00000000u ? (" + lhs_val + ") : ((" +
+                           lhs_val + " >> " + n + ") | (" + rhs_val +
+                           " << (0x00000020u - " + n + ")))))";
+                }
+            } else if (insn.op == Op::Shld) {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
+                       hex_u32(count) + ") | (" + rhs_val + " >> " +
+                       hex_u32(32u - count) + "))";
+            } else {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
+                       hex_u32(count) + ") | (" + rhs_val + " << " +
+                       hex_u32(32u - count) + "))";
+            }
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, expr);
+                result = plan.result_temp;
+            }
+            const std::string written = plan.need_result ? result : expr;
+            if (!assign_gpr(dst.reg, written, code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            if (!variable) {
+                store_info(insn.op == Op::Shld ? FlagKind::Shld
+                                               : FlagKind::Shrd,
+                           32, count,
+                           plan.need_lhs ? plan.lhs_temp : std::string(),
+                           std::string(), result, std::string());
+            }
+            break;
+        }
+        case Op::Rcr: {
+            const Operand& dst = insn.operands[0];
+            const Operand& count_op = insn.operands[1];
+            const u32 count = static_cast<u32>(count_op.imm) & 31u;
+            if (count == 0) break;
+            const ConsumerPlan& cp = consumer_plans_[index];
+            if (!cp.analyzed) {
+                return fail(Reason::FlagPrevNoProduce,
+                            "rcr CF source was not planned");
+            }
+            if (!cp.ok) return fail(cp.reason, cp.detail);
+            std::string cf_in;
+            if (!cf_from_plan(index, &cf_in)) {
+                return fail(Reason::FlagPrevNoProduce,
+                            "rcr CF source expression unavailable");
+            }
+            ReadResult old = read_operand(dst, insn, false);
+            if (!old.ok) return fail(old.reason, old.detail);
+            std::string lhs_val = mask_expr(old.expr, 32);
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            const std::string shifted = new_temp();
+            code += kIndent + "std::uint64_t " + shifted +
+                    " = (static_cast<std::uint64_t>(" + cf_in +
+                    " ? 0x00000001u : 0x00000000u) << 0x00000020u) | "
+                    "static_cast<std::uint64_t>(" +
+                    lhs_val + ");\n";
+            const std::string rotated = new_temp();
+            const u64 low_mask = (u64{1} << count) - 1u;
+            code += kIndent + "std::uint64_t " + rotated + " = (" +
+                    shifted + " >> " + hex_u32(count) + ") | ((" + shifted +
+                    " & " + hex_u64(low_mask) + ") << " +
+                    hex_u32(33u - count) + ");\n";
+            const std::string result_expr =
+                "static_cast<std::uint32_t>(" + rotated + ")";
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, result_expr);
+                result = plan.result_temp;
+            }
+            const std::string written =
+                plan.need_result ? result : result_expr;
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, written, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, written, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            store_info(FlagKind::Rcr, 32, count,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       std::string(), result, cf_in);
+            break;
+        }
+        case Op::Sahf: {
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp,
+                            "((eax >> 0x00000008u) & 0x000000ffu)");
+            }
+            store_info(FlagKind::Sahf, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       std::string(), std::string(), std::string());
+            break;
+        }
+        case Op::Xlat: {
+            if (!assign_gpr({RegClass::Gpr8, 0},
+                            "rt::rd8((ebx + (eax & 0x000000ffu)))", code,
+                            fail_reason, fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc: {
+            const Operand& dst = insn.operands[0];
+            const Operand& bit_op = insn.operands[1];
+            std::string index;
+            if (bit_op.kind == OperandKind::Imm) {
+                index = hex_u32(static_cast<u32>(bit_op.imm));
+            } else {
+                ReadResult bit_reg = read_reg(bit_op.reg);
+                if (!bit_reg.ok) return fail(bit_reg.reason, bit_reg.detail);
+                index = mask_expr(bit_reg.expr, 32);
+            }
+            const std::string bit_index =
+                "(" + index + " & 0x0000001fu)";
+            const bool mem_dst = dst.kind == OperandKind::Mem;
+            std::string lhs;
+            std::string address;
+            const char* segment = nullptr;
+            if (mem_dst) {
+                const MemPlan mem_plan = plan_memory(insn, dst, false);
+                if (!mem_plan.ok) {
+                    return fail(mem_plan.reason, mem_plan.detail);
+                }
+                if (mem_plan.kind == MemPlan::Kind::Segment) {
+                    segment = segment_helper_name(mem_plan.segment);
+                    if (segment == nullptr) {
+                        return fail(Reason::SegmentOverride,
+                                    "segment helper unavailable");
+                    }
+                } else if (mem_plan.kind != MemPlan::Kind::General) {
+                    return fail(Reason::FormUnsupported,
+                                "bit test memory form");
+                }
+                const std::string word_offset =
+                    "(static_cast<std::uint32_t>(static_cast<std::int32_t>(" +
+                    index + ") >> 0x00000005u) * 0x00000004u)";
+                address =
+                    "(" + read_address(dst.mem) + " + " + word_offset + ")";
+                const std::string old = new_temp();
+                if (segment == nullptr) {
+                    code += kIndent + "std::uint32_t " + old +
+                            " = rt::rd32(" + address + ");\n";
+                } else {
+                    code += kIndent + "std::uint32_t " + old +
+                            " = rt::" + std::string(segment) + "_read32(" +
+                            address + ");\n";
+                }
+                lhs = old;
+            } else {
+                ReadResult lhs_reg = read_reg(dst.reg);
+                if (!lhs_reg.ok) {
+                    return fail(lhs_reg.reason, lhs_reg.detail);
+                }
+                lhs = mask_expr(lhs_reg.expr, 32);
+            }
+            const std::string bit_expr =
+                "((" + lhs + " >> " + bit_index +
+                ") & 0x00000001u)";
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, bit_expr);
+                result = plan.result_temp;
+            }
+            if (insn.op != Op::Bt) {
+                const std::string mask =
+                    "(0x00000001u << " + bit_index + ")";
+                std::string modified;
+                if (insn.op == Op::Bts) {
+                    modified = "(" + lhs + " | " + mask + ")";
+                } else if (insn.op == Op::Btr) {
+                    modified = "(" + lhs + " & ~" + mask + ")";
+                } else {
+                    modified = "(" + lhs + " ^ " + mask + ")";
+                }
+                if (mem_dst) {
+                    const std::string written =
+                        "static_cast<std::uint32_t>(" + modified + ")";
+                    if (segment == nullptr) {
+                        code += kIndent + "rt::wr32(" + address + ", " +
+                                written + ");\n";
+                    } else {
+                        code += kIndent + "rt::" + std::string(segment) +
+                                "_write32(" + address + ", " + written +
+                                ");\n";
+                    }
+                } else if (!assign_gpr(dst.reg, modified, code, fail_reason,
+                                       fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            store_info(FlagKind::Bt, 32, 0, std::string(), std::string(),
+                       result, std::string());
+            break;
+        }
+        case Op::Cwde: {
+            code += kIndent +
+                    "eax = static_cast<std::uint32_t>("
+                    "static_cast<std::int32_t>("
+                    "static_cast<std::int16_t>(eax & 0x0000ffffu)));\n";
+            break;
+        }
+        case Op::Cbw: {
+            const std::string expr =
+                "static_cast<std::uint32_t>(static_cast<std::int32_t>("
+                "static_cast<std::int8_t>(eax & 0x000000ffu)))";
+            if (!assign_gpr({RegClass::Gpr16, 0}, expr, code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Cwd: {
+            const std::string expr =
+                "((eax & 0x00008000u) ? 0x0000ffffu : 0x00000000u)";
+            if (!assign_gpr({RegClass::Gpr16, 2}, expr, code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Bswap: {
+            const Operand& dst = insn.operands[0];
+            ReadResult old = read_reg(dst.reg);
+            if (!old.ok) return fail(old.reason, old.detail);
+            const std::string x = mask_expr(old.expr, 32);
+            const std::string expr =
+                "static_cast<std::uint32_t>(((" + x +
+                " & 0x000000ffu) << 0x00000018u) | ((" + x +
+                " & 0x0000ff00u) << 0x00000008u) | ((" + x +
+                " & 0x00ff0000u) >> 0x00000008u) | ((" + x +
+                " & 0xff000000u) >> 0x00000018u))";
+            if (!assign_gpr(dst.reg, expr, code, fail_reason, fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
             }
             break;
         }

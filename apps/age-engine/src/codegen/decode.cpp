@@ -253,9 +253,23 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SHR: return Op::Shr;
         case ZYDIS_MNEMONIC_SHL: return Op::Shl;
         case ZYDIS_MNEMONIC_SHLD: return Op::Shld;
-        // Only ROL is normalized (32-bit GPR + imm8); ROR/RCL/RCR stay
-        // Unclassified and are rejected.
+        // 32-bit rotate/double-shift forms; RCL stays Unclassified.
         case ZYDIS_MNEMONIC_ROL: return Op::Rol;
+        case ZYDIS_MNEMONIC_ROR: return Op::Ror;
+        case ZYDIS_MNEMONIC_SHRD: return Op::Shrd;
+        case ZYDIS_MNEMONIC_RCR: return Op::Rcr;
+        // Scalar flag / table / sign-extension instructions normalized for
+        // the body emitter.
+        case ZYDIS_MNEMONIC_SAHF: return Op::Sahf;
+        case ZYDIS_MNEMONIC_XLAT: return Op::Xlat;
+        case ZYDIS_MNEMONIC_BT: return Op::Bt;
+        case ZYDIS_MNEMONIC_BTS: return Op::Bts;
+        case ZYDIS_MNEMONIC_BTR: return Op::Btr;
+        case ZYDIS_MNEMONIC_BTC: return Op::Btc;
+        case ZYDIS_MNEMONIC_CWDE: return Op::Cwde;
+        case ZYDIS_MNEMONIC_CBW: return Op::Cbw;
+        case ZYDIS_MNEMONIC_CWD: return Op::Cwd;
+        case ZYDIS_MNEMONIC_BSWAP: return Op::Bswap;
         // S2a normalized ops. Only these mnemonics are normalized; unsupported
         // forms (8/16-bit imul, 8/16-bit adc, movsx to 16-bit, ...) are left
         // for the emitter to reject as manual instead of being guessed.

@@ -1813,6 +1813,19 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
         case Op::Imul:
         case Op::Adc:
         case Op::Movsx:
+        case Op::Ror:
+        case Op::Shrd:
+        case Op::Rcr:
+        case Op::Sahf:
+        case Op::Xlat:
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+        case Op::Cwde:
+        case Op::Cbw:
+        case Op::Cwd:
+        case Op::Bswap:
             return fail_parse(kDiagCodeOpUnclassified,
                               "decoded instruction is not in the normalized op "
                               "table");

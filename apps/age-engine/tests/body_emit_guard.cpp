@@ -2837,6 +2837,374 @@ void guard_s2a_ops() {
     }
 }
 
+// 13b-2) Additional scalar integer lowerings (rotate right, double shifts,
+// rotate through carry, SAHF, XLAT, bit tests, sign-extension and BSWAP) and
+// the flag fail-closed rules that go with them.
+void guard_scalar_ops_extra() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    abi.edx = true;
+    abi.ebx = true;
+    const std::size_t npos = std::string::npos;
+
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC1, 0xC8, 0x07, 0xC3}), facts, abi);
+        require_no_manual(r, "ror imm");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>((eax >> 0x00000007u) | "
+                  "(eax << 0x00000019u));") != npos,
+              "ror imm: rotate-right expression");
+        remember("ror imm", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xC8, 0xC3}), facts, abi);
+        require_no_manual(r, "ror cl");
+        check(r.definition.find(
+                  "std::rotr(static_cast<std::uint32_t>(eax), "
+                  "static_cast<int>((ecx & 0x0000001fu)))") != npos,
+              "ror cl: variable rotate-right uses std::rotr");
+        remember("ror cl", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC1, 0xC8, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "ror zero");
+        check(r.definition.find("static_cast<std::uint32_t>((eax >>") ==
+                  npos,
+              "ror zero: count 0 leaves eax unchanged without a write");
+    }
+    {
+        // ror eax,1; jb: CF is the result MSB.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD1, 0xC8, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "ror cf");
+        check(r.definition.find(
+                  "std::uint32_t t0 = static_cast<std::uint32_t>((eax >> "
+                  "0x00000001u) | (eax << 0x0000001fu));") != npos,
+              "ror cf: destination result is captured in t0");
+        check(r.definition.find("(t0 >> 0x0000001fu) & 0x00000001u") !=
+                  npos,
+              "ror cf: jb consumes the result MSB");
+        remember("ror cf", r.definition);
+    }
+    {
+        // ror eax,7; jo: OF is undefined for count > 1.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC1, 0xC8, 0x07, 0x70, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::FlagPrevNoProduce),
+              "ror imm OF undefined: jo is fail-closed");
+        const ManualSpot* spot =
+            find_spot(r, kEntry + 3, Reason::FlagPrevNoProduce);
+        check(spot != nullptr && spot->detail.find("OF=") != npos,
+              "ror imm OF undefined: detail names OF");
+    }
+    {
+        // ROR leaves ZF/SF/PF untouched: an earlier cmp still feeds jz.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xD1, 0xC8, 0x74, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(r, "ror preserves zsp");
+        check(r.definition.find("if (t0 == 0x00000000u) {") != npos,
+              "ror preserves zsp: jz keeps the cmp ZF");
+        remember("ror preserves zsp", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA4, 0xC1, 0x01, 0xC3}), facts, abi);
+        require_no_manual(r, "shld imm");
+        check(r.definition.find(
+                  "ecx = static_cast<std::uint32_t>((ecx << 0x00000001u) | "
+                  "(eax >> 0x0000001fu));") != npos,
+              "shld imm: double shift left expression");
+        remember("shld imm", r.definition);
+    }
+    {
+        // shld ecx,eax,1; jc: CF is bit (32-count) of the old destination.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA4, 0xC1, 0x01, 0x72, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(r, "shld cf");
+        check(r.definition.find("std::uint32_t t0 = ecx;") != npos &&
+                  r.definition.find(
+                      "ecx = static_cast<std::uint32_t>((t0 << "
+                      "0x00000001u) | (eax >> 0x0000001fu));") != npos,
+              "shld cf: old destination capture feeds both result and CF");
+        check(r.definition.find("(t0 >> 0x0000001fu) & 0x00000001u") !=
+                  npos,
+              "shld cf: CF uses the shifted-out destination bit");
+        remember("shld cf", r.definition);
+    }
+    {
+        // shld ecx,eax,1; jz: ZF comes from the 32-bit result.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA4, 0xC1, 0x01, 0x74, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(r, "shld zf");
+        check(r.definition.find("if (t0 == 0x00000000u) {") != npos,
+              "shld zf: jz consumes the result ZF");
+        remember("shld zf", r.definition);
+    }
+    {
+        // shld ecx,eax,2; jo: OF is defined only for count 1.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA4, 0xC1, 0x02, 0x70, 0x00, 0xC3}), facts,
+            abi);
+        check(has_spot_at(r, kEntry + 4, Reason::FlagPrevNoProduce),
+              "shld imm OF undefined: jo is fail-closed");
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA5, 0xC1, 0xC3}), facts, abi);
+        require_no_manual(r, "shld cl");
+        check(r.definition.find(
+                  "0x00000020u - (ecx & 0x0000001fu)") != npos &&
+                  r.definition.find("(ecx & 0x0000001fu)") != npos,
+              "shld cl: variable count masks CL and handles zero via ternary");
+        remember("shld cl", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA5, 0xC1, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::FlagPrevNoProduce),
+              "shld cl flags: variable count leaves flags fail-closed");
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAC, 0xC8, 0x01, 0xC3}), facts, abi);
+        require_no_manual(r, "shrd imm");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>((eax >> 0x00000001u) | "
+                  "(ecx << 0x0000001fu));") != npos,
+              "shrd imm: double shift right expression");
+        remember("shrd imm", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAD, 0xC8, 0xC3}), facts, abi);
+        require_no_manual(r, "shrd cl");
+        check(r.definition.find("(eax >> (ecx & 0x0000001fu))") != npos &&
+                  r.definition.find(
+                      "(ecx << (0x00000020u - (ecx & 0x0000001fu)))") != npos,
+              "shrd cl: variable count shifts both sources");
+        remember("shrd cl", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAD, 0xC8, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::FlagPrevNoProduce),
+              "shrd cl flags: variable count leaves flags fail-closed");
+    }
+    {
+        // shrl ebx; rcrl ecx: RCR reads the CF produced by SHR.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD1, 0xEB, 0xD1, 0xD9, 0xC3}), facts, abi);
+        require_no_manual(r, "rcr cf input");
+        check(r.definition.find("(t0 >> 0x00000000u) & 0x00000001u") != npos &&
+                  r.definition.find("static_cast<std::uint64_t>(ecx)") !=
+                      npos &&
+                  r.definition.find("<< 0x00000020u") != npos,
+              "rcr cf input: builds the 33-bit carry chain from SHR CF");
+        remember("rcr cf input", r.definition);
+    }
+    {
+        // rcr eax,1 at entry has no CF producer -> fail-closed (not
+        // op_unsupported: the form is recognized, only its input is missing).
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD1, 0xD8, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry, Reason::FlagPrevNotAdjacent),
+              "rcr missing cf: flag input fail-closed");
+        check(!has_spot_at(r, kEntry, Reason::OpUnsupported),
+              "rcr missing cf: form is lowered, not op_unsupported");
+        const ManualSpot* spot =
+            find_spot(r, kEntry, Reason::FlagPrevNotAdjacent);
+        check(spot != nullptr && spot->detail.find("CF=") != npos,
+              "rcr missing cf: detail names CF");
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC1, 0xD8, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "rcr zero");
+        check(r.definition.find("std::uint64_t") == npos,
+              "rcr zero: masked count zero needs no carry chain");
+    }
+    {
+        // rcr eax,0 leaves flags untouched: cmp; rcr eax,0; jz keeps cmp ZF.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xC1, 0xD8, 0x00, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "rcr zero preserves flags");
+        check(r.definition.find("if (t0 == 0x00000000u) {") != npos,
+              "rcr zero preserves flags: jz keeps the cmp ZF");
+        remember("rcr zero preserves flags", r.definition);
+    }
+    {
+        // shrl ebx; rcrl ecx; jb: RCR output CF is the old LSB of ECX.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD1, 0xEB, 0xD1, 0xD9, 0x72, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(r, "rcr cf output");
+        check(r.definition.find("std::uint32_t t1 = ecx;") != npos &&
+                  r.definition.find("(t1 >> 0x00000000u) & 0x00000001u") !=
+                      npos,
+              "rcr cf output: jb consumes the rotated-out low bit");
+        remember("rcr cf output", r.definition);
+    }
+    {
+        // mov eax,0x4000; sahf; mov eax,0; jz: SAHF takes ZF from AH bit 6
+        // and the branch condition must use the captured AH value.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xB8, 0x00, 0x40, 0x00, 0x00, 0x9E, 0xB8, 0x00, 0x00,
+                      0x00, 0x00, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "sahf flags");
+        check(r.definition.find(
+                  "std::uint32_t t0 = ((eax >> 0x00000008u) & "
+                  "0x000000ffu);") != npos,
+              "sahf flags: AH is captured into t0");
+        check(r.definition.find("if ((t0 & 0x00000040u) != 0x00000000u) {") !=
+                  npos,
+              "sahf flags: jz consumes AH bit 6, not the later eax");
+        remember("sahf flags", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD7, 0xC3}), facts, abi);
+        require_no_manual(r, "xlat");
+        check(r.definition.find(
+                  "eax = (eax & 0xffffff00u) | (rt::rd8((ebx + (eax & "
+                  "0x000000ffu))) & 0x000000ffu);") != npos,
+              "xlat: AL = byte at EBX + zero-extended AL");
+        remember("xlat", r.definition);
+    }
+    {
+        // XLAT is flag-pure: an earlier cmp still feeds jz.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xD7, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "xlat flag pure");
+        check(r.definition.find("if (t0 == 0x00000000u) {") != npos,
+              "xlat flag pure: jz keeps the cmp ZF");
+        remember("xlat flag pure", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA3, 0xC8, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "bt cf");
+        check(r.definition.find(
+                  "std::uint32_t t0 = ((eax >> (ecx & 0x0000001fu)) & "
+                  "0x00000001u);") != npos,
+              "bt cf: selected bit is captured in t0");
+        check(r.definition.find("if (t0 != 0x00000000u) {") != npos,
+              "bt cf: jb consumes CF as the selected bit");
+        remember("bt cf", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAB, 0xC8, 0xC3}), facts, abi);
+        require_no_manual(r, "bts reg");
+        check(r.definition.find(
+                  "eax = (eax | (0x00000001u << (ecx & 0x0000001fu)));") !=
+                  npos,
+              "bts reg: sets the selected bit");
+        remember("bts reg", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xB3, 0xC8, 0xC3}), facts, abi);
+        require_no_manual(r, "btr reg");
+        check(r.definition.find(
+                  "eax = (eax & ~(0x00000001u << (ecx & 0x0000001fu)));") !=
+                  npos,
+              "btr reg: clears the selected bit");
+        remember("btr reg", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xBB, 0xC8, 0xC3}), facts, abi);
+        require_no_manual(r, "btc reg");
+        check(r.definition.find(
+                  "eax = (eax ^ (0x00000001u << (ecx & 0x0000001fu)));") !=
+                  npos,
+              "btc reg: complements the selected bit");
+        remember("btc reg", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAB, 0x48, 0x04, 0xC3}), facts, abi);
+        require_no_manual(r, "bts mem");
+        check(r.definition.find("rt::rd32(") != npos &&
+                  r.definition.find("rt::wr32(") != npos &&
+                  r.definition.find(">> 0x00000005u") != npos &&
+                  r.definition.find("0x00000004u") != npos,
+              "bts mem: indexed word offset, read-modify-write");
+        remember("bts mem", r.definition);
+    }
+    {
+        // BT/BTS/BTR/BTC leave ZF undefined: a following jz is blocked.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xA3, 0xC8, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::FlagPrevNoProduce),
+              "bt undefined ZF: jz is fail-closed");
+        const ManualSpot* spot =
+            find_spot(r, kEntry + 3, Reason::FlagPrevNoProduce);
+        check(spot != nullptr && spot->detail.find("ZF=") != npos,
+              "bt undefined ZF: detail names ZF");
+    }
+    {
+        const EmitResult cwde = emit_bytes(
+            bytes_of({0x98, 0xC3}), facts, abi);
+        require_no_manual(cwde, "cwde");
+        check(cwde.definition.find(
+                  "eax = static_cast<std::uint32_t>(static_cast<std::int32_t>("
+                  "static_cast<std::int16_t>(eax & 0x0000ffffu)));") != npos,
+              "cwde: sign-extends AX into EAX");
+        remember("cwde", cwde.definition);
+    }
+    {
+        const EmitResult cbw = emit_bytes(
+            bytes_of({0x66, 0x98, 0xC3}), facts, abi);
+        require_no_manual(cbw, "cbw");
+        check(cbw.definition.find("static_cast<std::int8_t>") != npos &&
+                  cbw.definition.find("0xffff0000u") != npos,
+              "cbw: sign-extends AL into AX and preserves upper EAX");
+        remember("cbw", cbw.definition);
+    }
+    {
+        const EmitResult cwd = emit_bytes(
+            bytes_of({0x66, 0x99, 0xC3}), facts, abi);
+        require_no_manual(cwd, "cwd");
+        check(cwd.definition.find(
+                  "edx = (edx & 0xffff0000u) | (((eax & 0x00008000u) ? "
+                  "0x0000ffffu : 0x00000000u) & 0x0000ffffu);") != npos,
+              "cwd: sign-extends AX into DX and preserves upper EDX");
+        remember("cwd", cwd.definition);
+    }
+    {
+        const EmitResult bswap = emit_bytes(
+            bytes_of({0x0F, 0xC9, 0xC3}), facts, abi);
+        require_no_manual(bswap, "bswap");
+        check(bswap.definition.find(
+                  "ecx = static_cast<std::uint32_t>(((ecx & 0x000000ffu) << "
+                  "0x00000018u) | ((ecx & 0x0000ff00u) << 0x00000008u) | "
+                  "((ecx & 0x00ff0000u) >> 0x00000008u) | ((ecx & "
+                  "0xff000000u) >> 0x00000018u));") != npos,
+              "bswap: swaps the four bytes of the 32-bit register");
+        remember("bswap", bswap.definition);
+    }
+    {
+        // CWDE is flag-pure: an earlier cmp still feeds jz.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0x98, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "cwde flag pure");
+        check(r.definition.find("if (t0 == 0x00000000u) {") != npos,
+              "cwde flag pure: jz keeps the cmp ZF");
+        remember("cwde flag pure", r.definition);
+    }
+}
+
 // 13c) The shared classifier explicitly rejects the S2a decode ops with the
 // same diagnostic as Unclassified; emitter support must not leak into ABI
 // classification.
@@ -2851,6 +3219,17 @@ void guard_s2a_validator_rejects() {
         {"imul", Op::Imul, bytes_of({0x0F, 0xAF, 0xC1})},
         {"adc", Op::Adc, bytes_of({0x11, 0xD0})},
         {"movsx", Op::Movsx, bytes_of({0x0F, 0xBE, 0xC1})},
+        {"ror", Op::Ror, bytes_of({0xC1, 0xC8, 0x07})},
+        {"shrd", Op::Shrd, bytes_of({0x0F, 0xAC, 0xC8, 0x01})},
+        {"rcr", Op::Rcr, bytes_of({0xD1, 0xD8})},
+        {"sahf", Op::Sahf, bytes_of({0x9E})},
+        {"xlat", Op::Xlat, bytes_of({0xD7})},
+        {"bt", Op::Bt, bytes_of({0x0F, 0xA3, 0xC8})},
+        {"bts", Op::Bts, bytes_of({0x0F, 0xAB, 0xC8})},
+        {"btr", Op::Btr, bytes_of({0x0F, 0xB3, 0xC8})},
+        {"btc", Op::Btc, bytes_of({0x0F, 0xBB, 0xC8})},
+        {"cwde", Op::Cwde, bytes_of({0x98})},
+        {"bswap", Op::Bswap, bytes_of({0x0F, 0xC9})},
     };
     for (const Case& item : cases) {
         const std::string label =
@@ -6422,8 +6801,8 @@ void guard_s2c_r2_target_priority() {
         auto target = t.target();
         auto index = t.index();
         std::vector<u8> code;
-        code.push_back(0x0F);
-        code.push_back(0xC9);  // bswap ecx -> manual instruction
+        code.push_back(0xD1);
+        code.push_back(0xD1);  // rcl ecx, 1 -> manual instruction
         call_abs(code, 0x00600080u);
         code.push_back(0xC3);
         const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
@@ -15855,6 +16234,7 @@ int main() {
     guard_new_ops();
     guard_movsx_class();
     guard_s2a_ops();
+    guard_scalar_ops_extra();
     guard_s2a_validator_rejects();
     guard_stack_byte_offsets();
     guard_partial_write();

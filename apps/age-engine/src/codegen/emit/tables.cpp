@@ -87,6 +87,20 @@ bool op_supported(Op op) noexcept {
         case Op::Imul:
         case Op::Adc:
         case Op::Movsx:
+        case Op::Ror:
+        case Op::Shld:
+        case Op::Shrd:
+        case Op::Rcr:
+        case Op::Sahf:
+        case Op::Xlat:
+        case Op::Bt:
+        case Op::Bts:
+        case Op::Btr:
+        case Op::Btc:
+        case Op::Cwde:
+        case Op::Cbw:
+        case Op::Cwd:
+        case Op::Bswap:
             return true;
         default:
             return false;

@@ -283,6 +283,31 @@ enum class Op : u8 {
     // instruction: it ends the basic block with no successor and is lowered
     // as an explicit guest trap.
     Int3,
+    // Scalar integer additions normalized for the body emitter. The shared
+    // unified classifier keeps rejecting the newly normalized forms with the
+    // same diagnostic as Op::Unclassified so ABI classification is unchanged.
+    // `ROR r32, imm/CL`: rotate right; CF/OF follow the rotate rules.
+    Ror,
+    // `SHRD r32, r32, imm/CL`: double-precision shift right.
+    Shrd,
+    // `RCR r32, imm`: rotate right through carry; reads and writes CF.
+    Rcr,
+    // `SAHF`: load SF/ZF/AF/PF/CF from AH, clear OF.
+    Sahf,
+    // `XLAT`: AL = byte at EBX + zero-extended AL.
+    Xlat,
+    // Bit test / bit test and modify (`BT`/`BTS`/`BTR`/`BTC`): write CF only;
+    // the other arithmetic flags are undefined.
+    Bt,
+    Bts,
+    Btr,
+    Btc,
+    // Sign-extension forms without explicit operands.
+    Cwde,
+    Cbw,
+    Cwd,
+    // `BSWAP r32`: byte-swap a 32-bit GPR without touching flags.
+    Bswap,
 };
 
 // Structural control-flow fact derived from the decoder (separate from `Op`,
