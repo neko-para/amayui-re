@@ -2569,7 +2569,7 @@ private:
         std::size_t alloc_index = kNpos;
         std::size_t push_after_sub = 0;
     };
-    std::unordered_map<std::size_t, CallEspSlotFeed> call_esp_slot_feed_;
+    std::unordered_map<std::size_t, std::vector<CallEspSlotFeed>> call_esp_slot_feed_;
     std::vector<bool> esp_delta_known_;
     bool esp_depth_active_ = false;
     // Must-defined GPR mask (full 32-bit body definitions on all reachable
@@ -13150,18 +13150,20 @@ void Lowerer::compute_push_usage() {
                 const std::vector<CleanupSlot>& in) {
                 std::vector<CleanupSlot> cleanup = in;
                 std::vector<PendingRef> pending = pending_in_[b];
-                std::size_t active_esp_alloc = kNpos;
-                std::size_t push_after_sub = 0;
+                struct ActiveEspAlloc {
+                    std::size_t alloc_index = kNpos;
+                    std::size_t push_after = 0;
+                };
+                std::vector<ActiveEspAlloc> active_esp_allocs;
                 for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
                      ++i) {
                     if (states_[i].structural) {
                         const auto sub_it = esp_slot_by_sub_.find(i);
                         if (sub_it != esp_slot_by_sub_.end()) {
-                            active_esp_alloc = sub_it->second;
-                            push_after_sub = 0;
+                            active_esp_allocs.push_back(
+                                {sub_it->second, 0});
                         } else if (states_[i].clears_pending) {
-                            active_esp_alloc = kNpos;
-                            push_after_sub = 0;
+                            active_esp_allocs.clear();
                             std::size_t take = 0;
                             if (!consume_add_esp(insns_[i], pending, cleanup,
                                                  &take)) {
@@ -13178,15 +13180,17 @@ void Lowerer::compute_push_usage() {
                     const DecodedInsn& insn = insns_[i];
                     if (insn.op == Op::Push) {
                         pending.push_back(pending_ref_from_push(i));
-                        if (active_esp_alloc != kNpos) ++push_after_sub;
+                        if (!active_esp_allocs.empty()) {
+                            ++active_esp_allocs.back().push_after;
+                        }
                         continue;
                     }
                     if (insn.op == Op::Pop) {
-                        if (active_esp_alloc != kNpos) {
-                            if (push_after_sub > 0) {
-                                --push_after_sub;
+                        if (!active_esp_allocs.empty()) {
+                            if (active_esp_allocs.back().push_after > 0) {
+                                --active_esp_allocs.back().push_after;
                             } else {
-                                active_esp_alloc = kNpos;
+                                active_esp_allocs.clear();
                             }
                         }
                         if (states_[i].manual_pre) {
@@ -13234,7 +13238,7 @@ void Lowerer::compute_push_usage() {
                         if (!states_[i].manual_pre) {
                             const guest_ea target =
                                 insn.branch_target ? *insn.branch_target : 0;
-                            if (active_esp_alloc != kNpos) {
+                            if (!active_esp_allocs.empty()) {
                                 const TargetInfo tinfo = resolve_target(target);
                                 std::size_t need_stack = 0;
                                 bool has_need = false;
@@ -13249,35 +13253,81 @@ void Lowerer::compute_push_usage() {
                                         has_need = true;
                                     }
                                 }
-                                const std::size_t words =
-                                    esp_slot_allocs_[active_esp_alloc].bytes / 4;
-                                if (has_need && need_stack > pending.size() &&
-                                    pending.size() + words == need_stack) {
-                                    const std::size_t insert_pos =
-                                        pending.size() -
-                                        std::min(push_after_sub, pending.size());
-                                    PendingRef ref;
-                                    ref.push_index =
-                                        esp_slot_allocs_[active_esp_alloc].sub_index;
-                                    ref.width_bits = 32;
-                                    std::vector<PendingRef> extra(words, ref);
-                                    pending.insert(
-                                        pending.begin() +
-                                            static_cast<std::ptrdiff_t>(insert_pos),
-                                        extra.begin(), extra.end());
-                                    call_esp_slot_feed_[i] = {
-                                        active_esp_alloc, push_after_sub};
+                                if (has_need && need_stack <= pending.size()) {
+                                    if (need_stack <=
+                                        active_esp_allocs.back().push_after) {
+                                        active_esp_allocs.back().push_after -=
+                                            need_stack;
+                                    } else {
+                                        active_esp_allocs.clear();
+                                    }
+                                } else if (has_need &&
+                                           need_stack > pending.size()) {
+                                    std::size_t total = pending.size();
+                                    std::size_t cum_push = 0;
+                                    std::size_t start = active_esp_allocs.size();
+                                    std::vector<CallEspSlotFeed> feeds_rev;
+                                    for (std::size_t j =
+                                             active_esp_allocs.size();
+                                         j-- > 0;) {
+                                        cum_push +=
+                                            active_esp_allocs[j].push_after;
+                                        const std::size_t words =
+                                            esp_slot_allocs_
+                                                [active_esp_allocs[j].alloc_index]
+                                                    .bytes /
+                                            4;
+                                        total += words;
+                                        feeds_rev.push_back(
+                                            {active_esp_allocs[j].alloc_index,
+                                             cum_push});
+                                        if (total >= need_stack) {
+                                            start = j;
+                                            break;
+                                        }
+                                    }
+                                    if (total == need_stack) {
+                                        std::vector<CallEspSlotFeed> feeds(
+                                            feeds_rev.rbegin(),
+                                            feeds_rev.rend());
+                                        for (const CallEspSlotFeed& f : feeds) {
+                                            const std::size_t words =
+                                                esp_slot_allocs_[f.alloc_index]
+                                                    .bytes /
+                                                4;
+                                            const std::size_t insert_pos =
+                                                pending.size() -
+                                                std::min(f.push_after_sub,
+                                                         pending.size());
+                                            PendingRef ref;
+                                            ref.push_index =
+                                                esp_slot_allocs_[f.alloc_index]
+                                                    .sub_index;
+                                            ref.width_bits = 32;
+                                            std::vector<PendingRef> extra(
+                                                words, ref);
+                                            pending.insert(
+                                                pending.begin() +
+                                                    static_cast<std::ptrdiff_t>(
+                                                        insert_pos),
+                                                extra.begin(), extra.end());
+                                        }
+                                        call_esp_slot_feed_[i] =
+                                            std::move(feeds);
+                                        active_esp_allocs.resize(start);
+                                    } else {
+                                        active_esp_allocs.clear();
+                                    }
+                                } else {
+                                    active_esp_allocs.clear();
                                 }
                             }
-                            active_esp_alloc = kNpos;
-                            push_after_sub = 0;
                             gate = evaluate_call_gate(
                                 i, target, pending.size(),
                                 pending_ref_all_32(pending),
                                 non_save_pending_count(pending));
                         } else {
-                            active_esp_alloc = kNpos;
-                            push_after_sub = 0;
+                            active_esp_allocs.clear();
                         }
                         const DirectPendingEffect effect =
                             direct_pending_effect(i, gate, pending.size());
@@ -16870,25 +16920,27 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
 void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     const auto feed_it = call_esp_slot_feed_.find(index);
     if (feed_it != call_esp_slot_feed_.end()) {
-        const EspSlotAlloc& alloc = esp_slot_allocs_[feed_it->second.alloc_index];
-        const std::size_t words = alloc.bytes / 4;
-        const std::size_t push_after =
-            std::min(feed_it->second.push_after_sub, pending_.size());
-        const std::size_t insert_pos = pending_.size() - push_after;
-        std::vector<PendingEntry> extra;
-        extra.reserve(words);
-        for (std::size_t k = words; k-- > 0;) {
-            PendingEntry entry;
-            entry.width_bits = 32;
-            entry.value =
-                "rt::rd32((rt::frame_base() + " +
-                hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
-                ") + " + hex_u32(static_cast<u32>(k * 4)) + ")";
-            extra.push_back(std::move(entry));
+        for (const CallEspSlotFeed& feed : feed_it->second) {
+            const EspSlotAlloc& alloc = esp_slot_allocs_[feed.alloc_index];
+            const std::size_t words = alloc.bytes / 4;
+            const std::size_t push_after =
+                std::min(feed.push_after_sub, pending_.size());
+            const std::size_t insert_pos = pending_.size() - push_after;
+            std::vector<PendingEntry> extra;
+            extra.reserve(words);
+            for (std::size_t k = words; k-- > 0;) {
+                PendingEntry entry;
+                entry.width_bits = 32;
+                entry.value =
+                    "rt::rd32((rt::frame_base() + " +
+                    hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                    ") + " + hex_u32(static_cast<u32>(k * 4)) + ")";
+                extra.push_back(std::move(entry));
+            }
+            pending_.insert(pending_.begin() +
+                                static_cast<std::ptrdiff_t>(insert_pos),
+                            extra.begin(), extra.end());
         }
-        pending_.insert(pending_.begin() +
-                            static_cast<std::ptrdiff_t>(insert_pos),
-                        extra.begin(), extra.end());
     }
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;

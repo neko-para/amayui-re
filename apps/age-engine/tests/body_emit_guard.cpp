@@ -17779,6 +17779,108 @@ void guard_alloca_probe_lowering() {
     }
 }
 
+void guard_esp_slot_multi_and_placement_new() {
+    constexpr guest_ea kCallee5 = 0x00450100u;
+    constexpr guest_ea kCallee4 = 0x00450200u;
+    constexpr guest_ea kCtor1 = 0x00450300u;
+    constexpr guest_ea kOuter7 = 0x00450400u;
+
+    std::deque<BodyAbiResolution> res_pool;
+    std::vector<EmitAbiEntry> abis;
+    std::vector<EmitCodeRange> ranges;
+    auto add_abi = [&](guest_ea ea, std::size_t stack_slots,
+                       std::uint16_t ret_pop) {
+        BodyAbiResolution r = make_abi();
+        r.cleanup = CleanupOwner::Callee;
+        r.ret_imm_bytes = ret_pop;
+        for (std::size_t k = 0; k < stack_slots; ++k) {
+            const u32 off = static_cast<u32>(k * 4);
+            BodyStackArg arg{};
+            arg.stack_off = off;
+            arg.width_bits = 32;
+            r.stack_params.push_back(arg);
+            r.stack_offsets.push_back(off);
+        }
+        res_pool.push_back(std::move(r));
+        EmitAbiEntry e{};
+        e.ea = ea;
+        e.symbol = "callee_" + std::to_string(stack_slots);
+        e.abi = &res_pool.back();
+        abis.push_back(std::move(e));
+        ranges.push_back({ea, ea + 0x10});
+    };
+    add_abi(kCallee5, 5, 20);
+    add_abi(kCallee4, 4, 16);
+    add_abi(kCtor1, 1, 4);
+    add_abi(kOuter7, 7, 28);
+    BodyAbiFacts facts{};
+    facts.frame = BodyFrameKind::StandardEbp;
+    facts.frame_recognized = true;
+    EmitIndex idx{abis};
+    EmitTargetIndex target_idx{};
+    target_idx.code_ranges = ranges;
+
+    // 2) sub esp, 8; mov edi, esp; sub esp, 8; mov edi, esp; call kCallee4; ret
+    {
+        // sub esp, 8: 83 EC 08; mov edi, esp: 89 E7
+        std::vector<std::uint8_t> bytes = {
+            0x55, 0x8B, 0xEC,
+            0x83, 0xEC, 0x08, 0x89, 0xE7,
+            0x83, 0xEC, 0x08, 0x89, 0xE7};
+        const std::uint32_t rel =
+            static_cast<std::uint32_t>(kCallee4 - (kEntry + bytes.size() + 5));
+        bytes.push_back(0xE8);
+        bytes.push_back(static_cast<std::uint8_t>(rel & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel >> 8) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel >> 16) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel >> 24) & 0xFFu));
+        bytes.push_back(0x5D);
+        bytes.push_back(0xC3);
+
+        const EmitResult r =
+            emit_bytes(bytes, facts, make_abi(), &idx, false, true, {}, {}, &target_idx);
+        require_no_manual(r, "consecutive sub esp slots");
+        check(r.definition.find("00450200(") != std::string::npos,
+              "consecutive sub esp slots: emits callee_4");
+        remember("consecutive sub esp slots", r.definition);
+    }
+
+    // 3) sub esp, 0x1C; mov ecx, esp; push 1; call kCtor1; call kOuter7; ret
+    {
+        // sub esp, 0x1C: 83 EC 1C
+        // mov ecx, esp: 89 E1
+        // push 1: 6A 01
+        // call kCtor1
+        // call kOuter7
+        // ret: C3
+        std::vector<std::uint8_t> bytes = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x1C, 0x89, 0xE1, 0x6A, 0x01};
+        const std::uint32_t rel_ctor =
+            static_cast<std::uint32_t>(kCtor1 - (kEntry + bytes.size() + 5));
+        bytes.push_back(0xE8);
+        bytes.push_back(static_cast<std::uint8_t>(rel_ctor & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_ctor >> 8) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_ctor >> 16) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_ctor >> 24) & 0xFFu));
+        const std::uint32_t rel_outer =
+            static_cast<std::uint32_t>(kOuter7 - (kEntry + bytes.size() + 5));
+        bytes.push_back(0xE8);
+        bytes.push_back(static_cast<std::uint8_t>(rel_outer & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_outer >> 8) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_outer >> 16) & 0xFFu));
+        bytes.push_back(static_cast<std::uint8_t>((rel_outer >> 24) & 0xFFu));
+        bytes.push_back(0x5D);
+        bytes.push_back(0xC3);
+
+        const EmitResult r =
+            emit_bytes(bytes, facts, make_abi(), &idx, false, true, {}, {}, &target_idx);
+        require_no_manual(r, "placement-new across inner ctor call");
+        check(r.definition.find("00450300(") != std::string::npos &&
+                  r.definition.find("00450400(") != std::string::npos,
+              "placement-new across inner ctor call: emits both ctor and outer");
+        remember("placement-new across inner ctor call", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17890,6 +17992,7 @@ int main() {
     guard_delayed_save_with_arg_push();
     guard_save_push_before_live_typed_call();
     guard_alloca_probe_lowering();
+    guard_esp_slot_multi_and_placement_new();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
