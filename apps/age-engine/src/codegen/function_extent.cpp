@@ -376,6 +376,95 @@ bool match_cmp_imm(const DecodedInsn& insn, const u8 reg, u32* count) {
     return true;
 }
 
+bool match_cmp_reg_const(const std::map<guest_ea, DecodedInsn>& visited,
+                         const DecodedInsn& insn, const u8 consumed_reg,
+                         u32* count) {
+    if (insn.op != Op::Cmp || insn.flow != FlowClass::None ||
+        insn.operand_count != 2 || !is_plain_legacy_insn(insn)) {
+        return false;
+    }
+    const Operand& lhs = insn.operands[0];
+    const Operand& rhs = insn.operands[1];
+    if (lhs.kind != OperandKind::Reg || lhs.reg.cls != RegClass::Gpr32 ||
+        lhs.reg.index != consumed_reg || lhs.width_bits != 32) {
+        return false;
+    }
+    if (rhs.kind != OperandKind::Reg || rhs.reg.cls != RegClass::Gpr32 ||
+        rhs.width_bits != 32 || rhs.reg.index == consumed_reg) {
+        return false;
+    }
+    const u8 bound_reg = rhs.reg.index;
+    const u8 bound_mask = static_cast<u8>(1u << bound_reg);
+    constexpr u8 kEspIndex = 4;
+    constexpr u8 kEspMask = static_cast<u8>(1u << kEspIndex);
+
+    bool looking_for_push = false;
+    const DecodedInsn* cur = &insn;
+    for (int steps = 0; steps < 16; ++steps) {
+        const DecodedInsn* pred = nullptr;
+        bool fallthrough = false;
+        if (!find_unique_pred(visited, cur->ea, &pred, &fallthrough) ||
+            !fallthrough) {
+            return false;
+        }
+        if (pred->flow != FlowClass::None || !is_plain_legacy_insn(*pred)) {
+            return false;
+        }
+        if (looking_for_push) {
+            if (pred->op == Op::Push) {
+                if (pred->operand_count != 1 ||
+                    pred->operands[0].kind != OperandKind::Imm ||
+                    pred->operands[0].imm > kSwitchCaseLimit - 1) {
+                    return false;
+                }
+                *count = static_cast<u32>(pred->operands[0].imm) + 1u;
+                return true;
+            }
+            if (pred->op == Op::Pop || (pred->gpr_write_mask & kEspMask) != 0) {
+                return false;
+            }
+            cur = pred;
+            continue;
+        }
+        if ((pred->gpr_write_mask & bound_mask) != 0) {
+            if (pred->op == Op::Pop && pred->operand_count == 1 &&
+                pred->operands[0].kind == OperandKind::Reg &&
+                pred->operands[0].reg.cls == RegClass::Gpr32 &&
+                pred->operands[0].reg.index == bound_reg &&
+                pred->operands[0].width_bits == 32) {
+                looking_for_push = true;
+                cur = pred;
+                continue;
+            }
+            if (pred->op == Op::Mov && pred->operand_count == 2 &&
+                pred->operands[0].kind == OperandKind::Reg &&
+                pred->operands[0].reg.cls == RegClass::Gpr32 &&
+                pred->operands[0].reg.index == bound_reg &&
+                pred->operands[0].width_bits == 32 &&
+                pred->operands[1].kind == OperandKind::Imm &&
+                pred->operands[1].imm <= kSwitchCaseLimit - 1) {
+                *count = static_cast<u32>(pred->operands[1].imm) + 1u;
+                return true;
+            }
+            if (pred->op == Op::Xor && pred->operand_count == 2 &&
+                pred->operands[0].kind == OperandKind::Reg &&
+                pred->operands[0].reg.cls == RegClass::Gpr32 &&
+                pred->operands[0].reg.index == bound_reg &&
+                pred->operands[0].width_bits == 32 &&
+                pred->operands[1].kind == OperandKind::Reg &&
+                pred->operands[1].reg.cls == RegClass::Gpr32 &&
+                pred->operands[1].reg.index == bound_reg &&
+                pred->operands[1].width_bits == 32) {
+                *count = 1u;
+                return true;
+            }
+            return false;
+        }
+        cur = pred;
+    }
+    return false;
+}
+
 bool match_ja_guard(const DecodedInsn& insn, guest_ea* default_ea) {
     if (insn.flow != FlowClass::Conditional || insn.op != Op::Jcc ||
         insn.cond != Cond::A || insn.branch != BranchKind::Direct ||
@@ -454,7 +543,9 @@ bool extract_switch_pattern(const std::map<guest_ea, DecodedInsn>& visited,
                     !cmp_fallthrough) {
                     return false;
                 }
-                if (!match_cmp_imm(*cmp, consumed_reg, count_out)) {
+                if (!match_cmp_imm(*cmp, consumed_reg, count_out) &&
+                    !match_cmp_reg_const(visited, *cmp, consumed_reg,
+                                         count_out)) {
                     return false;
                 }
                 *default_out = default_ea;

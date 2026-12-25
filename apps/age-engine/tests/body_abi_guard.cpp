@@ -3803,6 +3803,103 @@ void guard_alloca_probe_prologue() {
           "alloca_probe prologue: recognized as StandardEbp and generated");
 }
 
+void guard_switch_cmp_reg_const() {
+    constexpr guest_ea kEntry = 0x00401000u;
+    constexpr guest_ea kTable = 0x00401800u;
+
+    // 1) push 7; sar eax, 4; pop ecx; cmp eax, ecx; ja default; jmp [eax*4+table]
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x6A, 0x07,                                // push 7
+            0xC1, 0xF8, 0x04,                          // sar eax, 4
+            0x59,                                      // pop ecx
+            0x39, 0xC8,                                // cmp eax, ecx
+            0x77, 0x07,                                // ja default (+17)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                          // default (+17): xor eax, eax; ret
+            0xC3,                                      // case (+20): ret
+        });
+        write_image_bytes(image, kEntry, code);
+        for (u32 i = 0; i < 8; ++i) {
+            write_image_u32(image, kTable + i * 4u, kEntry + 20u);
+        }
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.gaps.empty() &&
+                  extent.switch_tables.size() == 1 &&
+                  extent.switch_tables[0].cases.size() == 8,
+              "switch cmp reg const (push/pop): recovered 8 cases");
+    }
+
+    // 2) mov ecx, 7; cmp eax, ecx; ja default; jmp [eax*4+table]
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0xB9, 0x07, 0x00, 0x00, 0x00,              // mov ecx, 7
+            0x39, 0xC8,                                // cmp eax, ecx
+            0x77, 0x07,                                // ja default (+16)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                          // default (+16): xor eax, eax; ret
+            0xC3,                                      // case (+19): ret
+        });
+        write_image_bytes(image, kEntry, code);
+        for (u32 i = 0; i < 8; ++i) {
+            write_image_u32(image, kTable + i * 4u, kEntry + 19u);
+        }
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.gaps.empty() &&
+                  extent.switch_tables.size() == 1 &&
+                  extent.switch_tables[0].cases.size() == 8,
+              "switch cmp reg const (mov imm): recovered 8 cases");
+    }
+
+    // 3) Negative: non-constant bound_reg (mov ecx, edx; cmp eax, ecx; ja; jmp)
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x89, 0xD1,                                // mov ecx, edx
+            0x39, 0xC8,                                // cmp eax, ecx
+            0x77, 0x07,                                // ja default (+13)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                          // default (+13)
+            0xC3,                                      // case (+16)
+        });
+        write_image_bytes(image, kEntry, code);
+        for (u32 i = 0; i < 8; ++i) {
+            write_image_u32(image, kTable + i * 4u, kEntry + 16u);
+        }
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.empty(),
+              "switch cmp reg const (non-const): rejected");
+    }
+
+    // 4) Negative: call between push and pop (push 7; call +0; pop ecx; cmp eax, ecx; ja; jmp)
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        const std::vector<u8> code = bytes_of({
+            0x6A, 0x07,                                // push 7
+            0xE8, 0x00, 0x00, 0x00, 0x00,              // call next
+            0x59,                                      // pop ecx
+            0x39, 0xC8,                                // cmp eax, ecx
+            0x77, 0x07,                                // ja default (+19)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+table]
+            0x31, 0xC0, 0xC3,                          // default (+19)
+            0xC3,                                      // case (+22)
+        });
+        write_image_bytes(image, kEntry, code);
+        for (u32 i = 0; i < 8; ++i) {
+            write_image_u32(image, kTable + i * 4u, kEntry + 22u);
+        }
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.empty(),
+              "switch cmp reg const (call between push/pop): rejected");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3834,6 +3931,7 @@ int main() {
     guard_eh_prolog3_frame();
     guard_switch_extent_and_body();
     guard_alloca_probe_prologue();
+    guard_switch_cmp_reg_const();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;
