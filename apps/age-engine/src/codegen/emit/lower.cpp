@@ -12527,7 +12527,8 @@ bool Lowerer::direct_caller_cleanup_call(
     }
     const CallGate gate =
         evaluate_call_gate(index, *insn.branch_target, pending.size(),
-                           pending_ref_all_32(pending));
+                           pending_ref_all_32(pending),
+                           non_save_pending_count(pending));
     if (gate.kind != CallGate::Kind::LiveTyped ||
         gate.target.abi == nullptr) {
         return false;
@@ -12921,7 +12922,8 @@ void Lowerer::compute_push_usage() {
                                 insn.branch_target ? *insn.branch_target : 0;
                             gate = evaluate_call_gate(
                                 i, target, pending.size(),
-                                pending_ref_all_32(pending));
+                                pending_ref_all_32(pending),
+                                non_save_pending_count(pending));
                         }
                         const DirectPendingEffect effect =
                             direct_pending_effect(i, gate, pending.size());
@@ -13093,7 +13095,8 @@ void Lowerer::compute_push_usage() {
                         insn.branch_target ? *insn.branch_target : 0;
                     gate = evaluate_call_gate(
                         i, target, pending.size(),
-                        pending_ref_all_32(pending));
+                        pending_ref_all_32(pending),
+                        non_save_pending_count(pending));
                     if (gate.kind == CallGate::Kind::LiveImport) {
                         for (const PendingRef& p : pending) {
                             mark_needed(p);
@@ -13168,7 +13171,8 @@ void Lowerer::compute_push_usage() {
                 if (insn.branch == BranchKind::Direct && insn.branch_target) {
                     const CallGate gate = evaluate_call_gate(
                         i, *insn.branch_target, pending.size(),
-                        pending_ref_all_32(pending));
+                        pending_ref_all_32(pending),
+                        non_save_pending_count(pending));
                     if (gate.kind == CallGate::Kind::LiveImport) {
                         for (const PendingRef& p : pending) {
                             mark_needed(p);

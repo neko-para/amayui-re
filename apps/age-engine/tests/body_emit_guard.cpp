@@ -17613,6 +17613,47 @@ void guard_delayed_save_with_arg_push() {
     remember("delayed_save_with_arg_push", r.definition);
 }
 
+void guard_save_push_before_live_typed_call() {
+    // push edi (save_like); push 0x11; call 0x00402000 (1 stack arg, stdcall);
+    // pop edi; ret
+    const std::vector<u8> bytes = {
+        0x57,                          // push edi
+        0x6A, 0x11,                    // push 0x11
+        0xE8, 0xF4, 0x0F, 0x00, 0x00,  // call 0x00402000 (from 0x00401003 + 5 = 0x00401008 + 0x0ff4 = 0x00401ffc? wait: 0x00401000: 57 (1), 6A 11 (2) -> call at 0x00401003, next=0x00401008, target=0x00402000 => rel = 0x0FF8)
+        0x5F,                          // pop edi
+        0xC3,                          // ret
+    };
+    // Fix rel32: 0x00402000 - 0x00401008 = 0x00000FF8
+    std::vector<u8> fixed = bytes;
+    fixed[4] = 0xF8;
+
+    BodyAbiResolution callee = make_abi();
+    callee.generated = true;
+    callee.cleanup = CleanupOwner::Callee;
+    callee.ret_imm_bytes = 4;
+    callee.stack_offsets = {0};
+    BodyStackArg arg;
+    arg.stack_off = 0;
+    arg.width_bits = 32;
+    callee.stack_params = {arg};
+    const std::vector<EmitAbiEntry> entries = {{0x00402000u, &callee, false}};
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries.data(), entries.size());
+
+    BodyAbiResolution caller_abi = make_abi();
+    caller_abi.generated = true;
+    const EmitResult r = emit_bytes(
+        fixed, make_facts(BodyFrameKind::Frameless), caller_abi, &index);
+    check(r.status == EmitStatus::EmittedAuto,
+          "save_push_before_live_typed_call: emitted_auto");
+    check(r.definition.find("guest_fn_00402000(") != std::string::npos,
+          "save_push_before_live_typed_call: call lowered");
+    check(r.definition.find("pending snapshot not materialized") ==
+              std::string::npos,
+          "save_push_before_live_typed_call: no unmaterialized snapshot");
+    remember("save_push_before_live_typed_call", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17722,6 +17763,7 @@ int main() {
     guard_noreturn_direct_call_tail_pending();
     guard_zero_slot_st0_surplus();
     guard_delayed_save_with_arg_push();
+    guard_save_push_before_live_typed_call();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
