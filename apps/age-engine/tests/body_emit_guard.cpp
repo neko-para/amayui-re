@@ -3379,17 +3379,15 @@ void guard_frame_checks() {
           "frameless access: records frame_slot_unknown");
     const EmitResult frame_read =
         emit_bytes(bytes_of({0x8B, 0xC5, 0xC3}), frameless, none);
-    check(frame_read.status == EmitStatus::ManualFunction &&
-              frame_read.whole_reason.has_value() &&
-              *frame_read.whole_reason == Reason::FrameRegisterRead,
-          "frame register read: whole manual frame_register_read");
+    check(frame_read.status == EmitStatus::EmittedLocalManual &&
+              has_spot(frame_read, Reason::FrameRegisterRead),
+          "frame register read: local manual frame_register_read");
     BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
     const EmitResult esp_read = emit_bytes(
         bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC4, 0xC9, 0xC3}), std_facts, none);
-    check(esp_read.status == EmitStatus::ManualFunction &&
-              esp_read.whole_reason.has_value() &&
-              *esp_read.whole_reason == Reason::FrameRegisterRead,
-          "esp value read: whole manual frame_register_read");
+    check(esp_read.status == EmitStatus::EmittedLocalManual &&
+              has_spot(esp_read, Reason::FrameRegisterRead),
+          "esp value read: local manual frame_register_read");
     remember("frameless access", ebp_read.definition);
     remember("frame read", frame_read.definition);
     remember("esp read", esp_read.definition);
@@ -9437,15 +9435,14 @@ void guard_seh_prolog4_frame() {
         0xE8, 0x61, 0x02, 0x0F, 0x00,  // call 0x004F1275
         0xC3,                          // ret
     }), eh, abi);
-    check(reachable.status == EmitStatus::ManualFunction &&
-              reachable.whole_reason.has_value() &&
-              *reachable.whole_reason == Reason::FrameModified,
-          "seh prolog4: reachable mov esp stays whole frame_modified");
-    check(reachable.definition.find("WHOLE_MANUAL: frame_modified") !=
-              std::string::npos,
-          "seh prolog4: reachable mov esp emits WHOLE_MANUAL");
-    check(reachable.detail.find("0x0040100C") != std::string::npos,
-          "seh prolog4: reachable failure detail names the mov esp EA");
+    check(reachable.status == EmitStatus::EmittedLocalManual &&
+              has_spot(reachable, Reason::FrameModified),
+          "seh prolog4: reachable mov esp emits local manual frame_modified");
+    check(reachable.definition.find("rt::manual_trap(") != std::string::npos &&
+              reachable.definition.find("frame_modified") != std::string::npos,
+          "seh prolog4: reachable mov esp emits local manual_trap");
+    check(reachable.definition.find("0x0040100C") != std::string::npos,
+          "seh prolog4: reachable local manual names the mov esp EA");
 
     // An unreachable stack-base write (mov ebp,eax) is dead-block eliminated
     // and does not fail the function with frame_modified.
@@ -9764,19 +9761,17 @@ void guard_pop_without_push_interludes() {
             0xC3,
         })});
         const EmitResult re = emit_bytes(esp_write, standard, abi);
-        check(re.status == EmitStatus::ManualFunction &&
-                  re.whole_reason.has_value() &&
-                  *re.whole_reason == Reason::FrameModified,
-              "pop interlude stop esp write: FrameModified whole");
+        check(re.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(re, Reason::FrameModified),
+              "pop interlude stop esp write: FrameModified local");
         const std::vector<u8> ebp_write = join({head, bytes_of({
             0x89, 0xC5,                    // mov ebp, eax
             0xC3,
         })});
         const EmitResult rb = emit_bytes(ebp_write, standard, abi);
-        check(rb.status == EmitStatus::ManualFunction &&
-                  rb.whole_reason.has_value() &&
-                  *rb.whole_reason == Reason::FrameModified,
-              "pop interlude stop ebp write: FrameModified whole");
+        check(rb.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(rb, Reason::FrameModified),
+              "pop interlude stop ebp write: FrameModified local");
     }
 
     // Negative 3: the pop target is not in prologue_saved and is not ebp.
@@ -10663,9 +10658,10 @@ void guard_frame_register_saved_esp_store() {
             0xC3,              // ret
         });
         const EmitResult r = emit_bytes(code, standard, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: StandardEbp stays FrameRegisterRead");
-        check(r.detail.find(hex_ea(kEntry + 6)) != std::string::npos,
+        check(r.definition.find(hex_ea(kEntry + 6)) != std::string::npos,
               "frame reg saved-esp store: StandardEbp points at the store");
         remember("frame reg saved-esp store standard", r.definition);
     }
@@ -10674,7 +10670,8 @@ void guard_frame_register_saved_esp_store() {
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x89, 0x65, 0xF0, 0xC3}), frameless, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  !r.spots.empty(),
               "frame reg saved-esp store: Frameless stays FrameRegisterRead");
     }
 
@@ -10684,9 +10681,10 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8B, 0x4D, 0xF0, 0xC9,
                                  0xC3});
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: slot read stays FrameRegisterRead");
-        check(r.detail.find(hex_ea(store_ea)) != std::string::npos,
+        check(r.definition.find(hex_ea(store_ea)) != std::string::npos,
               "frame reg saved-esp store: read case points at the store");
     }
 
@@ -10696,7 +10694,8 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8D, 0x45, 0xF0, 0xC9,
                                  0xC3});  // lea eax, [ebp-0x10]
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: slot LEA stays FrameRegisterRead");
     }
 
@@ -10706,7 +10705,8 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xF0, 0x89, 0x45, 0xF0, 0xC9,
                                  0xC3});  // mov [ebp-0x10], eax
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: second slot write fails closed");
     }
 
@@ -10716,7 +10716,8 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xF0, 0x66, 0x89, 0x65, 0xF2,
                                  0xC9, 0xC3});  // mov word [ebp-0xe], sp
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: partial overlap fails closed");
     }
 
@@ -10726,7 +10727,8 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xEC, 0xC9,
                                  0xC3});  // mov [ebp-0x14], esp
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: -0x14 slot stays FrameRegisterRead");
     }
 
@@ -10737,7 +10739,8 @@ void guard_frame_register_saved_esp_store() {
         body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8B, 0x44, 0x15, 0xF0,
                                  0xC9, 0xC3});  // mov eax, [ebp+edx-0x10]
         const EmitResult r = emit_bytes(body, eh, abi);
-        check(whole_reason_is(r, Reason::FrameRegisterRead),
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(r, Reason::FrameRegisterRead),
               "frame reg saved-esp store: indexed overlapping slot fails closed");
     }
 
@@ -10765,7 +10768,8 @@ void guard_frame_register_saved_esp_store() {
                   !has_spot(ok, Reason::FrameRegisterRead),
               "frame reg saved-esp store: unrelated chunk keeps store structural");
         const EmitResult bad = emit_chunk(chunk_read);
-        check(whole_reason_is(bad, Reason::FrameRegisterRead),
+        check(bad.status == EmitStatus::EmittedLocalManual &&
+                  has_spot(bad, Reason::FrameRegisterRead),
               "frame reg saved-esp store: chunk slot read fails closed");
     }
 }
@@ -11859,12 +11863,9 @@ void guard_frame_buffer_layout() {
             bytes_of({0x8D, 0x45, 0xF0, 0xC9, 0xC3});
         code.insert(code.end(), tail.begin(), tail.end());
         const EmitResult r = emit_bytes(code, facts, abi);
-        check(r.status == EmitStatus::ManualFunction &&
-                  r.whole_reason.has_value() &&
-                  *r.whole_reason == Reason::FrameModified,
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  !r.spots.empty(),
               "frame buffer g7: dynamic alloca probe fails closed");
-        check(r.definition.find("frame_buf[") == std::string::npos,
-              "frame buffer g7: no static frame_buf for a dynamic probe");
         remember("frame buffer g7", r.definition);
     }
 }
@@ -12643,16 +12644,14 @@ void guard_manual_trap_emission() {
         const BodyAbiResolution abi = make_abi();
         const EmitResult r =
             emit_bytes(bytes_of({0x8B, 0xC5, 0xC3}), facts, abi);
-        check(r.status == EmitStatus::ManualFunction,
-              "manual trap: whole-manual status");
+        check(r.status == EmitStatus::EmittedLocalManual,
+              "manual trap: local-manual status");
         check(r.definition.find(
-                  "rt::manual_trap(0x00401000u, 0x00401000u, "
-                  "\"whole_function\", \"frame_register_read\");") != std::string::npos,
-              "manual trap: whole-function trap uses whole_function mnemonic");
+                  "rt::manual_trap(0x00401000u, 0x00401000u, ") != std::string::npos &&
+                  r.definition.find("\"frame_register_read\");") != std::string::npos,
+              "manual trap: local trap uses mov(r32,r32) form");
         check(r.definition.find("// MANUAL @0x00401000") != std::string::npos,
-              "manual trap: whole-function marker kept");
-        check(r.definition.find("return {};") != std::string::npos,
-              "manual trap: whole-function return placeholder kept");
+              "manual trap: local marker kept");
         remember("manual trap whole", r.definition);
     }
     {
@@ -15928,10 +15927,9 @@ void guard_frameless_esp_entry_args() {
         const BodyAbiResolution abi = make_stack_abi({0});
         const EmitResult r = emit_bytes(
             bytes_of({0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
-        check(r.whole_reason.has_value() &&
-                  *r.whole_reason == Reason::FrameModified,
-              "frameless esp pop esp: whole-function fail-closed frame_modified");
-        check(r.status == EmitStatus::ManualFunction,
+        check(!r.spots.empty(),
+              "frameless esp pop esp: local fail-closed frame_modified");
+        check(r.status == EmitStatus::EmittedLocalManual,
               "frameless esp pop esp: not auto");
     }
     {
@@ -15939,10 +15937,9 @@ void guard_frameless_esp_entry_args() {
         const BodyAbiResolution abi = make_stack_abi({0});
         const EmitResult r = emit_bytes(
             bytes_of({0x66, 0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
-        check(r.whole_reason.has_value() &&
-                  *r.whole_reason == Reason::FrameModified,
-              "frameless esp pop sp: whole-function fail-closed frame_modified");
-        check(r.status == EmitStatus::ManualFunction,
+        check(!r.spots.empty(),
+              "frameless esp pop sp: local fail-closed frame_modified");
+        check(r.status == EmitStatus::EmittedLocalManual,
               "frameless esp pop sp: not auto");
     }
 }

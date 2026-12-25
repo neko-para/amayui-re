@@ -18126,6 +18126,17 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         if (pending_.size() > saved_pending) pending_.resize(saved_pending);
         return false;
     };
+    if (insn.flow == FlowClass::Unsupported) {
+        return fail(Reason::UnsupportedControlFlow,
+                    "unsupported control flow at " + hex_ea(insn.ea));
+    }
+    if ((insn.op == Op::Call || insn.op == Op::Jmp) &&
+        insn.branch == BranchKind::Direct && insn.branch_target &&
+        (*insn.branch_target == kAllocaProbeEa ||
+         *insn.branch_target == kAllocaProbe8Ea)) {
+        return fail(Reason::FrameModified,
+                    "dynamic frame allocation call at " + hex_ea(insn.ea));
+    }
     const auto assign_temp = [&](const std::string& name,
                                  const std::string& expr) {
         if (name.empty()) return;
@@ -19881,14 +19892,6 @@ EmitResult Lowerer::run() {
                                          : Reason::CfgFailed,
                           result_.detail, insns_.size());
     }
-    for (const DecodedInsn& insn : insns_) {
-        if (insn.flow == FlowClass::Unsupported) {
-            return make_whole(Reason::UnsupportedControlFlow,
-                              "unsupported control flow at " +
-                                  hex_ea(insn.ea),
-                              insns_.size());
-        }
-    }
     analyze_switch_jumps();
     if (!build_blocks()) {
         return make_whole(Reason::CfgFailed, "cannot build blocks",
@@ -19908,17 +19911,6 @@ EmitResult Lowerer::run() {
         }
     }
     analyze_esp_slot_addrs();
-    if (dynamic_frame_probe_ea_ != 0) {
-        return make_whole(
-            Reason::FrameModified,
-            "dynamic frame allocation call at " + hex_ea(dynamic_frame_probe_ea_),
-            insns_.size());
-    }
-    Reason frame_reason = Reason::FrameModified;
-    std::string frame_detail;
-    if (!frame_check(&frame_reason, &frame_detail)) {
-        return make_whole(frame_reason, frame_detail, insns_.size());
-    }
     plan_frame_usage();
     {
         u32 cur_neg = frame_bytes_;

@@ -140,7 +140,13 @@ bool is_push_reg(const DecodedInsn& insn, u8* index) {
 constexpr std::uint32_t kAllocaProbeEa = 0x004E7480u;
 
 bool is_call_alloca_probe(const DecodedInsn& insn) {
-    return insn.op == Op::Call && insn.operand_count == 1 &&
+    if (insn.op != Op::Call) {
+        return false;
+    }
+    if (insn.branch == BranchKind::Direct && insn.branch_target.has_value()) {
+        return *insn.branch_target == kAllocaProbeEa;
+    }
+    return insn.operand_count == 1 &&
            insn.operands[0].kind == OperandKind::Imm &&
            static_cast<std::uint32_t>(insn.operands[0].imm) ==
                kAllocaProbeEa;
