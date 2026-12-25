@@ -17997,6 +17997,59 @@ void guard_dyn_alloca_cross_jump() {
     check(res.spots.empty(), "dyn_alloca_cross_jump: no manual spots");
 }
 
+void guard_esp_slot_with_surrounding_pushes() {
+    // Regression: compute_push_usage() second pass must also append EspSlot
+    // refs for structural sub esp, imm, otherwise surrounding pushes are not
+    // marked push_needed_ and emit_direct_call fails with
+    // "internal: pending snapshot not materialized".
+    constexpr guest_ea kCallee11 = 0x00450500u;
+    constexpr guest_ea kFn = 0x00401000u;
+
+    BodyAbiResolution r = make_abi();
+    r.cleanup = CleanupOwner::Callee;
+    r.ret_imm_bytes = 44;
+    for (std::size_t k = 0; k < 11; ++k) {
+        const u32 off = static_cast<u32>(k * 4);
+        BodyStackArg arg{};
+        arg.stack_off = off;
+        arg.width_bits = 32;
+        r.stack_params.push_back(arg);
+        r.stack_offsets.push_back(off);
+    }
+    EmitAbiEntry e{};
+    e.ea = kCallee11;
+    e.symbol = "callee_11";
+    e.abi = &r;
+    std::vector<EmitAbiEntry> abis{e};
+    std::vector<EmitCodeRange> ranges{{kCallee11, kCallee11 + 0x10}};
+    BodyAbiFacts facts{};
+
+    // push 1; sub esp, 0x10; mov eax, esp;
+    // push 1; sub esp, 0x10; mov eax, esp;
+    // push 0; call kCallee11; ret
+    std::vector<u8> bytes = {
+        0x6A, 0x01,              // push 1
+        0x83, 0xEC, 0x10,        // sub esp, 0x10
+        0x8B, 0xC4,              // mov eax, esp
+        0x6A, 0x01,              // push 1
+        0x83, 0xEC, 0x10,        // sub esp, 0x10
+        0x8B, 0xC4,              // mov eax, esp
+        0x6A, 0x00,              // push 0
+        0xE8, 0x00, 0x00, 0x00, 0x00,  // call kCallee11
+        0xC3                     // ret
+    };
+    const std::size_t call_off = 16;
+    const std::int32_t rel =
+        static_cast<std::int32_t>(kCallee11) -
+        static_cast<std::int32_t>(kFn + call_off + 5);
+    std::memcpy(bytes.data() + call_off + 1, &rel, 4);
+
+    EmitIndex idx{};
+    idx.abis = abis;
+    const EmitResult res = emit_bytes(bytes, facts, make_abi(), &idx);
+    require_no_manual(res, "esp_slot_with_surrounding_pushes");
+}
+
 void guard_esp_slot_diamond_join() {
     constexpr guest_ea kEntry = 0x00401000;
     constexpr guest_ea kCallee6 = 0x00450500;
@@ -18161,6 +18214,7 @@ int main() {
     guard_esp_slot_cross_block();
     guard_dyn_alloca_cross_jump();
     guard_esp_slot_diamond_join();
+    guard_esp_slot_with_surrounding_pushes();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

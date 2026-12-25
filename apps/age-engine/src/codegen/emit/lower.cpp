@@ -13771,6 +13771,10 @@ void Lowerer::compute_push_usage() {
                 if (states_[i].reserve_slots > 0) {
                     append_reserve_refs(pending, i);
                 }
+                const auto esp_it = esp_slot_by_sub_.find(i);
+                if (esp_it != esp_slot_by_sub_.end()) {
+                    append_esp_slot_refs(pending, esp_it->second);
+                }
                 continue;
             }
             reactivate_retired_slots(i, pending, cleanup, true);
