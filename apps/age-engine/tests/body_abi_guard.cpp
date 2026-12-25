@@ -3928,6 +3928,177 @@ void guard_switch_cmp_reg_const() {
     }
 }
 
+void guard_fuzzy_sp_aligned_frame() {
+    // Positive 1: sub_4B0360 shape (`sub esp, 8` + `lea eax, [ebx+8]` +
+    // `retn 4`), plus manual_023 unknown reconfirmation clears
+    // esp_stack_unconfirmed and fills stack_offsets={0}.
+    {
+        const std::vector<u8> code = bytes_of({
+            0x53,                                // push ebx
+            0x8B, 0xDC,                          // mov ebx, esp
+            0x83, 0xEC, 0x08,                    // sub esp, 8
+            0x83, 0xE4, 0xF0,                    // and esp, -16
+            0x83, 0xC4, 0x04,                    // add esp, 4
+            0x55,                                // push ebp
+            0x8B, 0x6B, 0x04,                    // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,              // mov [esp+4], ebp
+            0x8B, 0xEC,                          // mov ebp, esp
+            0x83, 0xEC, 0x10,                    // sub esp, 0x10
+            0x56,                                // push esi
+            0x8B, 0xF1,                          // mov esi, ecx
+            0x8D, 0x43, 0x08,                    // lea eax, [ebx+8]
+            0x89, 0x45, 0xFC,                    // mov [ebp-4], eax
+            0x5E,                                // pop esi
+            0x8B, 0xE5,                          // mov esp, ebp
+            0x5D,                                // pop ebp
+            0x8B, 0xE3,                          // mov esp, ebx
+            0x5B,                                // pop ebx
+            0xC2, 0x04, 0x00,                    // retn 4
+        });
+        const BodyFunctionScan scan = scan_bytes(code);
+        check(scan.abi.frame == BodyFrameKind::StandardEbp,
+              "fuzzy-sp sub8: StandardEbp");
+        check(scan.abi.frame_recognized && scan.abi.fuzzy_sp_aligned,
+              "fuzzy-sp sub8: recognized and fuzzy_sp_aligned");
+        const BodyAbiResolution res = resolve_auto(scan.abi);
+        check(res.generated && res.unsupported_reason.empty(),
+              "fuzzy-sp sub8: generated");
+        check(res.ecx && !res.edx && !res.ebx && !res.esi && !res.edi,
+              "fuzzy-sp sub8: only ecx param");
+        check(res.stack_offsets.size() == 1 && res.stack_offsets[0] == 0,
+              "fuzzy-sp sub8: stack_offsets={0}");
+        check(res.stack_params.size() == 1 &&
+                  res.stack_params[0].address_taken,
+              "fuzzy-sp sub8: arg0 address_taken");
+        check(res.cleanup == CleanupOwner::Callee && res.ret_imm_bytes == 4,
+              "fuzzy-sp sub8: Callee ret 4");
+        check(res.unknown_reasons.empty(),
+              "fuzzy-sp sub8: auto unknown_reasons empty");
+
+        ManualAbiSignature manual;
+        manual.group = "manual_023";
+        manual.ecx = true;
+        manual.cleanup = CleanupOwner::Callee;
+        manual.ret_imm_bytes = 4;
+        manual.return_unconfirmed = true;
+        manual.unknown_reasons = "esp_stack_unconfirmed";
+        BodyRegCompletion completion;
+        const BodyAbiResolution reconf =
+            resolve_body_abi(scan.abi, completion, &manual, true, true);
+        check(reconf.generated && reconf.unknown_reasons.empty() &&
+                  reconf.stack_offsets.size() == 1 &&
+                  reconf.stack_offsets[0] == 0 && reconf.ecx &&
+                  reconf.cleanup == CleanupOwner::Callee &&
+                  reconf.ret_imm_bytes == 4,
+              "fuzzy-sp sub8: manual_023 reconfirmed");
+    }
+    // Positive 2: __87except shape (hotpatch `mov edi, edi` + `push ecx; push
+    // ecx` + `[ebx+8/+0xC/+0x10]` + `ret`): ecx must NOT be inferred.
+    {
+        const std::vector<u8> code = bytes_of({
+            0x8B, 0xFF,                          // mov edi, edi
+            0x53,                                // push ebx
+            0x8B, 0xDC,                          // mov ebx, esp
+            0x51,                                // push ecx
+            0x51,                                // push ecx
+            0x83, 0xE4, 0xF0,                    // and esp, -16
+            0x83, 0xC4, 0x04,                    // add esp, 4
+            0x55,                                // push ebp
+            0x8B, 0x6B, 0x04,                    // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,              // mov [esp+4], ebp
+            0x8B, 0xEC,                          // mov ebp, esp
+            0x83, 0xEC, 0x10,                    // sub esp, 0x10
+            0x8B, 0x43, 0x08,                    // mov eax, [ebx+8]
+            0x03, 0x43, 0x0C,                    // add eax, [ebx+0xC]
+            0x03, 0x43, 0x10,                    // add eax, [ebx+0x10]
+            0x8B, 0xE5,                          // mov esp, ebp
+            0x5D,                                // pop ebp
+            0x8B, 0xE3,                          // mov esp, ebx
+            0x5B,                                // pop ebx
+            0xC3,                                // ret
+        });
+        const BodyFunctionScan scan = scan_bytes(code);
+        check(scan.abi.frame == BodyFrameKind::StandardEbp &&
+                  scan.abi.frame_recognized && scan.abi.fuzzy_sp_aligned,
+              "fuzzy-sp push-ecx: recognized and fuzzy_sp_aligned");
+        const BodyAbiResolution res = resolve_auto(scan.abi);
+        check(res.generated && res.unsupported_reason.empty(),
+              "fuzzy-sp push-ecx: generated");
+        check(!res.ecx && !res.edx && !res.ebx && !res.esi && !res.edi,
+              "fuzzy-sp push-ecx: dummy push ecx excluded");
+        check(res.stack_offsets.size() == 3 && res.stack_offsets[0] == 0 &&
+                  res.stack_offsets[1] == 4 && res.stack_offsets[2] == 8,
+              "fuzzy-sp push-ecx: stack_offsets={0,4,8}");
+        check(res.cleanup == CleanupOwner::Caller && res.ret_imm_bytes == 0,
+              "fuzzy-sp push-ecx: Caller ret 0");
+    }
+    // Negative 1: body writes EBX -> rejected (Frameless, !fuzzy_sp_aligned).
+    {
+        const std::vector<u8> code = bytes_of({
+            0x53,                                // push ebx
+            0x8B, 0xDC,                          // mov ebx, esp
+            0x83, 0xEC, 0x08,                    // sub esp, 8
+            0x83, 0xE4, 0xF0,                    // and esp, -16
+            0x83, 0xC4, 0x04,                    // add esp, 4
+            0x55,                                // push ebp
+            0x8B, 0x6B, 0x04,                    // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,              // mov [esp+4], ebp
+            0x8B, 0xEC,                          // mov ebp, esp
+            0x33, 0xDB,                          // xor ebx, ebx
+            0x8B, 0xE5,                          // mov esp, ebp
+            0x5D,                                // pop ebp
+            0x8B, 0xE3,                          // mov esp, ebx
+            0x5B,                                // pop ebx
+            0xC3,                                // ret
+        });
+        const BodyFunctionScan scan = scan_bytes(code);
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.fuzzy_sp_aligned,
+              "fuzzy-sp ebx write: rejected");
+    }
+    // Negative 2: `and esp, -16` without `mov ebp, [ebx+4]; mov [esp+4], ebp;
+    // mov ebp, esp` -> not fuzzy_sp_aligned.
+    {
+        const std::vector<u8> code = bytes_of({
+            0x53,                                // push ebx
+            0x8B, 0xDC,                          // mov ebx, esp
+            0x83, 0xEC, 0x08,                    // sub esp, 8
+            0x83, 0xE4, 0xF0,                    // and esp, -16
+            0x8B, 0xE3,                          // mov esp, ebx
+            0x5B,                                // pop ebx
+            0xC3,                                // ret
+        });
+        const BodyFunctionScan scan = scan_bytes(code);
+        check(!scan.abi.fuzzy_sp_aligned &&
+                  scan.abi.frame == BodyFrameKind::Frameless,
+              "fuzzy-sp partial align: rejected");
+    }
+    // Negative 3: implicit EBX read (`cmpxchg8b [eax]`) -> rejected.
+    {
+        const std::vector<u8> code = bytes_of({
+            0x53,                                // push ebx
+            0x8B, 0xDC,                          // mov ebx, esp
+            0x83, 0xEC, 0x08,                    // sub esp, 8
+            0x83, 0xE4, 0xF0,                    // and esp, -16
+            0x83, 0xC4, 0x04,                    // add esp, 4
+            0x55,                                // push ebp
+            0x8B, 0x6B, 0x04,                    // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,              // mov [esp+4], ebp
+            0x8B, 0xEC,                          // mov ebp, esp
+            0x0F, 0xC7, 0x08,                    // cmpxchg8b [eax]
+            0x8B, 0xE5,                          // mov esp, ebp
+            0x5D,                                // pop ebp
+            0x8B, 0xE3,                          // mov esp, ebx
+            0x5B,                                // pop ebx
+            0xC3,                                // ret
+        });
+        const BodyFunctionScan scan = scan_bytes(code);
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.fuzzy_sp_aligned,
+              "fuzzy-sp implicit ebx read (cmpxchg8b): rejected");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3960,6 +4131,7 @@ int main() {
     guard_switch_extent_and_body();
     guard_alloca_probe_prologue();
     guard_switch_cmp_reg_const();
+    guard_fuzzy_sp_aligned_frame();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;

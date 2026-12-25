@@ -116,6 +116,11 @@ struct BodyStackArg {
 struct BodyAbiFacts {
     BodyFrameKind frame = BodyFrameKind::Unknown;
     bool frame_recognized = false;
+    // MSVC 16-byte aligned frame (`push ebx; mov ebx, esp; sub esp, 8 | push
+    // ecx; push ecx; and esp, -16; add esp, 4; push ebp; mov ebp, [ebx+4];
+    // mov [esp+4], ebp; mov ebp, esp`). Local frame stays StandardEbp while
+    // entry stack arguments are addressed via [ebx+8+4k].
+    bool fuzzy_sp_aligned = false;
 
     bool decode_failed = false;
     bool liveness_unknown = false;  // CFG liveness did not converge

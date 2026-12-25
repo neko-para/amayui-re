@@ -719,6 +719,186 @@ bool is_mov_esp_ebp(const DecodedInsn& insn) {
            insn.operands[1].reg.index == 5;
 }
 
+bool is_plain_fuzzy_sp_insn(const DecodedInsn& insn) {
+    return !insn.lock && insn.rep == 0 &&
+           insn.seg_override == SegOverride::None;
+}
+
+bool is_mov_ebx_esp(const DecodedInsn& insn) {
+    return is_plain_fuzzy_sp_insn(insn) && insn.op == Op::Mov &&
+           insn.operand_count == 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 3 &&
+           insn.operands[1].kind == OperandKind::Reg &&
+           insn.operands[1].reg.cls == RegClass::Gpr32 &&
+           insn.operands[1].reg.index == 4;
+}
+
+bool is_mov_esp_ebx(const DecodedInsn& insn) {
+    return is_plain_fuzzy_sp_insn(insn) && insn.op == Op::Mov &&
+           insn.operand_count == 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 4 &&
+           insn.operands[1].kind == OperandKind::Reg &&
+           insn.operands[1].reg.cls == RegClass::Gpr32 &&
+           insn.operands[1].reg.index == 3;
+}
+
+bool is_esp_alu_imm_exact(const DecodedInsn& insn, Op op, u32 expected_imm) {
+    return is_plain_fuzzy_sp_insn(insn) && insn.op == op &&
+           insn.operand_count == 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 4 &&
+           insn.operands[1].kind == OperandKind::Imm &&
+           static_cast<u32>(insn.operands[1].imm) == expected_imm;
+}
+
+bool is_bare_ebx_read_insn(const DecodedInsn& insn) {
+    // Check implicit EBX reads (e.g. cmpxchg8b, xlat/xlatb) via the hidden
+    // bits of gpr_read_mask (gpr_read_mask & ~visible_gpr_read_mask).
+    const u8 hidden_read_mask =
+        static_cast<u8>(insn.gpr_read_mask & ~insn.visible_gpr_read_mask);
+    if ((hidden_read_mask & gpr_bit(3)) != 0) return true;
+    if (insn.mnemonic == "cmpxchg8b" || insn.mnemonic == "xlat" ||
+        insn.mnemonic == "xlatb") {
+        return true;
+    }
+    for (u8 k = 0; k < insn.operand_count; ++k) {
+        const Operand& op = insn.operands[k];
+        if (op.kind != OperandKind::Reg || !op.read) continue;
+        if ((op.reg.cls == RegClass::Gpr32 || op.reg.cls == RegClass::Gpr16) &&
+            op.reg.index == 3) {
+            return true;
+        }
+        if (op.reg.cls == RegClass::Gpr8 &&
+            (op.reg.index == 3 || op.reg.index == 7)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool is_pop_ebx_exact(const DecodedInsn& insn) {
+    return is_plain_fuzzy_sp_insn(insn) && insn.op == Op::Pop &&
+           insn.operand_count == 1 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 3;
+}
+
+bool match_fuzzy_sp_prologue(const std::vector<DecodedInsn>& insns,
+                             std::size_t entry_index,
+                             std::size_t* ebp_setup_idx) {
+    if (entry_index >= insns.size()) return false;
+    const auto contig = [&](std::size_t a, std::size_t b) {
+        return b < insns.size() &&
+               static_cast<guest_ea>(insns[a].ea + insns[a].length) ==
+                   insns[b].ea;
+    };
+    std::size_t push_index = entry_index;
+    const DecodedInsn& first = insns[entry_index];
+    if (first.op == Op::Mov && first.operand_count == 2 &&
+        first.operands[0].kind == OperandKind::Reg &&
+        first.operands[1].kind == OperandKind::Reg &&
+        first.operands[0].reg.cls == RegClass::Gpr32 &&
+        first.operands[1].reg.cls == RegClass::Gpr32 &&
+        first.operands[0].reg.index == 7 &&
+        first.operands[1].reg.index == 7) {
+        if (!contig(entry_index, entry_index + 1)) return false;
+        push_index = entry_index + 1;
+    }
+    if (push_index + 8 >= insns.size()) return false;
+    u8 reg = 0;
+    if (!is_plain_fuzzy_sp_insn(insns[push_index]) ||
+        !is_push_reg(insns[push_index], &reg) || reg != 3) {
+        return false;
+    }
+    if (!contig(push_index, push_index + 1) ||
+        !is_mov_ebx_esp(insns[push_index + 1])) {
+        return false;
+    }
+    std::size_t align_index = 0;
+    const std::size_t pad0 = push_index + 2;
+    if (contig(push_index + 1, pad0) &&
+        is_esp_alu_imm_exact(insns[pad0], Op::Sub, 8u)) {
+        align_index = pad0 + 1;
+    } else if (contig(push_index + 1, pad0) && contig(pad0, pad0 + 1) &&
+               is_plain_fuzzy_sp_insn(insns[pad0]) &&
+               is_push_reg(insns[pad0], &reg) && reg == 1 &&
+               is_plain_fuzzy_sp_insn(insns[pad0 + 1]) &&
+               is_push_reg(insns[pad0 + 1], &reg) && reg == 1) {
+        align_index = pad0 + 2;
+    } else {
+        return false;
+    }
+    if (align_index + 5 >= insns.size()) return false;
+    if (!contig(align_index - 1, align_index)) return false;
+    for (std::size_t j = 0; j < 5; ++j) {
+        if (!contig(align_index + j, align_index + j + 1)) return false;
+    }
+    const DecodedInsn& a0 = insns[align_index];
+    const DecodedInsn& a1 = insns[align_index + 1];
+    const DecodedInsn& a2 = insns[align_index + 2];
+    const DecodedInsn& a3 = insns[align_index + 3];
+    const DecodedInsn& a4 = insns[align_index + 4];
+    const DecodedInsn& a5 = insns[align_index + 5];
+    if (!is_esp_alu_imm_exact(a0, Op::And, 0xFFFFFFF0u)) return false;
+    if (!is_esp_alu_imm_exact(a1, Op::Add, 4u)) return false;
+    if (!is_plain_fuzzy_sp_insn(a2) || !is_push_reg(a2, &reg) || reg != 5) {
+        return false;
+    }
+    if (!is_plain_fuzzy_sp_insn(a3) || a3.op != Op::Mov ||
+        a3.operand_count != 2 ||
+        a3.operands[0].kind != OperandKind::Reg ||
+        a3.operands[0].reg.cls != RegClass::Gpr32 ||
+        a3.operands[0].reg.index != 5 || a3.operands[0].width_bits != 32 ||
+        a3.operands[1].kind != OperandKind::Mem ||
+        a3.operands[1].width_bits != 32 ||
+        !a3.operands[1].mem.has_base ||
+        a3.operands[1].mem.base.cls != RegClass::Gpr32 ||
+        a3.operands[1].mem.base.index != 3 ||
+        a3.operands[1].mem.has_index || a3.operands[1].mem.disp != 4) {
+        return false;
+    }
+    if (!is_plain_fuzzy_sp_insn(a4) || a4.op != Op::Mov ||
+        a4.operand_count != 2 ||
+        a4.operands[0].kind != OperandKind::Mem ||
+        a4.operands[0].width_bits != 32 ||
+        !a4.operands[0].mem.has_base ||
+        a4.operands[0].mem.base.cls != RegClass::Gpr32 ||
+        a4.operands[0].mem.base.index != 4 ||
+        a4.operands[0].mem.has_index || a4.operands[0].mem.disp != 4 ||
+        a4.operands[1].kind != OperandKind::Reg ||
+        a4.operands[1].reg.cls != RegClass::Gpr32 ||
+        a4.operands[1].reg.index != 5 || a4.operands[1].width_bits != 32) {
+        return false;
+    }
+    if (!is_plain_fuzzy_sp_insn(a5) || !is_mov_ebp_esp(a5)) return false;
+    const std::size_t setup_idx = align_index + 5;
+    for (std::size_t j = setup_idx + 1; j < insns.size(); ++j) {
+        const DecodedInsn& insn = insns[j];
+        if (is_pop_ebx_exact(insn) && j > setup_idx + 1 &&
+            j + 1 < insns.size() && is_mov_esp_ebx(insns[j - 1]) &&
+            contig(j - 1, j) && contig(j, j + 1) &&
+            insns[j + 1].op == Op::Ret) {
+            continue;
+        }
+        if (is_mov_esp_ebx(insn) && j + 2 < insns.size() &&
+            is_pop_ebx_exact(insns[j + 1]) &&
+            contig(j, j + 1) && contig(j + 1, j + 2) &&
+            insns[j + 2].op == Op::Ret) {
+            continue;
+        }
+        if ((insn.gpr_write_mask & gpr_bit(3)) != 0) return false;
+        if (is_bare_ebx_read_insn(insn)) return false;
+    }
+    if (ebp_setup_idx != nullptr) *ebp_setup_idx = setup_idx;
+    return true;
+}
+
 // F1 (frame_register_read): the EhEbp SEH saved-ESP store
 // `mov dword ptr [ebp - 0x10], esp` is structural only when the entry is an
 // EhEbp frame and every decoded instruction of the function (all ranges,
@@ -2314,6 +2494,7 @@ private:
     bool find_stack_param(u32 offset, u32* width_bits) const;
     bool find_declared_stack_param(u32 offset, u32* width_bits) const;
     bool frame_recognized() const;
+    bool fuzzy_sp_aligned() const;
     bool is_abi_param_reg(u8 reg) const;
     bool entry_in_range(guest_ea ea) const;
     std::size_t next_contiguous(std::size_t index) const;
@@ -2659,6 +2840,15 @@ private:
     std::uint64_t prologue_frame_depth_ = 0;
     std::uint64_t frame_access_extent_ = 0;
     std::uint64_t frame_bytes_ = 0;
+    std::uint64_t frame_arg_base_ = 0;
+    std::uint64_t frame_total_bytes_ = 0;
+    struct FuzzyArgBufSlot {
+        u32 offset = 0;
+        u8 width_bits = 32;
+    };
+    std::map<u32, FuzzyArgBufSlot> fuzzy_sp_arg_buf_off_;
+    std::size_t fuzzy_sp_ebp_setup_idx_ = kNpos;
+    bool fuzzy_sp_matched_ = false;
     bool frame_buffer_mode_ = false;
     guest_ea dynamic_frame_probe_ea_ = 0;
     bool uses_dyn_alloca_16_ = false;
@@ -2890,6 +3080,11 @@ bool Lowerer::frame_recognized() const {
            in_.facts->frame == abi::BodyFrameKind::EhEbp;
 }
 
+bool Lowerer::fuzzy_sp_aligned() const {
+    return in_.facts != nullptr && in_.facts->fuzzy_sp_aligned &&
+           fuzzy_sp_matched_;
+}
+
 bool Lowerer::is_abi_param_reg(u8 reg) const {
     if (!have_abi_) return false;
     switch (reg) {
@@ -2966,7 +3161,8 @@ bool Lowerer::find_declared_stack_param(u32 offset, u32* width_bits) const {
 bool Lowerer::classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
                                      u8* byte_offset) const {
     if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
-          mem.base.index == 5)) {
+          (mem.base.index == 5 ||
+           (fuzzy_sp_aligned() && mem.base.index == 3)))) {
         return false;
     }
     if (mem.has_index || !frame_recognized()) return false;
@@ -3103,6 +3299,8 @@ void Lowerer::compute_frame_depth() {
         depth = static_cast<std::int64_t>(s + 0x20u);
         max_depth = static_cast<std::uint64_t>(depth);
         start = entry_index_ + 3;
+    } else if (fuzzy_sp_aligned() && fuzzy_sp_ebp_setup_idx_ != kNpos) {
+        start = fuzzy_sp_ebp_setup_idx_ + 1;
     } else {
         // Skip the `mov ebp, esp` that installs EBP (and the preceding
         // push ebp).
@@ -3137,6 +3335,9 @@ void Lowerer::plan_frame_usage() {
     frame_buffer_mode_ = false;
     frame_access_extent_ = 0;
     frame_bytes_ = 0;
+    frame_arg_base_ = 0;
+    frame_total_bytes_ = 0;
+    fuzzy_sp_arg_buf_off_.clear();
     if (!frame_recognized()) return;
 
     bool clean = true;
@@ -3171,14 +3372,24 @@ void Lowerer::plan_frame_usage() {
             const bool base_esp =
                 mem.has_base && mem.base.cls == RegClass::Gpr32 &&
                 mem.base.index == 4;
+            const bool base_ebx =
+                fuzzy_sp_aligned() && mem.has_base &&
+                mem.base.cls == RegClass::Gpr32 && mem.base.index == 3;
             const bool index_ebp =
                 mem.has_index && mem.index.cls == RegClass::Gpr32 &&
                 mem.index.index == 5;
             const bool index_esp =
                 mem.has_index && mem.index.cls == RegClass::Gpr32 &&
                 mem.index.index == 4;
+            const bool index_ebx =
+                fuzzy_sp_aligned() && mem.has_index &&
+                mem.index.cls == RegClass::Gpr32 && mem.index.index == 3;
             if (base_esp || index_esp) clean = false;
             if (index_ebp) clean = false;
+            if (index_ebx || (base_ebx && (mem.has_index || mem.disp < 8))) {
+                clean = false;
+            }
+            if (base_ebx) continue;
             if (base_ebp && mem.has_index) {
                 const u8 width =
                     operand.width_bits == 0 ? 32u : operand.width_bits;
@@ -3241,6 +3452,55 @@ void Lowerer::plan_frame_usage() {
         // function with only dynamically indexed [ebp+idx*scale+disp]
         // accesses uses the same buffer and runtime-checked offsets.
         frame_buffer_mode_ = true;
+        frame_arg_base_ = frame_bytes_;
+        frame_total_bytes_ = frame_bytes_;
+        if (fuzzy_sp_aligned()) {
+            std::map<u32, u8> addr_taken_args;
+            for (std::size_t i = 0; i < insns_.size(); ++i) {
+                if (states_[i].structural) continue;
+                const DecodedInsn& insn = insns_[i];
+                if (insn.op != Op::Lea) continue;
+                for (u8 oi = 0; oi < insn.operand_count; ++oi) {
+                    const Operand& operand = insn.operands[oi];
+                    if (operand.kind != OperandKind::Mem) continue;
+                    const MemOperand& mem = operand.mem;
+                    if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+                        mem.base.index != 3 || mem.has_index ||
+                        mem.disp < 8) {
+                        continue;
+                    }
+                    u32 stack_off = 0;
+                    u8 byte_offset = 0;
+                    if (classify_stack_arg_lea(mem, &stack_off, &byte_offset)) {
+                        u32 decl_width = 32;
+                        if (!find_declared_stack_param(stack_off,
+                                                       &decl_width)) {
+                            continue;
+                        }
+                        const u8 slot_bits = decl_width > 32 ? 64u : 32u;
+                        auto& entry = addr_taken_args[stack_off];
+                        if (slot_bits > entry) entry = slot_bits;
+                    }
+                }
+            }
+            if (!addr_taken_args.empty()) {
+                std::uint64_t next_off = frame_arg_base_;
+                for (const auto& [stack_off, slot_bits] : addr_taken_args) {
+                    const std::uint64_t bytes = slot_bits / 8u;
+                    if (bytes == 8u) {
+                        next_off = (next_off + 7u) & ~std::uint64_t{7};
+                    }
+                    fuzzy_sp_arg_buf_off_[stack_off] =
+                        FuzzyArgBufSlot{static_cast<u32>(next_off), slot_bits};
+                    next_off += bytes;
+                }
+                frame_total_bytes_ = (next_off + 15u) & ~std::uint64_t{15};
+                if (frame_total_bytes_ > kMaxFrameBytes) {
+                    fuzzy_sp_arg_buf_off_.clear();
+                    frame_total_bytes_ = frame_bytes_;
+                }
+            }
+        }
         return;
     }
 
@@ -4139,36 +4399,48 @@ void Lowerer::structural_analysis() {
         // GS cookie triple). The dummy-pop skip below requires this slot.
         bool eh_structural_slot = false;
         if (frame == abi::BodyFrameKind::StandardEbp) {
-            const DecodedInsn& first = insns_[i];
-            if (first.op == Op::Mov && first.operand_count == 2 &&
-                first.operands[0].kind == OperandKind::Reg &&
-                first.operands[1].kind == OperandKind::Reg &&
-                first.operands[0].reg.cls == RegClass::Gpr32 &&
-                first.operands[1].reg.cls == RegClass::Gpr32 &&
-                first.operands[0].reg.index == 7 &&
-                first.operands[1].reg.index == 7) {
-                candidate.push_back(i);
-                const std::size_t next = next_contiguous(i);
-                if (next == kNpos) {
-                    ok = false;
-                } else {
-                    i = next;
+            std::size_t fuzzy_setup = kNpos;
+            if (in_.facts != nullptr && in_.facts->fuzzy_sp_aligned &&
+                match_fuzzy_sp_prologue(insns_, entry_index_, &fuzzy_setup)) {
+                fuzzy_sp_matched_ = true;
+                fuzzy_sp_ebp_setup_idx_ = fuzzy_setup;
+                for (std::size_t k = entry_index_; k <= fuzzy_setup; ++k) {
+                    candidate.push_back(k);
                 }
-            }
-            if (ok) {
-                u8 reg = 0;
-                if (i < insns_.size() && is_push_reg(insns_[i], &reg) &&
-                    reg == 5) {
+                saved_regs.insert(3);
+                i = next_contiguous(fuzzy_setup);
+            } else {
+                const DecodedInsn& first = insns_[i];
+                if (first.op == Op::Mov && first.operand_count == 2 &&
+                    first.operands[0].kind == OperandKind::Reg &&
+                    first.operands[1].kind == OperandKind::Reg &&
+                    first.operands[0].reg.cls == RegClass::Gpr32 &&
+                    first.operands[1].reg.cls == RegClass::Gpr32 &&
+                    first.operands[0].reg.index == 7 &&
+                    first.operands[1].reg.index == 7) {
                     candidate.push_back(i);
                     const std::size_t next = next_contiguous(i);
-                    if (next != kNpos && is_mov_ebp_esp(insns_[next])) {
-                        candidate.push_back(next);
-                        i = next_contiguous(next);
+                    if (next == kNpos) {
+                        ok = false;
+                    } else {
+                        i = next;
+                    }
+                }
+                if (ok) {
+                    u8 reg = 0;
+                    if (i < insns_.size() && is_push_reg(insns_[i], &reg) &&
+                        reg == 5) {
+                        candidate.push_back(i);
+                        const std::size_t next = next_contiguous(i);
+                        if (next != kNpos && is_mov_ebp_esp(insns_[next])) {
+                            candidate.push_back(next);
+                            i = next_contiguous(next);
+                        } else {
+                            ok = false;
+                        }
                     } else {
                         ok = false;
                     }
-                } else {
-                    ok = false;
                 }
             }
             // PR (prologue push ecx): only the run immediately following
@@ -4950,9 +5222,14 @@ void Lowerer::structural_analysis() {
         if (ok) {
             for (const std::size_t index : candidate) {
                 if (prologue_gs.count(index) != 0 && !gs_keep) continue;
-                mark(index, is_sub_add_esp_imm(insns_[index]) ||
-                               prologue_ecx.count(index) != 0 ||
-                               prologue_gs_clear.count(index) != 0);
+                const bool in_fuzzy_setup =
+                    fuzzy_sp_aligned() && fuzzy_sp_ebp_setup_idx_ != kNpos &&
+                    index <= fuzzy_sp_ebp_setup_idx_;
+                mark(index,
+                     !in_fuzzy_setup &&
+                         (is_sub_add_esp_imm(insns_[index]) ||
+                          prologue_ecx.count(index) != 0 ||
+                          prologue_gs_clear.count(index) != 0));
                 states_[index].prologue = true;
             }
         }
@@ -5020,6 +5297,15 @@ void Lowerer::structural_analysis() {
                     if (next_ok &&
                         (frame == abi::BodyFrameKind::StandardEbp ||
                          frame == abi::BodyFrameKind::EhEbp)) {
+                        epilogue = true;
+                    }
+                } else if (fuzzy_sp_aligned() && is_mov_esp_ebx(insn)) {
+                    const bool next_ok =
+                        current < insns_.size() &&
+                        current < states_.size() &&
+                        states_[current].structural &&
+                        is_pop_ebx_exact(insns_[current]);
+                    if (next_ok) {
                         epilogue = true;
                     }
                 }
@@ -5167,6 +5453,7 @@ void Lowerer::structural_analysis() {
 
     // Any stack-pointer adjustment is structural and clears pending.
     for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].prologue) continue;
         if (is_sub_add_esp_imm(insns_[i])) {
             mark(i, true);
         }
@@ -8642,8 +8929,12 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
     }
     const bool base_ebp = mem.has_base && mem.base.index == 5;
     const bool base_esp = mem.has_base && mem.base.index == 4;
+    const bool base_ebx =
+        fuzzy_sp_aligned() && mem.has_base && mem.base.index == 3;
     const bool index_ebp = mem.has_index && mem.index.index == 5;
     const bool index_esp = mem.has_index && mem.index.index == 4;
+    const bool index_ebx =
+        fuzzy_sp_aligned() && mem.has_index && mem.index.index == 3;
 
     if (is_lea) {
         // Indexed LEA computes a pointer only (width_bytes == 0) and reuses
@@ -8664,9 +8955,27 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         }
         // LEA ignores the segment prefix: it computes the offset only.
         if (base_esp || index_esp || index_ebp ||
-            (base_ebp && mem.has_index)) {
+            (base_ebp && mem.has_index) || index_ebx ||
+            (base_ebx && mem.has_index)) {
             return fail(Reason::ArgAddressTaken,
                         "stack-relative address materialized");
+        }
+        if (base_ebx) {
+            if (!frame_recognized() || mem.disp < 8) {
+                return fail(Reason::ArgAddressTaken,
+                            "stack-relative address materialized");
+            }
+            u32 stack_off = 0;
+            u8 byte_offset = 0;
+            if (!classify_stack_arg_lea(mem, &stack_off, &byte_offset)) {
+                return fail(Reason::ArgAddressTaken,
+                            "stack-relative address materialized");
+            }
+            plan.kind = MemPlan::Kind::StackParam;
+            plan.stack_off = stack_off;
+            plan.byte_offset = byte_offset;
+            plan.is_lea = true;
+            return plan;
         }
         if (base_ebp) {
             if (!frame_recognized()) {
@@ -8841,6 +9150,43 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
     if (index_ebp) {
         return fail(Reason::FrameIndexed, "indexed stack-base memory");
     }
+    if (index_ebx || (base_ebx && mem.has_index)) {
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (base_ebx) {
+        if (!frame_recognized()) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack-base memory without recognized stack frame");
+        }
+        if (mem.disp < 8) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot between 0 and 7 is not an argument slot");
+        }
+        if (mem.disp > std::numeric_limits<std::int32_t>::max()) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        const u64 relative = static_cast<u64>(mem.disp - 8);
+        const u32 offset = static_cast<u32>((relative / 4u) * 4u);
+        const u8 byte_offset = static_cast<u8>(relative % 4u);
+        u32 declared_width = 32;
+        if (!find_declared_stack_param(offset, &declared_width)) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot not declared in the signature");
+        }
+        if (declared_width > 32) {
+            return fail(Reason::FormUnsupported, "stack_arg_width_gt32");
+        }
+        const u8 access_width =
+            operand.width_bits == 0 ? 32 : operand.width_bits;
+        if (static_cast<u32>(byte_offset) * 8u + access_width > 32u) {
+            return fail(Reason::FormUnsupported, "stack_arg_cross_slot");
+        }
+        plan.kind = MemPlan::Kind::StackParam;
+        plan.stack_off = offset;
+        plan.byte_offset = byte_offset;
+        return plan;
+    }
     if (base_ebp) {
         if (!frame_recognized()) {
             return fail(Reason::FrameSlotUnknown,
@@ -8972,8 +9318,12 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     }
     const bool base_ebp = mem.has_base && mem.base.index == 5;
     const bool base_esp = mem.has_base && mem.base.index == 4;
+    const bool base_ebx =
+        fuzzy_sp_aligned() && mem.has_base && mem.base.index == 3;
     const bool index_ebp = mem.has_index && mem.index.index == 5;
     const bool index_esp = mem.has_index && mem.index.index == 4;
+    const bool index_ebx =
+        fuzzy_sp_aligned() && mem.has_index && mem.index.index == 3;
     if (base_esp || index_esp) {
         const u8 access_bits =
             operand.width_bits == 0 ? 32 : operand.width_bits;
@@ -9131,6 +9481,42 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     }
     if (index_ebp) {
         return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (index_ebx || (base_ebx && mem.has_index)) {
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (base_ebx) {
+        if (!frame_recognized()) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack-base memory without recognized stack frame");
+        }
+        if (mem.disp < 8) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot between 0 and 7 is not an argument slot");
+        }
+        if (mem.disp > std::numeric_limits<std::int32_t>::max()) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        const u8 access_bits =
+            operand.width_bits == 0 ? 32 : operand.width_bits;
+        if (access_bits > 64) {
+            return fail(Reason::FormUnsupported, "x87 stack argument width");
+        }
+        const u32 relative = static_cast<u32>(mem.disp - 8);
+        u32 arg_off = 0;
+        u8 arg_width = 32;
+        u8 shift_bits = 0;
+        if (!find_x87_stack_arg(relative, access_bits, &arg_off, &arg_width,
+                                &shift_bits)) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot not declared in the signature");
+        }
+        plan.kind = X87MemPlan::Kind::StackParam;
+        plan.stack_arg_off = arg_off;
+        plan.arg_width = arg_width;
+        plan.shift_bits = shift_bits;
+        return plan;
     }
     if (base_ebp) {
         if (!frame_recognized()) {
@@ -9654,6 +10040,14 @@ X87Action Lowerer::classify_x87(const DecodedInsn& insn,
 }
 
 std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
+    if (frame_buffer_mode_) {
+        const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
+        if (it != fuzzy_sp_arg_buf_off_.end()) {
+            const u32 byte_off = it->second.offset + (plan.shift_bits / 8u);
+            return "rt::frame_rd" + std::to_string(width) + "(frame_buf, " +
+                   hex_compact(byte_off) + ")";
+        }
+    }
     const bool arg64 = plan.arg_width > 32;
     const std::string name =
         "arg" + std::to_string(plan.stack_arg_off / 4u);
@@ -9674,6 +10068,14 @@ std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
 
 std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
                                      const std::string& value) const {
+    if (frame_buffer_mode_) {
+        const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
+        if (it != fuzzy_sp_arg_buf_off_.end()) {
+            const u32 byte_off = it->second.offset + (plan.shift_bits / 8u);
+            return "rt::frame_wr" + std::to_string(width) + "(frame_buf, " +
+                   hex_compact(byte_off) + ", " + value + ")";
+        }
+    }
     const bool arg64 = plan.arg_width > 32;
     const std::string name =
         "arg" + std::to_string(plan.stack_arg_off / 4u);
@@ -10721,6 +11123,15 @@ ReadResult Lowerer::read_operand(const Operand& operand,
                       "(rt::frame_base() + " + hex_u32(plan.frame_offset) + ")";
         return result;
     }
+    if (frame_buffer_mode_) {
+        const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_off);
+        if (it != fuzzy_sp_arg_buf_off_.end()) {
+            const u32 byte_off = it->second.offset + plan.byte_offset;
+            result.expr = "rt::frame_rd" + std::to_string(width) +
+                          "(frame_buf, " + hex_compact(byte_off) + ")";
+            return result;
+        }
+    }
     const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
     if (plan.byte_offset == 0 && width == 32) {
         result.expr = name;
@@ -10858,6 +11269,16 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         }
     }
     if (plan.kind == MemPlan::Kind::StackParam) {
+        if (frame_buffer_mode_) {
+            const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_off);
+            if (it != fuzzy_sp_arg_buf_off_.end()) {
+                const u32 byte_off = it->second.offset + plan.byte_offset;
+                code += "rt::frame_wr" + std::to_string(width) +
+                        "(frame_buf, " + hex_compact(byte_off) + ", " +
+                        masked(value_expr) + ");\n";
+                return true;
+            }
+        }
         const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
         if (width == 32 && plan.byte_offset == 0) {
             code += name + " = " + value_expr + ";\n";
@@ -19313,12 +19734,23 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     }
                 }
             } else if (plan.kind == MemPlan::Kind::StackParam) {
-                const std::string name =
-                    "arg" + std::to_string(plan.stack_off / 4u);
-                address = "rt::addr32(&" + name + ")";
-                if (plan.byte_offset != 0) {
-                    address = "(" + address + " + " +
-                              hex_u32(plan.byte_offset) + ")";
+                const auto arg_buf_it =
+                    frame_buffer_mode_
+                        ? fuzzy_sp_arg_buf_off_.find(plan.stack_off)
+                        : fuzzy_sp_arg_buf_off_.end();
+                if (arg_buf_it != fuzzy_sp_arg_buf_off_.end()) {
+                    address = "rt::addr32(&frame_buf[" +
+                              hex_compact(arg_buf_it->second.offset +
+                                          plan.byte_offset) +
+                              "])";
+                } else {
+                    const std::string name =
+                        "arg" + std::to_string(plan.stack_off / 4u);
+                    address = "rt::addr32(&" + name + ")";
+                    if (plan.byte_offset != 0) {
+                        address = "(" + address + " + " +
+                                  hex_u32(plan.byte_offset) + ")";
+                    }
                 }
             } else {
                 address = read_address(src.mem);
@@ -20175,8 +20607,22 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
 void Lowerer::emit_body(std::string* body) {
     emit_active_ = true;
     if (frame_buffer_mode_) {
+        const std::uint64_t buf_size =
+            frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
+                                              : frame_bytes_;
         *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
-                 hex_compact(frame_bytes_) + "] = {};\n";
+                 hex_compact(buf_size) + "] = {};\n";
+        for (const auto& [stack_off, slot] : fuzzy_sp_arg_buf_off_) {
+            u32 decl_width = 32;
+            if (!find_declared_stack_param(stack_off, &decl_width)) continue;
+            const u8 emit_bits = decl_width > 32 ? 64u : 32u;
+            if (emit_bits != slot.width_bits) continue;
+            const std::string name = "arg" + std::to_string(stack_off / 4u);
+            *body += kIndent + "rt::frame_wr" +
+                     std::to_string(static_cast<unsigned>(slot.width_bits)) +
+                     "(frame_buf, " + hex_compact(slot.offset) + ", " + name +
+                     ");\n";
+        }
     }
     // Promoted [ebp-d] slots are real C++ locals. Their guest addresses are
     // rt::addr32(&local_<hex>); stack arguments keep their argN parameters.

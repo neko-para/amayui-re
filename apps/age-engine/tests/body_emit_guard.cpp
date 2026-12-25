@@ -18407,6 +18407,107 @@ void guard_esp_slot_mov_to_ebp_local() {
     }
 }
 
+void guard_fuzzy_sp_frame_lowering() {
+    // Case 1: sub esp, 8 + frame_buf + lea [ebp-4] + lea [ebx+8] -> arg0
+    // mirrored in frame_buf tail slot, zero manual spots.
+    {
+        const std::vector<u8> bytes = {
+            0x53,                          // push ebx
+            0x8B, 0xDC,                    // mov ebx, esp
+            0x83, 0xEC, 0x08,              // sub esp, 8
+            0x83, 0xE4, 0xF0,              // and esp, -16
+            0x83, 0xC4, 0x04,              // add esp, 4
+            0x55,                          // push ebp
+            0x8B, 0x6B, 0x04,              // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,        // mov [esp+4], ebp
+            0x8B, 0xEC,                    // mov ebp, esp
+            0x83, 0xEC, 0x10,              // sub esp, 0x10
+            0x8D, 0x45, 0xFC,              // lea eax, [ebp-4]
+            0x8D, 0x4B, 0x08,              // lea ecx, [ebx+8]
+            0x89, 0x01,                    // mov [ecx], eax
+            0x8B, 0x43, 0x08,              // mov eax, [ebx+8]
+            0x8B, 0xE5,                    // mov esp, ebp
+            0x5D,                          // pop ebp
+            0x8B, 0xE3,                    // mov esp, ebx
+            0x5B,                          // pop ebx
+            0xC2, 0x04, 0x00,              // retn 4
+        };
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        facts.fuzzy_sp_aligned = true;
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.ebp_disp = 8;
+        arg0.width_bits = 32;
+        arg0.read = true;
+        arg0.address_taken = true;
+        facts.stack_args.push_back(arg0);
+        BodyAbiResolution abi = make_stack_abi({0});
+        abi.cleanup = CleanupOwner::Callee;
+        abi.ret_imm_bytes = 4;
+        abi.stack_params[0].address_taken = true;
+        const EmitResult res = emit_bytes(bytes, facts, abi);
+        check(res.spots.empty(),
+              "fuzzy-sp frame_buf emit: zero manual spots");
+        check(res.definition.find("frame_buf[0x20]") != std::string::npos,
+              "fuzzy-sp frame_buf emit: frame_buf expanded to 0x20");
+        check(res.definition.find("rt::frame_wr32(frame_buf, 0x10, arg0);") !=
+                  std::string::npos,
+              "fuzzy-sp frame_buf emit: arg0 initialized in tail slot");
+        check(res.definition.find("rt::addr32(&frame_buf[0x10])") !=
+                  std::string::npos,
+              "fuzzy-sp frame_buf emit: lea [ebx+8] uses frame_buf tail slot");
+        check(res.definition.find("rt::frame_rd32(frame_buf, 0x10)") !=
+                  std::string::npos,
+              "fuzzy-sp frame_buf emit: mov [ebx+8] reads frame_buf tail slot");
+        check(res.definition.find("manual_trap") == std::string::npos,
+              "fuzzy-sp frame_buf emit: no manual_trap");
+    }
+    // Case 2: hotpatch + push ecx; push ecx + mov [ebx+8] + ret -> no
+    // push_cross_block / pop_without_push / frame_register_read /
+    // frame_modified.
+    {
+        const std::vector<u8> bytes = {
+            0x8B, 0xFF,                    // mov edi, edi
+            0x53,                          // push ebx
+            0x8B, 0xDC,                    // mov ebx, esp
+            0x51,                          // push ecx
+            0x51,                          // push ecx
+            0x83, 0xE4, 0xF0,              // and esp, -16
+            0x83, 0xC4, 0x04,              // add esp, 4
+            0x55,                          // push ebp
+            0x8B, 0x6B, 0x04,              // mov ebp, [ebx+4]
+            0x89, 0x6C, 0x24, 0x04,        // mov [esp+4], ebp
+            0x8B, 0xEC,                    // mov ebp, esp
+            0x83, 0xEC, 0x10,              // sub esp, 0x10
+            0x8B, 0x43, 0x08,              // mov eax, [ebx+8]
+            0x8B, 0xE5,                    // mov esp, ebp
+            0x5D,                          // pop ebp
+            0x8B, 0xE3,                    // mov esp, ebx
+            0x5B,                          // pop ebx
+            0xC3,                          // ret
+        };
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        facts.fuzzy_sp_aligned = true;
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.ebp_disp = 8;
+        arg0.width_bits = 32;
+        arg0.read = true;
+        facts.stack_args.push_back(arg0);
+        BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult res = emit_bytes(bytes, facts, abi);
+        check(res.spots.empty(),
+              "fuzzy-sp push-ecx emit: zero manual spots");
+        check(!has_spot(res, Reason::PushCrossBlock) &&
+                  !has_spot(res, Reason::PopWithoutPush) &&
+                  !has_spot(res, Reason::FrameRegisterRead) &&
+                  !has_spot(res, Reason::FrameModified),
+              "fuzzy-sp push-ecx emit: no prologue/epilogue traps");
+        check(res.definition.find("eax = arg0;") != std::string::npos,
+              "fuzzy-sp push-ecx emit: reads arg0 directly");
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18527,6 +18628,7 @@ int main() {
     guard_esp_slot_unaligned_sub_esp();
     guard_shrink_wrapped_callee_save_all_paths_agree();
     guard_esp_slot_mov_to_ebp_local();
+    guard_fuzzy_sp_frame_lowering();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

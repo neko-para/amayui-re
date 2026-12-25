@@ -189,8 +189,195 @@ bool is_fs0_write(const DecodedInsn& insn, Gpr32* reg_out) {
 struct FrameInfo {
     BodyFrameKind kind = BodyFrameKind::Unknown;
     bool has_prologue = false;
+    bool fuzzy_sp_aligned = false;
+    std::size_t fuzzy_sp_ebp_setup_index = 0;
     std::size_t prologue_last_index = 0;
 };
+
+bool is_plain_insn(const DecodedInsn& insn) {
+    return !insn.lock && insn.rep == 0 &&
+           insn.seg_override == SegOverride::None;
+}
+
+bool is_contiguous_pair(const DecodedInsn& a, const DecodedInsn& b) {
+    return static_cast<guest_ea>(a.ea + a.length) == b.ea;
+}
+
+bool is_mov_ebx_esp(const DecodedInsn& insn) {
+    if (!is_plain_insn(insn) || insn.op != Op::Mov || insn.operand_count != 2) {
+        return false;
+    }
+    Gpr32 dst = Gpr32::Eax;
+    Gpr32 src = Gpr32::Eax;
+    return is_gpr32(insn.operands[0], &dst) &&
+           is_gpr32(insn.operands[1], &src) && dst == Gpr32::Ebx &&
+           src == Gpr32::Esp;
+}
+
+bool is_mov_esp_ebx(const DecodedInsn& insn) {
+    if (!is_plain_insn(insn) || insn.op != Op::Mov || insn.operand_count != 2) {
+        return false;
+    }
+    Gpr32 dst = Gpr32::Eax;
+    Gpr32 src = Gpr32::Eax;
+    return is_gpr32(insn.operands[0], &dst) &&
+           is_gpr32(insn.operands[1], &src) && dst == Gpr32::Esp &&
+           src == Gpr32::Ebx;
+}
+
+bool is_esp_alu_imm(const DecodedInsn& insn, Op op, u32 expected_imm) {
+    if (!is_plain_insn(insn) || insn.op != op || insn.operand_count != 2) {
+        return false;
+    }
+    Gpr32 dst = Gpr32::Eax;
+    if (!is_gpr32(insn.operands[0], &dst) || dst != Gpr32::Esp ||
+        insn.operands[1].kind != OperandKind::Imm) {
+        return false;
+    }
+    return static_cast<u32>(insn.operands[1].imm) == expected_imm;
+}
+
+bool is_pop_ebx_insn(const DecodedInsn& insn) {
+    if (!is_plain_insn(insn) || insn.op != Op::Pop || insn.operand_count != 1) {
+        return false;
+    }
+    Gpr32 reg = Gpr32::Eax;
+    return is_gpr32(insn.operands[0], &reg) && reg == Gpr32::Ebx;
+}
+
+bool is_bare_ebx_read(const DecodedInsn& insn) {
+    // Check implicit EBX reads (e.g. cmpxchg8b, xlat/xlatb) via the hidden
+    // bits of gpr_read_mask (gpr_read_mask & ~visible_gpr_read_mask).
+    const u8 hidden_read_mask =
+        static_cast<u8>(insn.gpr_read_mask & ~insn.visible_gpr_read_mask);
+    if ((hidden_read_mask & kBitEbx) != 0) return true;
+    if (insn.mnemonic == "cmpxchg8b" || insn.mnemonic == "xlat" ||
+        insn.mnemonic == "xlatb") {
+        return true;
+    }
+    for (u8 k = 0; k < insn.operand_count; ++k) {
+        const Operand& op = insn.operands[k];
+        if (op.kind != OperandKind::Reg || !op.read) continue;
+        if ((op.reg.cls == RegClass::Gpr32 || op.reg.cls == RegClass::Gpr16) &&
+            op.reg.index == static_cast<u8>(Gpr32::Ebx)) {
+            return true;
+        }
+        if (op.reg.cls == RegClass::Gpr8 &&
+            (op.reg.index == 3 || op.reg.index == 7)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool match_fuzzy_sp_prologue(const std::vector<DecodedInsn>& insns,
+                             std::size_t push_index,
+                             std::size_t* ebp_setup_index) {
+    if (push_index + 8 >= insns.size()) return false;
+    const DecodedInsn& k0 = insns[push_index];
+    const DecodedInsn& k1 = insns[push_index + 1];
+    u8 reg = 0;
+    if (!is_plain_insn(k0) || !is_push_reg(k0, &reg) ||
+        reg != static_cast<u8>(Gpr32::Ebx)) {
+        return false;
+    }
+    if (!is_contiguous_pair(k0, k1) || !is_mov_ebx_esp(k1)) return false;
+
+    std::size_t align_index = 0;
+    const std::size_t pad0 = push_index + 2;
+    if (is_esp_alu_imm(insns[pad0], Op::Sub, 8u) &&
+        is_contiguous_pair(k1, insns[pad0])) {
+        align_index = pad0 + 1;
+    } else if (pad0 + 1 < insns.size() &&
+               is_contiguous_pair(k1, insns[pad0]) &&
+               is_contiguous_pair(insns[pad0], insns[pad0 + 1]) &&
+               is_plain_insn(insns[pad0]) && is_push_reg(insns[pad0], &reg) &&
+               reg == static_cast<u8>(Gpr32::Ecx) &&
+               is_plain_insn(insns[pad0 + 1]) &&
+               is_push_reg(insns[pad0 + 1], &reg) &&
+               reg == static_cast<u8>(Gpr32::Ecx)) {
+        align_index = pad0 + 2;
+    } else {
+        return false;
+    }
+    if (align_index + 5 >= insns.size()) return false;
+    if (!is_contiguous_pair(insns[align_index - 1], insns[align_index])) {
+        return false;
+    }
+    for (std::size_t j = 0; j < 5; ++j) {
+        if (!is_contiguous_pair(insns[align_index + j],
+                                insns[align_index + j + 1])) {
+            return false;
+        }
+    }
+    const DecodedInsn& a0 = insns[align_index];
+    const DecodedInsn& a1 = insns[align_index + 1];
+    const DecodedInsn& a2 = insns[align_index + 2];
+    const DecodedInsn& a3 = insns[align_index + 3];
+    const DecodedInsn& a4 = insns[align_index + 4];
+    const DecodedInsn& a5 = insns[align_index + 5];
+
+    if (!is_esp_alu_imm(a0, Op::And, 0xFFFFFFF0u)) return false;
+    if (!is_esp_alu_imm(a1, Op::Add, 4u)) return false;
+    if (!is_plain_insn(a2) || !is_push_ebp(a2)) return false;
+    // mov ebp, [ebx+4]
+    if (!is_plain_insn(a3) || a3.op != Op::Mov || a3.operand_count != 2 ||
+        a3.operands[0].kind != OperandKind::Reg ||
+        a3.operands[0].reg.cls != RegClass::Gpr32 ||
+        a3.operands[0].reg.index != static_cast<u8>(Gpr32::Ebp) ||
+        a3.operands[0].width_bits != 32 ||
+        a3.operands[1].kind != OperandKind::Mem ||
+        a3.operands[1].width_bits != 32 ||
+        !a3.operands[1].mem.has_base ||
+        a3.operands[1].mem.base.cls != RegClass::Gpr32 ||
+        a3.operands[1].mem.base.index != static_cast<u8>(Gpr32::Ebx) ||
+        a3.operands[1].mem.has_index || a3.operands[1].mem.disp != 4) {
+        return false;
+    }
+    // mov [esp+4], ebp
+    if (!is_plain_insn(a4) || a4.op != Op::Mov || a4.operand_count != 2 ||
+        a4.operands[0].kind != OperandKind::Mem ||
+        a4.operands[0].width_bits != 32 ||
+        !a4.operands[0].mem.has_base ||
+        a4.operands[0].mem.base.cls != RegClass::Gpr32 ||
+        a4.operands[0].mem.base.index != static_cast<u8>(Gpr32::Esp) ||
+        a4.operands[0].mem.has_index || a4.operands[0].mem.disp != 4 ||
+        a4.operands[1].kind != OperandKind::Reg ||
+        a4.operands[1].reg.cls != RegClass::Gpr32 ||
+        a4.operands[1].reg.index != static_cast<u8>(Gpr32::Ebp) ||
+        a4.operands[1].width_bits != 32) {
+        return false;
+    }
+    if (!is_plain_insn(a5) || !is_mov_ebp_esp(a5)) return false;
+
+    const std::size_t setup_idx = align_index + 5;
+    // Body safety constraint: EBX is the entry frame pointer throughout the
+    // function body. No write to EBX/BX/BL/BH and no bare EBX read may appear
+    // after `mov ebp, esp`, except the epilogue `pop ebx` right after
+    // `mov esp, ebx` and right before `ret [imm]`.
+    for (std::size_t j = setup_idx + 1; j < insns.size(); ++j) {
+        const DecodedInsn& insn = insns[j];
+        if (is_pop_ebx_insn(insn) && j > setup_idx + 1 &&
+            j + 1 < insns.size() &&
+            is_mov_esp_ebx(insns[j - 1]) &&
+            is_contiguous_pair(insns[j - 1], insn) &&
+            is_contiguous_pair(insn, insns[j + 1]) &&
+            insns[j + 1].op == Op::Ret) {
+            continue;
+        }
+        if (is_mov_esp_ebx(insn) && j + 2 < insns.size() &&
+            is_pop_ebx_insn(insns[j + 1]) &&
+            is_contiguous_pair(insn, insns[j + 1]) &&
+            is_contiguous_pair(insns[j + 1], insns[j + 2]) &&
+            insns[j + 2].op == Op::Ret) {
+            continue;
+        }
+        if ((insn.gpr_write_mask & kBitEbx) != 0) return false;
+        if (is_bare_ebx_read(insn)) return false;
+    }
+    if (ebp_setup_index != nullptr) *ebp_setup_index = setup_idx;
+    return true;
+}
 
 // Mirrors the decode-only standard/EH prologue recognition used by the
 // skeleton-lite measurement: only the prologue shape is needed here, not a
@@ -248,6 +435,33 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
         info.kind = BodyFrameKind::EhEbp;
         info.has_prologue = true;
         info.prologue_last_index = 2;
+        return info;
+    }
+    std::size_t fuzzy_ebp_setup = 0;
+    if ((!hotpatch || is_contiguous_pair(insns[0], insns[1])) &&
+        match_fuzzy_sp_prologue(insns, push_index, &fuzzy_ebp_setup)) {
+        std::size_t last = fuzzy_ebp_setup;
+        for (std::size_t index = fuzzy_ebp_setup + 1; index < insns.size();
+             ++index) {
+            const DecodedInsn& insn = insns[index];
+            if (is_sub_esp_imm(insn)) {
+                last = index;
+                continue;
+            }
+            u8 reg = 0;
+            if (insn.op == Op::Push && is_push_reg(insn, &reg) &&
+                (reg == static_cast<u8>(Gpr32::Esi) ||
+                 reg == static_cast<u8>(Gpr32::Edi))) {
+                last = index;
+                continue;
+            }
+            break;
+        }
+        info.kind = BodyFrameKind::StandardEbp;
+        info.has_prologue = true;
+        info.fuzzy_sp_aligned = true;
+        info.fuzzy_sp_ebp_setup_index = fuzzy_ebp_setup;
+        info.prologue_last_index = last;
         return info;
     }
     if (insns.size() < push_index + 2 ||
@@ -912,6 +1126,7 @@ bool scan_body_function(
     facts.frame_recognized =
         frame.kind == BodyFrameKind::StandardEbp ||
         frame.kind == BodyFrameKind::EhEbp;
+    facts.fuzzy_sp_aligned = frame.fuzzy_sp_aligned;
     facts.decode_failed = decode_failures != 0;
     facts.decode_failures = decode_failures;
     facts.decoded_insns = static_cast<u32>(insns.size());
@@ -1408,7 +1623,10 @@ bool scan_body_function(
                 continue;
             }
             if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
-                  mem.base.index == static_cast<u8>(Gpr32::Ebp))) {
+                  (mem.base.index == static_cast<u8>(Gpr32::Ebp) ||
+                   (frame.fuzzy_sp_aligned &&
+                    i > frame.fuzzy_sp_ebp_setup_index &&
+                    mem.base.index == static_cast<u8>(Gpr32::Ebx))))) {
                 continue;
             }
             if (mem.has_index) {
@@ -1482,6 +1700,16 @@ bool scan_body_function(
         }
         full32_def &= static_cast<u8>(~noop_bits);
         full32_def_masks[i] = full32_def;
+
+        if (frame.fuzzy_sp_aligned && i <= frame.fuzzy_sp_ebp_setup_index) {
+            // Exclude prologue `push ebx`, `mov ebx, esp`, and CRT dummy
+            // `push ecx; push ecx` alignment slots from live-in parameter
+            // inference.
+            read_mask &= static_cast<u8>(~(kBitEbx | kBitEcx));
+            if (is_mov_ebx_esp(insn)) {
+                write_mask |= kBitEbx;
+            }
+        }
 
         if (insn.op == Op::Push && insn.operand_count == 1) {
             Gpr32 reg = Gpr32::Eax;
