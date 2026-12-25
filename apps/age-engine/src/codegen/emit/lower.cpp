@@ -19733,11 +19733,8 @@ EmitResult Lowerer::run() {
     if (frame_usage.uses_frame) {
         std::uint64_t bytes = frame_bytes_;
         if (bytes < 16u) bytes = 16u;
-        if (bytes > kMaxFrameBytes) {
-            return make_whole(
-                Reason::FrameModified,
-                "frame size " + hex_compact(bytes) + " exceeds 64 KiB cap",
-                insns_.size());
+        if (frame_usage.frame_bytes > bytes) {
+            bytes = frame_usage.frame_bytes;
         }
         frame_usage.frame_bytes = static_cast<u32>(bytes);
     }
@@ -19868,8 +19865,26 @@ EmitResult Lowerer::run() {
     }
     text += signature_ + "\n{\n";
     if (frame_usage.uses_frame) {
-        text += kIndent + "rt::FrameScope frame_scope(" +
-                hex_u32(frame_usage.frame_bytes) + ");\n";
+        if (frame_usage.frame_bytes <= kMaxFrameBytes) {
+            const u32 buf_bytes =
+                frame_buffer_mode_ ? frame_bytes_ : frame_usage.frame_bytes;
+            const std::string buf_lit = hex_compact(buf_bytes);
+            if (!frame_buffer_mode_) {
+                text += kIndent + "alignas(16) std::uint8_t frame_buf[" +
+                        buf_lit + "] = {};\n";
+            }
+            const std::string kFrameBase = "rt::frame_base()";
+            const std::string replacement =
+                "rt::addr32(frame_buf + " + buf_lit + ")";
+            std::size_t pos = 0;
+            while ((pos = body.find(kFrameBase, pos)) != std::string::npos) {
+                body.replace(pos, kFrameBase.size(), replacement);
+                pos += replacement.size();
+            }
+        } else {
+            text += kIndent + "rt::FrameScope frame_scope(" +
+                    hex_u32(frame_usage.frame_bytes) + ");\n";
+        }
     }
     text += body;
     text += "}\n\n";

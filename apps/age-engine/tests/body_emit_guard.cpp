@@ -10417,7 +10417,7 @@ void guard_gs_cookie_pairing() {
         check(r.definition.find("guest_fn_00401100(") !=
                   std::string::npos,
               "gs cookie negative no prologue: call stays lowered");
-        check(r.definition.find("rt::frame_base()") != std::string::npos,
+        check(r.definition.find("rt::addr32(frame_buf + ") != std::string::npos,
               "gs cookie negative no prologue: xor ecx,ebp stays lowered");
         remember("gs cookie negative no prologue", r.definition);
     }
@@ -11517,7 +11517,7 @@ void guard_frame_scope_emission() {
             std_facts, abi);
         require_no_manual(r, "frame scope -0x10");
         const std::size_t scope = r.definition.find(
-            "rt::FrameScope frame_scope(0x00000010u);");
+            "alignas(16) std::uint8_t frame_buf[0x10] = {};");
         check(scope != std::string::npos,
               "frame scope -0x10: aligned literal 0x10");
         const std::size_t brace = r.definition.find("{\n");
@@ -11529,7 +11529,7 @@ void guard_frame_scope_emission() {
         check(scope < eax && eax < label,
               "frame scope -0x10: before register declarations and labels");
         check(r.definition.find(
-                  "rt::rd32(rt::frame_base() + 0xfffffff0u)") !=
+                  "rt::rd32(rt::addr32(frame_buf + 0x10) + 0xfffffff0u)") !=
                   std::string::npos,
               "frame scope -0x10: frame local read emitted");
         remember("frame scope -0x10", r.definition);
@@ -11540,7 +11540,7 @@ void guard_frame_scope_emission() {
                       0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x20");
-        check(r.definition.find("rt::FrameScope frame_scope(0x00000020u);") !=
+        check(r.definition.find("alignas(16) std::uint8_t frame_buf[0x20] = {};") !=
                   std::string::npos,
               "frame scope -0x20: aligned literal 0x20");
         remember("frame scope -0x20", r.definition);
@@ -11551,11 +11551,11 @@ void guard_frame_scope_emission() {
                       0xFE, 0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x2 byte");
-        check(r.definition.find("rt::FrameScope frame_scope(0x00000010u);") !=
+        check(r.definition.find("alignas(16) std::uint8_t frame_buf[0x10] = {};") !=
                   std::string::npos,
               "frame scope -0x2 byte: rounds up to 0x10");
         check(r.definition.find(
-                  "rt::rd8(rt::frame_base() + 0xfffffffeu)") !=
+                  "rt::rd8(rt::addr32(frame_buf + 0x10) + 0xfffffffeu)") !=
                   std::string::npos,
               "frame scope -0x2 byte: byte frame local read emitted");
         remember("frame scope -0x2 byte", r.definition);
@@ -11566,7 +11566,7 @@ void guard_frame_scope_emission() {
                       0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x21");
-        check(r.definition.find("rt::FrameScope frame_scope(0x00000030u);") !=
+        check(r.definition.find("alignas(16) std::uint8_t frame_buf[0x30] = {};") !=
                   std::string::npos,
               "frame scope -0x21: rounds up to 0x30");
         remember("frame scope -0x21", r.definition);
@@ -11576,12 +11576,24 @@ void guard_frame_scope_emission() {
             bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope EBP read");
-        check(r.definition.find("rt::FrameScope frame_scope(0x00000010u);") !=
+        check(r.definition.find("alignas(16) std::uint8_t frame_buf[0x10] = {};") !=
                   std::string::npos,
               "frame scope EBP read: minimum 0x10 frame");
-        check(r.definition.find("rt::frame_base()") != std::string::npos,
+        check(r.definition.find("rt::addr32(frame_buf + 0x10)") != std::string::npos,
               "frame scope EBP read: frame_base emitted");
         remember("frame scope EBP read", r.definition);
+    }
+    {
+        // > 64 KiB frame fallback: mov eax, ebp; mov eax, [ebp - 0x10004]; leave; ret
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0x8B, 0x85, 0xFC,
+                      0xFF, 0xFE, 0xFF, 0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope >64KiB fallback");
+        check(r.definition.find("rt::FrameScope frame_scope(0x00010010u);") !=
+                  std::string::npos,
+              "frame scope >64KiB fallback: FrameScope emitted");
+        remember("frame scope >64KiB fallback", r.definition);
     }
     {
         const EmitResult r = emit_bytes(
@@ -11666,11 +11678,11 @@ void guard_frame_buffer_layout() {
                       0x8B, 0x4D, 0xF0, 0xC9, 0xC3}),
             facts, abi);
         require_no_manual(r, "frame buffer g3");
-        check(has(r, "rt::FrameScope frame_scope(0x00000040u);"),
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x40] = {};"),
               "frame buffer g3: FrameScope size is P=0x40");
-        check(has(r, "rt::rd32(rt::frame_base() + 0xfffffff0u)"),
+        check(has(r, "rt::rd32(rt::addr32(frame_buf + 0x40) + 0xfffffff0u)"),
               "frame buffer g3: FrameScope local read emitted");
-        check(r.definition.find("frame_buf") == std::string::npos,
+        check(r.definition.find("FrameScope") == std::string::npos,
               "frame buffer g3: no frame_buf on the non-clean path");
         remember("frame buffer g3", r.definition);
     }
@@ -12025,7 +12037,7 @@ void guard_frame_indexed_buffer() {
             facts, abi);
         check(has_spot_at(r, kEntry + 8, Reason::FrameIndexed),
               "frame indexed non-clean: stays FrameIndexed");
-        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+        check(!has(r, "FrameScope") && !has(r, "frame_indexed_offset"),
               "frame indexed non-clean: no frame_buf / helper");
         remember("frame indexed non-clean manual", r.definition);
     }
@@ -12438,7 +12450,7 @@ void guard_frame_indexed_lea() {
             facts, abi);
         check(has_spot_at(r, kEntry + 8, Reason::ArgAddressTaken),
               "frame indexed lea non-clean: stays ArgAddressTaken");
-        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+        check(!has(r, "FrameScope") && !has(r, "frame_indexed_offset"),
               "frame indexed lea non-clean: no frame_buf / helper");
         remember("frame indexed lea non-clean manual", r.definition);
     }
@@ -15478,8 +15490,8 @@ void guard_mmx_ops() {
                           0x0F, 0x6F, 0x45, 0xF8, 0xC9, 0xC3}),
                 standard, frame_abi);
             require_no_manual(r, "mmx movq frame_base fallback");
-            check(has(r, "rt::rd32(rt::frame_base() + 0xfffffff8u)") &&
-                      has(r, "rt::rd32((rt::frame_base() + 0xfffffff8u) + 4u)"),
+            check(has(r, "rt::rd32(rt::addr32(frame_buf + 0x10) + 0xfffffff8u)") &&
+                      has(r, "rt::rd32((rt::addr32(frame_buf + 0x10) + 0xfffffff8u) + 4u)"),
                   "mmx movq frame_base fallback: two 32-bit frame reads");
             remember("mmx movq frame_base fallback", r.definition);
         }
@@ -17402,7 +17414,7 @@ void guard_esp_alias_and_save_search_esp_delta() {
         idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
         const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
         check(res.status == EmitStatus::EmittedAuto &&
-                  res.definition.find("rt::frame_base()") != std::string::npos,
+                  res.definition.find("rt::addr32(frame_buf + ") != std::string::npos,
               "esp slot addr: mov ecx, esp passed to thiscall lowers via frame_base");
     }
 
@@ -17437,7 +17449,7 @@ void guard_esp_alias_and_save_search_esp_delta() {
         const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
         check(res.status != EmitStatus::ManualFunction &&
                   !has_spot(res, Reason::FrameRegisterRead) &&
-                  res.definition.find("rt::frame_base()") != std::string::npos,
+                  res.definition.find("rt::addr32(frame_buf + ") != std::string::npos,
               "esp slot addr: sub esp, 10h; mov eax, esp; push eax; call lowers without frame_register_read");
     }
 
@@ -17461,7 +17473,7 @@ void guard_esp_alias_and_save_search_esp_delta() {
         idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
         const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
         check(res.status == EmitStatus::EmittedAuto &&
-                  res.definition.find("rt::frame_base()") != std::string::npos,
+                  res.definition.find("rt::addr32(frame_buf + ") != std::string::npos,
               "esp slot addr: sub esp, 1Ch; mov ecx, esp; call thiscall lowers without frame_register_read");
     }
 
