@@ -17881,6 +17881,75 @@ void guard_esp_slot_multi_and_placement_new() {
     }
 }
 
+void guard_esp_slot_cross_block() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    constexpr guest_ea kCallee4 = 0x00450200u;
+    BodyAbiResolution c_abi = make_abi();
+    c_abi.cleanup = CleanupOwner::Callee;
+    c_abi.ret_imm_bytes = 16;
+    for (std::size_t k = 0; k < 4; ++k) {
+        const u32 off = static_cast<u32>(k * 4);
+        BodyStackArg arg{};
+        arg.stack_off = off;
+        arg.width_bits = 32;
+        c_abi.stack_params.push_back(arg);
+        c_abi.stack_offsets.push_back(off);
+    }
+    EmitAbiEntry e{};
+    e.ea = kCallee4;
+    e.symbol = "callee_4";
+    e.abi = &c_abi;
+    std::vector<EmitAbiEntry> abis{e};
+    EmitIndex index{abis};
+
+    const std::int32_t call_rel =
+        static_cast<std::int32_t>(kCallee4 - (kEntry + 18));
+    std::vector<u8> code = {
+        0x55, 0x89, 0xE5,                   // push ebp; mov ebp, esp
+        0x83, 0xEC, 0x10,                   // sub esp, 0x10
+        0x83, 0xF8, 0x00,                   // cmp eax, 0
+        0x74, 0x00,                         // je L1 (+0)
+        0x89, 0xE0,                         // L1: mov eax, esp
+        0xE8,                               // call callee_4
+        static_cast<u8>(call_rel & 0xFF),
+        static_cast<u8>((call_rel >> 8) & 0xFF),
+        static_cast<u8>((call_rel >> 16) & 0xFF),
+        static_cast<u8>((call_rel >> 24) & 0xFF),
+        0xC9, 0xC3,                         // leave; ret
+    };
+    const EmitResult res = emit_bytes(code, facts, abi, &index);
+    check(res.status == EmitStatus::EmittedAuto,
+          "esp_slot_cross_block: emitted auto");
+    check(res.spots.empty(), "esp_slot_cross_block: no manual spots");
+}
+
+void guard_dyn_alloca_cross_jump() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    constexpr guest_ea kProbe = 0x004EEB20u;
+    const std::int32_t call_rel =
+        static_cast<std::int32_t>(kProbe - (kEntry + 13));
+    std::vector<u8> code = {
+        0x55, 0x89, 0xE5,                   // push ebp; mov ebp, esp
+        0xB8, 0x20, 0x00, 0x00, 0x00,       // mov eax, 0x20
+        0xE8,                               // call __alloca_probe_16
+        static_cast<u8>(call_rel & 0xFF),
+        static_cast<u8>((call_rel >> 8) & 0xFF),
+        static_cast<u8>((call_rel >> 16) & 0xFF),
+        static_cast<u8>((call_rel >> 24) & 0xFF),
+        0xEB, 0x00,                         // jmp L1 (+0)
+        0x89, 0xE7,                         // L1: mov edi, esp
+        0xC9, 0xC3,                         // leave; ret
+    };
+    const EmitResult res = emit_bytes(code, facts, abi);
+    check(res.status == EmitStatus::EmittedAuto,
+          "dyn_alloca_cross_jump: emitted auto");
+    check(res.spots.empty(), "dyn_alloca_cross_jump: no manual spots");
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17993,6 +18062,8 @@ int main() {
     guard_save_push_before_live_typed_call();
     guard_alloca_probe_lowering();
     guard_esp_slot_multi_and_placement_new();
+    guard_esp_slot_cross_block();
+    guard_dyn_alloca_cross_jump();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

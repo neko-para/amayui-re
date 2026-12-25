@@ -2565,6 +2565,13 @@ private:
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_sub_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_mov_;
     std::unordered_map<std::size_t, bool> dyn_esp_read_insns_;
+    struct ActiveEspAlloc {
+        std::size_t alloc_index = kNpos;
+        std::size_t push_after = 0;
+        bool operator==(const ActiveEspAlloc&) const = default;
+    };
+    std::vector<std::vector<ActiveEspAlloc>> esp_alloc_in_;
+    std::vector<std::vector<ActiveEspAlloc>> esp_alloc_out_;
     struct CallEspSlotFeed {
         std::size_t alloc_index = kNpos;
         std::size_t push_after_sub = 0;
@@ -6427,50 +6434,96 @@ void Lowerer::analyze_esp_slot_addrs() {
     esp_slot_by_mov_.clear();
     dyn_esp_read_insns_.clear();
     if (uses_dyn_alloca_16_) {
-        bool in_dyn_esp_block = false;
-        for (std::size_t i = 0; i < insns_.size(); ++i) {
-            const DecodedInsn& insn = insns_[i];
-            if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
-                insn.branch_target && *insn.branch_target == kAllocaProbe16Ea) {
-                in_dyn_esp_block = true;
-                continue;
-            }
-            if (!in_dyn_esp_block) continue;
-            if (insn.op == Op::Mov && insn.operand_count == 2 &&
-                insn.operands[1].kind == OperandKind::Reg &&
-                insn.operands[1].reg.cls == RegClass::Gpr32 &&
-                insn.operands[1].reg.index == 4) {
-                const Operand& dst = insn.operands[0];
-                if (dst.kind == OperandKind::Reg &&
-                    dst.reg.cls == RegClass::Gpr32 &&
-                    dst.reg.index != 4) {
-                    dyn_esp_read_insns_[i] = true;
+        const auto simulate_dyn_block = [&](std::size_t b, bool in_active,
+                                            bool record_reads) -> bool {
+            bool active = in_active;
+            for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+                const DecodedInsn& insn = insns_[i];
+                if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
+                    insn.branch_target &&
+                    *insn.branch_target == kAllocaProbe16Ea) {
+                    active = true;
                     continue;
                 }
-                if (dst.kind == OperandKind::Mem && dst.mem.has_base &&
-                    dst.mem.base.cls == RegClass::Gpr32 &&
-                    dst.mem.base.index == 5 && !dst.mem.has_index &&
-                    dst.mem.disp < 0 && dst.width_bits == 32) {
-                    dyn_esp_read_insns_[i] = true;
-                    continue;
+                if (!active) continue;
+                if (insn.op == Op::Mov && insn.operand_count == 2 &&
+                    insn.operands[1].kind == OperandKind::Reg &&
+                    insn.operands[1].reg.cls == RegClass::Gpr32 &&
+                    insn.operands[1].reg.index == 4) {
+                    const Operand& dst = insn.operands[0];
+                    if (dst.kind == OperandKind::Reg &&
+                        dst.reg.cls == RegClass::Gpr32 &&
+                        dst.reg.index != 4) {
+                        if (record_reads) dyn_esp_read_insns_[i] = true;
+                        continue;
+                    }
+                    if (dst.kind == OperandKind::Mem && dst.mem.has_base &&
+                        dst.mem.base.cls == RegClass::Gpr32 &&
+                        dst.mem.base.index == 5 && !dst.mem.has_index &&
+                        dst.mem.disp < 0 && dst.width_bits == 32) {
+                        if (record_reads) dyn_esp_read_insns_[i] = true;
+                        continue;
+                    }
+                }
+                bool writes_esp = false;
+                for (u8 k = 0; k < insn.operand_count; ++k) {
+                    if (insn.operands[k].kind == OperandKind::Reg &&
+                        insn.operands[k].write &&
+                        insn.operands[k].reg.index == 4) {
+                        writes_esp = true;
+                        break;
+                    }
+                }
+                if (writes_esp || insn.op == Op::Push || insn.op == Op::Pop ||
+                    insn.op == Op::Leave || insn.op == Op::Ret ||
+                    insn.op == Op::Call) {
+                    active = false;
                 }
             }
-            bool writes_esp = false;
-            for (u8 k = 0; k < insn.operand_count; ++k) {
-                if (insn.operands[k].kind == OperandKind::Reg &&
-                    insn.operands[k].write &&
-                    insn.operands[k].reg.index == 4) {
-                    writes_esp = true;
-                    break;
+            return active;
+        };
+        std::vector<bool> dyn_in(blocks_.size(), false);
+        std::vector<bool> dyn_out(blocks_.size(), false);
+        bool dyn_changed = true;
+        std::size_t dyn_iter = 0;
+        while (dyn_changed && dyn_iter++ < 64) {
+            dyn_changed = false;
+            for (std::size_t b = 0; b < blocks_.size(); ++b) {
+                if (!blocks_[b].reachable) continue;
+                bool in_active = false;
+                if (b != entry_block_) {
+                    bool any = false;
+                    in_active = true;
+                    for (const std::size_t p : block_preds_[b]) {
+                        if (!blocks_[p].reachable) continue;
+                        any = true;
+                        if (!dyn_out[p]) {
+                            in_active = false;
+                            break;
+                        }
+                    }
+                    if (!any) in_active = false;
                 }
-            }
-            if (writes_esp || insn.flow != FlowClass::None ||
-                insn.op == Op::Push || insn.op == Op::Pop ||
-                insn.op == Op::Leave || insn.op == Op::Ret) {
-                in_dyn_esp_block = false;
+                const bool out_active = simulate_dyn_block(b, in_active, false);
+                if (in_active != dyn_in[b] || out_active != dyn_out[b]) {
+                    dyn_in[b] = in_active;
+                    dyn_out[b] = out_active;
+                    dyn_changed = true;
+                }
             }
         }
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
+            if (!blocks_[b].reachable) continue;
+            simulate_dyn_block(b, dyn_in[b], true);
+        }
     }
+
+    struct CandAlloc {
+        std::size_t sub_index = kNpos;
+        u32 bytes = 0;
+    };
+    std::vector<CandAlloc> cands;
+    std::unordered_map<std::size_t, std::size_t> cand_by_sub;
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         if (!blocks_[b].reachable) continue;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
@@ -6483,52 +6536,127 @@ void Lowerer::analyze_esp_slot_addrs() {
             }
             const std::int64_t delta = esp_imm_delta(sub);
             if (delta <= 0 || (delta % 4) != 0 || delta > 4 * 256) continue;
-            const u32 bytes = static_cast<u32>(delta);
-            std::vector<std::size_t> mov_indices;
-            for (std::size_t j = i + 1; j < blocks_[b].end; ++j) {
-                const DecodedInsn& d = insns_[j];
-                if (d.op == Op::Mov && d.operand_count == 2 && !d.lock &&
-                    d.rep == 0 && d.seg_override == SegOverride::None &&
-                    d.operands[0].kind == OperandKind::Reg &&
-                    d.operands[0].reg.cls == RegClass::Gpr32 &&
-                    d.operands[0].reg.index != 4 &&
-                    d.operands[0].reg.index != 5 &&
-                    d.operands[1].kind == OperandKind::Reg &&
-                    d.operands[1].reg.cls == RegClass::Gpr32 &&
-                    d.operands[1].reg.index == 4) {
-                    mov_indices.push_back(j);
-                    continue;
+            const std::size_t cand_idx = cands.size();
+            cands.push_back({i, static_cast<u32>(delta)});
+            cand_by_sub[i] = cand_idx;
+        }
+    }
+    if (cands.empty()) return;
+
+    std::vector<std::vector<ActiveEspAlloc>> cand_in(blocks_.size());
+    std::vector<std::vector<ActiveEspAlloc>> cand_out(blocks_.size());
+    std::unordered_map<std::size_t, std::size_t> mov_to_cand;
+    const auto simulate_cand_block = [&](std::size_t b,
+                                         const std::vector<ActiveEspAlloc>& in,
+                                         bool record_movs) {
+        std::vector<ActiveEspAlloc> active = in;
+        for (std::size_t j = blocks_[b].begin; j < blocks_[b].end; ++j) {
+            const auto sub_it = cand_by_sub.find(j);
+            if (sub_it != cand_by_sub.end()) {
+                active.push_back({sub_it->second, 0});
+                continue;
+            }
+            const DecodedInsn& d = insns_[j];
+            if (d.op == Op::Mov && d.operand_count == 2 && !d.lock &&
+                d.rep == 0 && d.seg_override == SegOverride::None &&
+                d.operands[0].kind == OperandKind::Reg &&
+                d.operands[0].reg.cls == RegClass::Gpr32 &&
+                d.operands[0].reg.index != 4 &&
+                d.operands[0].reg.index != 5 &&
+                d.operands[1].kind == OperandKind::Reg &&
+                d.operands[1].reg.cls == RegClass::Gpr32 &&
+                d.operands[1].reg.index == 4) {
+                if (record_movs && !active.empty() &&
+                    active.back().push_after == 0) {
+                    mov_to_cand[j] = active.back().alloc_index;
                 }
-                if (d.op == Op::Push || d.op == Op::Pop || d.op == Op::Call ||
-                    d.op == Op::Leave || is_sub_add_esp_imm(d) ||
-                    is_mov_esp_ebp(d) || is_mov_ebp_esp(d) ||
-                    is_unmodeled_stack_effect(d)) {
+                continue;
+            }
+            if (d.op == Op::Push) {
+                if (!active.empty()) ++active.back().push_after;
+                continue;
+            }
+            if (d.op == Op::Pop) {
+                if (!active.empty()) {
+                    if (active.back().push_after > 0) {
+                        --active.back().push_after;
+                    } else {
+                        active.clear();
+                    }
+                }
+                continue;
+            }
+            if (d.op == Op::Call || d.op == Op::Leave ||
+                is_sub_add_esp_imm(d) || is_mov_esp_ebp(d) ||
+                is_mov_ebp_esp(d) || is_unmodeled_stack_effect(d)) {
+                active.clear();
+                continue;
+            }
+            bool writes_esp = false;
+            for (u8 k = 0; k < d.operand_count; ++k) {
+                const Operand& op = d.operands[k];
+                if (op.kind == OperandKind::Reg &&
+                    (op.reg.cls == RegClass::Gpr32 ||
+                     op.reg.cls == RegClass::Gpr16) &&
+                    op.reg.index == 4 && op.write) {
+                    writes_esp = true;
                     break;
                 }
-                bool writes_esp = false;
-                for (u8 k = 0; k < d.operand_count; ++k) {
-                    const Operand& op = d.operands[k];
-                    if (op.kind == OperandKind::Reg &&
-                        (op.reg.cls == RegClass::Gpr32 ||
-                         op.reg.cls == RegClass::Gpr16) &&
-                        op.reg.index == 4 && op.write) {
-                        writes_esp = true;
+            }
+            if (writes_esp) active.clear();
+        }
+        return active;
+    };
+    bool cand_changed = true;
+    std::size_t cand_iter = 0;
+    while (cand_changed && cand_iter++ < 64) {
+        cand_changed = false;
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
+            if (!blocks_[b].reachable) continue;
+            std::vector<ActiveEspAlloc> in;
+            if (b != entry_block_) {
+                bool any = false;
+                bool same = true;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (!any) {
+                        in = cand_out[p];
+                        any = true;
+                    } else if (cand_out[p] != in) {
+                        same = false;
                         break;
                     }
                 }
-                if (writes_esp) break;
+                if (!any || !same) in.clear();
             }
-            if (mov_indices.empty()) continue;
-            const std::size_t alloc_idx = esp_slot_allocs_.size();
-            EspSlotAlloc alloc;
-            alloc.sub_index = i;
-            alloc.bytes = bytes;
-            esp_slot_allocs_.push_back(alloc);
-            esp_slot_by_sub_[i] = alloc_idx;
-            for (const std::size_t mov_idx : mov_indices) {
-                esp_slot_by_mov_[mov_idx] = alloc_idx;
+            const std::vector<ActiveEspAlloc> out =
+                simulate_cand_block(b, in, false);
+            if (in != cand_in[b] || out != cand_out[b]) {
+                cand_in[b] = std::move(in);
+                cand_out[b] = out;
+                cand_changed = true;
             }
         }
+    }
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (!blocks_[b].reachable) continue;
+        simulate_cand_block(b, cand_in[b], true);
+    }
+    std::unordered_map<std::size_t, std::size_t> cand_to_final;
+    for (const auto& kv : mov_to_cand) {
+        const std::size_t mov_idx = kv.first;
+        const std::size_t cand_idx = kv.second;
+        auto it = cand_to_final.find(cand_idx);
+        if (it == cand_to_final.end()) {
+            const std::size_t alloc_idx = esp_slot_allocs_.size();
+            EspSlotAlloc alloc;
+            alloc.sub_index = cands[cand_idx].sub_index;
+            alloc.bytes = cands[cand_idx].bytes;
+            esp_slot_allocs_.push_back(alloc);
+            esp_slot_by_sub_[alloc.sub_index] = alloc_idx;
+            it = cand_to_final.emplace(cand_idx, alloc_idx).first;
+        }
+        esp_slot_by_mov_[mov_idx] = it->second;
     }
 }
 
@@ -13143,6 +13271,8 @@ void Lowerer::compute_push_usage() {
             }
             return in;
         };
+        esp_alloc_in_.assign(count, {});
+        esp_alloc_out_.assign(count, {});
         // Simulate one block's pending/cleanup evolution. This mirrors the
         // emission-time pass below but records no side effects.
         const auto simulate_cleanup =
@@ -13150,11 +13280,24 @@ void Lowerer::compute_push_usage() {
                 const std::vector<CleanupSlot>& in) {
                 std::vector<CleanupSlot> cleanup = in;
                 std::vector<PendingRef> pending = pending_in_[b];
-                struct ActiveEspAlloc {
-                    std::size_t alloc_index = kNpos;
-                    std::size_t push_after = 0;
-                };
-                std::vector<ActiveEspAlloc> active_esp_allocs;
+                std::vector<ActiveEspAlloc> esp_in;
+                if (b != entry_block_) {
+                    bool any = false;
+                    bool same = true;
+                    for (const std::size_t p : block_preds_[b]) {
+                        if (!blocks_[p].reachable) continue;
+                        if (!any) {
+                            esp_in = esp_alloc_out_[p];
+                            any = true;
+                        } else if (esp_alloc_out_[p] != esp_in) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    if (!any || !same) esp_in.clear();
+                }
+                esp_alloc_in_[b] = esp_in;
+                std::vector<ActiveEspAlloc> active_esp_allocs = esp_in;
                 for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
                      ++i) {
                     if (states_[i].structural) {
@@ -13372,6 +13515,7 @@ void Lowerer::compute_push_usage() {
                     }
                 }
                 if (cleanup.size() > 256) cleanup.clear();
+                esp_alloc_out_[b] = active_esp_allocs;
                 return cleanup;
             };
         bool cleanup_changed = true;
