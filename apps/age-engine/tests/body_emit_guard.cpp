@@ -17552,6 +17552,67 @@ void guard_zero_slot_st0_surplus() {
     remember("zero-slot st0 surplus", r.definition);
 }
 
+void guard_delayed_save_with_arg_push() {
+    // Delayed callee-saved `push edi` followed by an argument `push edi`
+    // before a callee-cleanup call, then `pop edi` restore.
+    const guest_ea callee_ea = 0x00402000u;
+    std::vector<u8> bytes;
+    auto emit_u8 = [&](u8 v) { bytes.push_back(v); };
+    auto emit_i32 = [&](std::int32_t v) {
+        const u32 u = static_cast<u32>(v);
+        bytes.push_back(static_cast<u8>(u & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 8) & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 16) & 0xFFu));
+        bytes.push_back(static_cast<u8>((u >> 24) & 0xFFu));
+    };
+    emit_u8(0x53u);                                  // push ebx
+    emit_u8(0x56u);                                  // push esi
+    emit_u8(0x85u); emit_u8(0xC9u);                  // test ecx, ecx
+    emit_u8(0x74u); emit_u8(0x02u);                  // jz +2
+    emit_u8(0x8Bu); emit_u8(0xF1u);                  // mov esi, ecx
+    emit_u8(0x57u);                                  // push edi (delayed save)
+    emit_u8(0x57u);                                  // push edi (arg push)
+    emit_u8(0x8Bu); emit_u8(0xCEu);                  // mov ecx, esi
+    emit_u8(0xE8u);                                  // call callee_ea
+    const guest_ea call_next_ea =
+        kEntry + static_cast<guest_ea>(bytes.size() + 4);
+    emit_i32(static_cast<std::int32_t>(callee_ea - call_next_ea));
+    emit_u8(0x5Fu);                                  // pop edi
+    emit_u8(0x5Eu);                                  // pop esi
+    emit_u8(0x5Bu);                                  // pop ebx
+    emit_u8(0xC3u);                                  // ret
+
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.generated = true;
+    callee_abi.cleanup = CleanupOwner::Callee;
+    callee_abi.ret_imm_bytes = 4;
+    callee_abi.ecx = true;
+    callee_abi.stack_params.push_back(BodyStackArg{0, 32, false});
+    callee_abi.stack_offsets.push_back(0);
+    std::vector<EmitAbiEntry> entries;
+    EmitAbiEntry e;
+    e.ea = callee_ea;
+    e.symbol = "fn_callee";
+    e.abi = &callee_abi;
+    entries.push_back(e);
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries.data(), entries.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+
+    BodyAbiResolution caller_abi = make_abi();
+    caller_abi.generated = true;
+    caller_abi.ecx = true;
+    const EmitResult r = emit_bytes(
+        bytes, make_facts(BodyFrameKind::Frameless), caller_abi, &index);
+    check(r.status == EmitStatus::EmittedAuto,
+          "delayed_save_with_arg_push: emitted_auto");
+    check(r.definition.find("402000") != std::string::npos,
+          "delayed_save_with_arg_push: call arg lowered");
+    remember("delayed_save_with_arg_push", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -17660,6 +17721,7 @@ int main() {
     guard_cross_block_target_mustdef();
     guard_noreturn_direct_call_tail_pending();
     guard_zero_slot_st0_surplus();
+    guard_delayed_save_with_arg_push();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

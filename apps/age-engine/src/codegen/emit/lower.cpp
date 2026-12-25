@@ -6089,7 +6089,7 @@ void Lowerer::recover_save_pairs_by_token() {
     std::vector<char> active_slot(candidates.size(), 1);
     while (true) {
         bool changed = false;
-        for (std::size_t ci = 0; ci < candidates.size(); ++ci) {
+        for (std::size_t ci = candidates.size(); ci-- > 0;) {
             if (!active_slot[ci]) continue;
             std::set<std::size_t> qs;
             const bool ok = validate(candidates[ci], &qs);
