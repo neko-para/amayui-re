@@ -55,6 +55,59 @@ constexpr u8 kEaxBit = 1u << 0;
 constexpr u8 kEcxBit = 1u << 1;
 constexpr u8 kEdxBit = 1u << 2;
 
+// Known-noreturn CRT / runtime entry points, compared after removing the MSVC
+// decoration: leading underscores, an `@<digits>` stdcall suffix and any
+// parenthesized parameter list (`terminate(void)`,
+// `_CxxThrowException(x,x)`).  Used only by the static x87 height dataflow to
+// drop a provably-dead fallthrough edge.
+bool is_known_noreturn_symbol(std::string_view symbol) {
+    std::string name;
+    name.reserve(symbol.size());
+    for (const char ch : symbol) {
+        if (ch == '(' || ch == ' ' || ch == '\t') break;
+        name.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch))));
+    }
+    const std::size_t at = name.find('@');
+    if (at != std::string::npos && at + 1 < name.size()) {
+        bool digits = true;
+        for (std::size_t i = at + 1; i < name.size(); ++i) {
+            if (!(name[i] >= '0' && name[i] <= '9')) {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) name.resize(at);
+    }
+    while (!name.empty() && name.front() == '_') name.erase(name.begin());
+    static const std::set<std::string_view> kNames = {
+        "cxxthrowexception",
+        "exit",
+        "c_exit",
+        "doexit",
+        "abort",
+        "terminate",
+        "std_terminate",
+        "startoneargerrorhandling",
+        "starttwoaragerrorhandling",
+        "amsg_exit",
+        "fast_error_exit",
+        "check_overflow_exit",
+        "check_range_exit",
+        "invoke_watson",
+        "report_gsfailure",
+        "report_rangecheckfailure",
+        "exitprocess",
+        "terminateprocess",
+        "fatalexit",
+        "fatalappexit",
+        "fatalappexita",
+        "fatalappexitw",
+        "crtexitprocess",
+    };
+    return kNames.count(name) != 0;
+}
+
 // MSVC SEH frame helpers in the pinned AGE.EXE. `__SEH_prolog4` owns the EBP
 // frame setup for a `push imm; push imm32; call __SEH_prolog4` entry;
 // `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
@@ -1717,6 +1770,25 @@ struct IndirectTailJumpPlan {
     std::string note;
 };
 
+// Shared call-site signature inference for unresolved indirect calls and
+// dynamic indirect tail jumps. The candidate values are written to audit
+// records even when inference later fails closed.
+struct CallSiteCandidate {
+    bool ecx = false;
+    bool edx = false;
+    u8 stack_args = 0;
+};
+
+struct CallSiteSignature {
+    bool ecx = false;
+    bool edx = false;
+    u8 stack_args = 0;
+    bool ok = false;
+    IndirectStatus status = IndirectStatus::ManualUnsupported;
+    Reason reason = Reason::IndirectSignatureAmbiguous;
+    std::string detail;
+};
+
 struct Block {
     std::size_t begin = 0;
     std::size_t end = 0;
@@ -2149,6 +2221,7 @@ private:
     X87Action classify_x87(const DecodedInsn& insn,
                            const X87Desc& desc) const;
     void analyze_x87_heights();
+    bool is_noreturn_direct_call(std::size_t index) const;
     bool x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
                         int depth) const;
     std::string x87_stack_read(const X87MemPlan& plan, u8 width) const;
@@ -2303,6 +2376,13 @@ private:
     bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
     u8 push_width_at(std::size_t push_index) const;
     void analyze_indirect_tail_jumps();
+    CallSiteCandidate call_site_candidates(
+        std::size_t index, std::size_t block,
+        const std::vector<PendingRef>& pending) const;
+    CallSiteSignature infer_call_site_signature(
+        std::size_t index, std::size_t block,
+        const std::vector<PendingRef>& pending, bool pending_lost,
+        bool tail_jump, bool has_abs_target, guest_ea abs_target) const;
     void infer_indirect_call(std::size_t index, std::size_t block,
                              const std::vector<PendingRef>& pending,
                              bool pending_lost,
@@ -2486,7 +2566,6 @@ private:
     bool note_fallthrough_ = false;
     std::size_t current_block_ = kNpos;
     // Static x87 stack height (max depth 8, entry depth 0).
-    bool x87_static_ok_ = true;
     bool x87_has_lowered_ = false;
     bool x87_uses_sw_ = false;
     int x87_declared_depth_ = 0;
@@ -7858,8 +7937,38 @@ bool Lowerer::x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
     return false;
 }
 
+bool Lowerer::is_noreturn_direct_call(std::size_t index) const {
+    if (index >= insns_.size()) return false;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Call || insn.branch != BranchKind::Direct ||
+        !insn.branch_target) {
+        return false;
+    }
+    const guest_ea target = *insn.branch_target;
+    if (in_.index == nullptr) return false;
+    const auto& imports = in_.index->imports;
+    const auto thunk = std::lower_bound(
+        imports.begin(), imports.end(), target,
+        [](const EmitImportThunk& entry, guest_ea value) {
+            return entry.entry_ea < value;
+        });
+    if (thunk != imports.end() && thunk->entry_ea == target) {
+        const EmitImportContract* contract =
+            find_import_contract(thunk->slot_ea);
+        return contract != nullptr &&
+               is_known_noreturn_symbol(contract->name);
+    }
+    const auto& abis = in_.index->abis;
+    const auto abi_it = std::lower_bound(
+        abis.begin(), abis.end(), target,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    return abi_it != abis.end() && abi_it->ea == target &&
+           is_known_noreturn_symbol(abi_it->symbol);
+}
+
 void Lowerer::analyze_x87_heights() {
-    x87_static_ok_ = true;
     x87_has_lowered_ = false;
     x87_uses_sw_ = false;
     x87_declared_depth_ = 0;
@@ -7869,95 +7978,110 @@ void Lowerer::analyze_x87_heights() {
     x87_block_in_.assign(blocks_.size(), -1);
     x87_block_out_.assign(blocks_.size(), -1);
     if (blocks_.empty() || entry_block_ == kNpos) return;
-    std::vector<int> in_depth(blocks_.size(), -1);
-    std::vector<bool> conflict(blocks_.size(), false);
+
+    // Per-block x87 height dataflow. A block whose height is unique at a
+    // fixpoint keeps native lowering; a step failure (stack underflow /
+    // overflow, invalid x87 form or operand index) or an inconsistent join
+    // taints only that block and its successors. Unknown depths (-1) are
+    // fail-closed per instruction in lower_x87() / the call gates.
+    constexpr int kUnknown = -1;
+    constexpr int kUnvisited = -2;
+    std::vector<int> in_depth(blocks_.size(), kUnvisited);
+    // A block ending in a known-noreturn direct call has no x87 fallthrough
+    // edge even though the CFG still lists its fallthrough as a successor.
+    std::vector<bool> noreturn_terminal(blocks_.size(), false);
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        const Block& block = blocks_[b];
+        if (block.end > block.begin) {
+            noreturn_terminal[b] = is_noreturn_direct_call(block.end - 1);
+        }
+    }
+    const auto scan_block = [&](const Block& block, int depth) -> int {
+        for (std::size_t i = block.begin; i < block.end; ++i) {
+            const DecodedInsn& insn = insns_[i];
+            const X87Desc* desc = find_x87_desc(insn.mnemonic);
+            int delta = 0;
+            if (desc != nullptr) {
+                if (!x87_step_valid(insn, *desc, depth)) return kUnknown;
+                delta = x87_stack_delta(insn.mnemonic, *desc);
+            } else if (insn.op == Op::Call) {
+                // A Double-returning call pushes its return value at ST0
+                // (the caller's fp height grows by one). A callee with the
+                // hidden ST0 input ABI consumes the caller's ST0 first
+                // (delta -1; net 0 when it also returns Double).
+                const bool pushes =
+                    effective_return_kind(call_return_kind(i)) ==
+                    abi::ReturnKind::Double;
+                const u8 consumes = call_st0_input(i);
+                if (consumes != 0 && depth < static_cast<int>(consumes)) {
+                    return kUnknown;
+                }
+                if (pushes && consumes == 0 && depth + 1 > 8) {
+                    return kUnknown;
+                }
+                if (!pushes && consumes == 0) continue;
+                delta = (pushes ? 1 : 0) - static_cast<int>(consumes);
+            } else {
+                continue;
+            }
+            depth += delta;
+            if (depth < 0 || depth > 8) return kUnknown;
+        }
+        return depth;
+    };
+
     // A manual ABI with hidden ST0 inputs starts with that many live stack
     // slots (called through `double st1, double st0`, bottom-to-top).
     in_depth[entry_block_] =
         abi_ != nullptr ? static_cast<int>(resolution_st0_inputs(*abi_)) : 0;
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t b = 0; b < blocks_.size(); ++b) {
-            if (in_depth[b] < 0 || conflict[b]) continue;
-            const Block& block = blocks_[b];
-            int depth = in_depth[b];
-            bool ok = true;
-            for (std::size_t i = block.begin; i < block.end; ++i) {
-                const DecodedInsn& insn = insns_[i];
-                const X87Desc* desc = find_x87_desc(insn.mnemonic);
-                int delta = 0;
-                if (desc != nullptr) {
-                    if (!x87_step_valid(insn, *desc, depth)) {
-                        ok = false;
-                        break;
-                    }
-                    delta = x87_stack_delta(insn.mnemonic, *desc);
-                } else if (insn.op == Op::Call) {
-                    // A Double-returning call pushes its return value at ST0
-                    // (the caller's fp height grows by one). A callee with the
-                    // hidden ST0 input ABI consumes the caller's ST0 first
-                    // (delta -1; net 0 when it also returns Double).
-                    const bool pushes =
-                        effective_return_kind(call_return_kind(i)) ==
-                        abi::ReturnKind::Double;
-                    const u8 consumes = call_st0_input(i);
-                    if (consumes != 0 && depth < static_cast<int>(consumes)) {
-                        ok = false;
-                        break;
-                    }
-                    if (pushes && consumes == 0 && depth + 1 > 8) {
-                        ok = false;
-                        break;
-                    }
-                    if (!pushes && consumes == 0) {
-                        continue;
-                    }
-                    delta = (pushes ? 1 : 0) -
-                            static_cast<int>(consumes);
-                } else {
+    std::vector<bool> queued(blocks_.size(), false);
+    std::vector<std::size_t> work;
+    const auto enqueue = [&](std::size_t b) {
+        if (b < blocks_.size() && !queued[b]) {
+            queued[b] = true;
+            work.push_back(b);
+        }
+    };
+    enqueue(entry_block_);
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        queued[b] = false;
+        if (in_depth[b] == kUnvisited) continue;
+        if (in_depth[b] == kUnknown) {
+            if (noreturn_terminal[b]) continue;
+            for (const std::size_t succ : blocks_[b].succ) {
+                if (succ >= blocks_.size() || in_depth[succ] == kUnknown) {
                     continue;
                 }
-                depth += delta;
-                if (depth < 0 || depth > 8) {
-                    ok = false;
-                    break;
-                }
+                in_depth[succ] = kUnknown;
+                enqueue(succ);
             }
-            if (!ok) {
-                conflict[b] = true;
-                x87_static_ok_ = false;
-                continue;
-            }
-            for (const std::size_t succ : block.succ) {
-                if (succ >= blocks_.size() || conflict[succ]) continue;
-                if (in_depth[succ] < 0) {
-                    in_depth[succ] = depth;
-                    changed = true;
-                } else if (in_depth[succ] != depth) {
-                    conflict[succ] = true;
-                    x87_static_ok_ = false;
-                }
+            continue;
+        }
+        const int exit_depth = scan_block(blocks_[b], in_depth[b]);
+        if (exit_depth == kUnknown) {
+            in_depth[b] = kUnknown;
+            enqueue(b);
+            continue;
+        }
+        if (noreturn_terminal[b]) continue;
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (succ >= blocks_.size()) continue;
+            if (in_depth[succ] == kUnvisited) {
+                in_depth[succ] = exit_depth;
+                enqueue(succ);
+            } else if (in_depth[succ] >= 0 &&
+                       in_depth[succ] != exit_depth) {
+                in_depth[succ] = kUnknown;
+                enqueue(succ);
             }
         }
     }
-    if (!x87_static_ok_) return;
-    // Every x87 instruction (including unreachable code that is still
-    // emitted) must have a statically known height.
-    for (std::size_t i = 0; i < insns_.size(); ++i) {
-        if (find_x87_desc(insns_[i].mnemonic) == nullptr) continue;
-        if (i >= insn_block_.size() || insn_block_[i] >= blocks_.size()) {
-            x87_static_ok_ = false;
-            return;
-        }
-        const std::size_t b = insn_block_[i];
-        if (in_depth[b] < 0 || conflict[b]) {
-            x87_static_ok_ = false;
-            return;
-        }
-    }
+    // Materialize per-block and per-instruction heights only for blocks whose
+    // height remains known after the fixpoint; tainted blocks keep -1.
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
-        if (in_depth[b] < 0 || conflict[b]) continue;
+        if (in_depth[b] < 0) continue;
         const Block& block = blocks_[b];
         int depth = in_depth[b];
         x87_block_in_[b] = depth;
@@ -8347,9 +8471,6 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         } else {
             return fail("pending stack slot x87 width");
         }
-    }
-    if (!x87_static_ok_) {
-        return fail("x87 stack height not statically determined");
     }
     if (index >= x87_depth_before_.size() ||
         x87_depth_before_[index] < 0) {
@@ -13135,73 +13256,23 @@ void Lowerer::analyze_indirect_targets() {
     }
 }
 
-void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
-                                  const std::vector<PendingRef>& pending,
-                                  bool pending_lost,
-                                  std::size_t reliable_suffix_len,
-                                  IndirectPlan* plan) {
+CallSiteCandidate Lowerer::call_site_candidates(
+    std::size_t index, std::size_t block,
+    const std::vector<PendingRef>& pending) const {
+    CallSiteCandidate out;
     const DecodedInsn& insn = insns_[index];
-    plan->valid = true;
-    const bool target_attempted = in_.target_index != nullptr;
-    plan->target_attempted = target_attempted;
-    TargetResolutionInfo target_info;
-    if (index < target_resolutions_.size()) {
-        target_info = target_resolutions_[index];
-    }
-    plan->target_resolution = target_info.resolution;
-    plan->target_identity = target_info.token;
-    plan->resolved_ea = target_info.resolved_ea;
-    plan->has_target_slot = target_info.has_slot;
-    plan->target_slot = target_info.slot_ea;
-    plan->target_detail = target_info.detail;
-    plan->return_kind = resolved_target_return_kind(target_info);
-    if (target_info.resolution == TargetResolution::GroupFunction &&
-        group_abi_st0(target_info.resolved_ea)) {
-        plan->live = false;
-        plan->target_abi_usable = false;
-        plan->status = IndirectStatus::ManualUnsupported;
-        plan->reason = Reason::IndirectSignatureUnsupported;
-        plan->detail =
-            "target requires a hidden st0 argument; indirect st0 calls are "
-            "unsupported";
-        plan->note = plan->detail;
-        IncompatibleCall rec;
-        rec.site_ea = insn.ea;
-        rec.target_ea = plan->target_ea;
-        rec.tail = false;
-        rec.mnemonic = insn.mnemonic;
-        rec.form = instruction_form(insn);
-        rec.reason = plan->reason;
-        rec.detail = plan->detail;
-        rec.indirect = true;
-        result_.incompatible.push_back(rec);
-        return;
-    }
-    const auto push_width = [&](const PendingRef& p) -> u8 {
-        return pending_width(p);
-    };
-    const auto clamp_stack = [](std::size_t n) -> u8 {
-        return static_cast<u8>(n > 255 ? 255 : n);
-    };
-
-    std::string target_detail;
-    const bool target_ok = indirect_target_ok(
-        insn, &plan->target_expr, &plan->target_kind, &target_detail,
-        &plan->has_abs_target, &plan->abs_target);
-    plan->target_ea = plan->has_abs_target ? plan->abs_target : 0;
-
     const bool target_is_reg =
         insn.branch == BranchKind::IndirectReg && insn.operand_count == 1 &&
         insn.operands[0].kind == OperandKind::Reg &&
         insn.operands[0].reg.cls == RegClass::Gpr32;
     const u8 target_reg = target_is_reg ? insn.operands[0].reg.index : 255;
     const bool target_reg_ecx = target_is_reg && target_reg == 1;
-    const bool target_reg_edx = target_is_reg && target_reg == 2;
 
-    // Candidate signature (also written to indirect_calls.tsv for manual
-    // sites).  The pending window ends at the previous call in this basic
-    // block: a call clobbers the caller-saved scratch registers, so a write
-    // before that call is no longer live call-site signature evidence.
+    // Candidate signature (also written to indirect_calls.tsv / indirect
+    // jump records for manual sites). The pending window ends at the previous
+    // call in this basic block: a call clobbers the caller-saved scratch
+    // registers, so a write before that call is no longer live signature
+    // evidence.
     std::size_t pending_window_begin = blocks_[block].begin;
     for (std::size_t j = blocks_[block].begin; j < index; ++j) {
         if (states_[j].structural) continue;
@@ -13242,11 +13313,11 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         return true;
     };
 
-    // Candidate signature for unresolved indirect calls.  ECX/EDX are
+    // Candidate signature for unresolved indirect branches. ECX/EDX are
     // parameters only with an explicit visible write in the pending window;
     // EDX is no longer guessed from a same-block write at all (only a known
-    // target ABI or an explicit override may still select it).  The call r32
-    // target register is never an argument.
+    // target ABI or an explicit override may still select it). The r32 target
+    // register is never an argument.
     const std::size_t last_ecx_write = last_write_in_window(1, index);
     bool com_vtable_in_ecx = false;
     if (last_ecx_write != kNpos) {
@@ -13341,10 +13412,237 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         }
     }
 
-    const bool cand_ecx = !target_reg_ecx && last_ecx_write != kNpos &&
-                          !com_vtable_in_ecx && !com_this_on_stack;
-    const bool cand_edx = false;
-    const u8 pending_stack_args = clamp_stack(pending.size());
+    out.ecx = !target_reg_ecx && last_ecx_write != kNpos &&
+              !com_vtable_in_ecx && !com_this_on_stack;
+    out.edx = false;
+    out.stack_args = static_cast<u8>(pending.size() > 255
+                                         ? 255
+                                         : pending.size());
+    return out;
+}
+
+CallSiteSignature Lowerer::infer_call_site_signature(
+    std::size_t index, std::size_t block,
+    const std::vector<PendingRef>& pending, bool pending_lost,
+    bool tail_jump, bool has_abs_target, guest_ea abs_target) const {
+    CallSiteSignature out;
+    const DecodedInsn& insn = insns_[index];
+    const CallSiteCandidate cand =
+        call_site_candidates(index, block, pending);
+    out.ecx = cand.ecx;
+    out.edx = cand.edx;
+    out.stack_args = cand.stack_args;
+    const bool target_is_reg =
+        insn.branch == BranchKind::IndirectReg && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Reg &&
+        insn.operands[0].reg.cls == RegClass::Gpr32;
+    const u8 target_reg = target_is_reg ? insn.operands[0].reg.index : 255;
+    const bool target_reg_ecx = target_is_reg && target_reg == 1;
+    const bool target_reg_edx = target_is_reg && target_reg == 2;
+    std::vector<std::pair<Reason, std::string>> unsupported;
+    std::vector<std::pair<Reason, std::string>> ambiguous;
+
+    if (target_is_reg && !register_defined_in_block(index, target_reg)) {
+        ambiguous.push_back(
+            {Reason::IndirectTargetAmbiguous,
+             "target register " + std::string(reg_name(target_reg)) +
+                 " inherited (no same-block write)"});
+    }
+    const bool block_head =
+        (index == blocks_[block].begin && index != entry_index_) ||
+        (index < is_branch_target_.size() && is_branch_target_[index]);
+    if (block_head) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             std::string(tail_jump ? "tail jmp at block head/join"
+                                   : "call at block head/join")});
+    }
+    if (pending_lost) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "pending lost after join"});
+    }
+    // A prior non-structural call in this block clobbers the caller-saved
+    // scratch registers (ecx/edx cannot still hold their entry values), so
+    // the ABI entry-register definition below only applies before any call.
+    bool call_before_in_block = false;
+    for (std::size_t j = blocks_[block].begin; j < index; ++j) {
+        if (states_[j].structural) continue;
+        if (insns_[j].op == Op::Call) {
+            call_before_in_block = true;
+            break;
+        }
+    }
+    // The outer function's own ABI explicitly declares ecx/edx as entry
+    // arguments: an unwritten register still holds a defined incoming value
+    // and is a legitimate argument of the indirect callee rather than an
+    // ambiguous inherited value.
+    if (!target_reg_ecx && have_abi_ && abi_ != nullptr && abi_->ecx &&
+        !call_before_in_block && !visible_reg_written_before(index, 1)) {
+        out.ecx = true;
+    }
+    if (!target_reg_edx && have_abi_ && abi_ != nullptr && abi_->edx &&
+        !call_before_in_block && !visible_reg_written_before(index, 2)) {
+        out.edx = true;
+    }
+    // A dynamic tail jump's pending stack is the argument window. With no
+    // pending stack and the jmp at entry, forward the caller's own declared
+    // stack ABI (the `uses_entry_stack` emission path validates it).
+    if (tail_jump && pending.empty()) {
+        std::size_t caller_slots = 0;
+        if (have_abi_ && abi_ != nullptr) {
+            caller_slots = !abi_->stack_offsets.empty()
+                               ? abi_->stack_offsets.size()
+                               : abi_->stack_params.size();
+        }
+        if (caller_slots != 0) {
+            if (index != entry_index_) {
+                ambiguous.push_back(
+                    {Reason::IndirectSignatureAmbiguous,
+                     "no pending stack args for tail jmp stack args " +
+                         std::to_string(caller_slots)});
+            } else if (caller_slots > 16) {
+                unsupported.push_back(
+                    {Reason::IndirectSignatureUnsupported,
+                     "entry stack slots > 16"});
+            } else {
+                out.stack_args = static_cast<u8>(caller_slots);
+            }
+        }
+    }
+    for (const PendingRef& ref : pending) {
+        if (!pending_is_save_like(ref)) continue;
+        std::size_t origin = ref.push_index;
+        if (ref.kind != PendingRef::Kind::Push) {
+            origin = kNpos;
+            for (const std::size_t o : ref.origins) {
+                if (o < insns_.size() && push_is_save_like(o)) {
+                    origin = o;
+                    break;
+                }
+            }
+            if (origin == kNpos) continue;
+        }
+        const DecodedInsn& pi = insns_[origin];
+        const u8 reg = pi.operands[0].reg.index;
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "save-like pending push " + std::string(reg_name(reg)) + " @" +
+                 hex_ea(pi.ea)});
+    }
+    // Same-slot conflicts apply only to fallback sites.
+    if (has_abs_target &&
+        std::binary_search(conflict_slots_.begin(), conflict_slots_.end(),
+                           abs_target)) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "signature conflict at target slot " + hex_ea(abs_target)});
+    }
+    for (const PendingRef& p : pending) {
+        const u8 w = pending_width(p);
+        if (w != 32) {
+            unsupported.push_back(
+                {Reason::IndirectSignatureUnsupported,
+                 "pending push @" + hex_ea(pending_origin_ea(p)) + " width " +
+                     std::to_string(w) + " != 32"});
+        }
+    }
+    if (pending.size() > 16) {
+        unsupported.push_back(
+            {Reason::IndirectSignatureUnsupported,
+             "pending stack args " + std::to_string(pending.size()) +
+                 " > 16"});
+    }
+
+    if (!unsupported.empty() || !ambiguous.empty()) {
+        out.ok = false;
+        std::string detail;
+        const auto append = [&](const std::string& text) {
+            if (!detail.empty()) detail += "; ";
+            detail += text;
+        };
+        if (!unsupported.empty()) {
+            out.status = IndirectStatus::ManualUnsupported;
+            out.reason = unsupported.front().first;
+            for (const auto& entry : unsupported) append(entry.second);
+        } else {
+            out.status = IndirectStatus::ManualAmbiguous;
+            out.reason = ambiguous.front().first;
+        }
+        if (!ambiguous.empty()) {
+            for (const auto& entry : ambiguous) append(entry.second);
+        }
+        out.detail = detail;
+        return out;
+    }
+    out.ok = true;
+    out.status = IndirectStatus::AutoInferred;
+    out.reason = Reason::OpUnsupported;
+    return out;
+}
+
+void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
+                                  const std::vector<PendingRef>& pending,
+                                  bool pending_lost,
+                                  std::size_t reliable_suffix_len,
+                                  IndirectPlan* plan) {
+    const DecodedInsn& insn = insns_[index];
+    plan->valid = true;
+    const bool target_attempted = in_.target_index != nullptr;
+    plan->target_attempted = target_attempted;
+    TargetResolutionInfo target_info;
+    if (index < target_resolutions_.size()) {
+        target_info = target_resolutions_[index];
+    }
+    plan->target_resolution = target_info.resolution;
+    plan->target_identity = target_info.token;
+    plan->resolved_ea = target_info.resolved_ea;
+    plan->has_target_slot = target_info.has_slot;
+    plan->target_slot = target_info.slot_ea;
+    plan->target_detail = target_info.detail;
+    plan->return_kind = resolved_target_return_kind(target_info);
+    if (target_info.resolution == TargetResolution::GroupFunction &&
+        group_abi_st0(target_info.resolved_ea)) {
+        plan->live = false;
+        plan->target_abi_usable = false;
+        plan->status = IndirectStatus::ManualUnsupported;
+        plan->reason = Reason::IndirectSignatureUnsupported;
+        plan->detail =
+            "target requires a hidden st0 argument; indirect st0 calls are "
+            "unsupported";
+        plan->note = plan->detail;
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan->target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = plan->reason;
+        rec.detail = plan->detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        return;
+    }
+    const auto push_width = [&](const PendingRef& p) -> u8 {
+        return pending_width(p);
+    };
+    std::string target_detail;
+    const bool target_ok = indirect_target_ok(
+        insn, &plan->target_expr, &plan->target_kind, &target_detail,
+        &plan->has_abs_target, &plan->abs_target);
+    plan->target_ea = plan->has_abs_target ? plan->abs_target : 0;
+
+    const bool target_is_reg =
+        insn.branch == BranchKind::IndirectReg && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Reg &&
+        insn.operands[0].reg.cls == RegClass::Gpr32;
+    const u8 target_reg = target_is_reg ? insn.operands[0].reg.index : 255;
+
+    const CallSiteCandidate cand =
+        call_site_candidates(index, block, pending);
+    plan->ecx = cand.ecx;
+    plan->edx = cand.edx;
+    plan->stack_args = cand.stack_args;
 
     const IndirectOverride* ov = find_indirect_override(insn.ea);
     if (ov != nullptr) {
@@ -13403,10 +13701,6 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         plan->reason = Reason::OpUnsupported;
         return;
     }
-
-    plan->ecx = cand_ecx;
-    plan->edx = cand_edx;
-    plan->stack_args = pending_stack_args;
 
     // Target form / read plan failure (order: override, form, target, fallback).
     if (!target_ok) {
@@ -13646,122 +13940,21 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     }
 
     // Fallback: target Unresolved / NotAttempted (or target index disabled).
-    // Existing R-A+ call-site inference rules are preserved verbatim here.
+    // Shared call-site signature inference (also used by dynamic indirect
+    // tail jumps).
     plan->abi_source = TargetAbiSource::CallSiteInfer;
-    std::vector<std::pair<Reason, std::string>> unsupported;
-    std::vector<std::pair<Reason, std::string>> ambiguous;
-
-    if (target_is_reg && !register_defined_in_block(index, target_reg)) {
-        ambiguous.push_back(
-            {Reason::IndirectTargetAmbiguous,
-             "target register " + std::string(reg_name(target_reg)) +
-                 " inherited (no same-block write)"});
-    }
-    const bool block_head =
-        (index == blocks_[block].begin && index != entry_index_) ||
-        (index < is_branch_target_.size() && is_branch_target_[index]);
-    if (block_head) {
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "call at block head/join"});
-    }
-    if (pending_lost) {
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "pending lost after join"});
-    }
-    // A prior non-structural call in this block clobbers the caller-saved
-    // scratch registers (ecx/edx cannot still hold their entry values), so
-    // the ABI entry-register definition below only applies before any call.
-    bool call_before_in_block = false;
-    if (index < insn_block_.size()) {
-        const std::size_t blk = insn_block_[index];
-        if (blk != kNpos && blk < blocks_.size()) {
-            for (std::size_t j = blocks_[blk].begin; j < index; ++j) {
-                if (states_[j].structural) continue;
-                if (insns_[j].op == Op::Call) {
-                    call_before_in_block = true;
-                    break;
-                }
-            }
-        }
-    }
-    // The outer function's own ABI explicitly declares ecx/edx as entry
-    // arguments: an unwritten register still holds a defined incoming value
-    // and is a legitimate argument of the indirect callee rather than an
-    // ambiguous inherited value.
-    if (!target_reg_ecx && have_abi_ && abi_->ecx &&
-        !call_before_in_block && !visible_reg_written_before(index, 1)) {
-        plan->ecx = true;
-    }
-    if (!target_reg_edx && have_abi_ && abi_->edx &&
-        !call_before_in_block && !visible_reg_written_before(index, 2)) {
-        plan->edx = true;
-    }
-    for (const PendingRef& ref : pending) {
-        if (!pending_is_save_like(ref)) continue;
-        std::size_t origin = ref.push_index;
-        if (ref.kind != PendingRef::Kind::Push) {
-            origin = kNpos;
-            for (const std::size_t o : ref.origins) {
-                if (o < insns_.size() && push_is_save_like(o)) {
-                    origin = o;
-                    break;
-                }
-            }
-            if (origin == kNpos) continue;
-        }
-        const DecodedInsn& pi = insns_[origin];
-        const u8 reg = pi.operands[0].reg.index;
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "save-like pending push " + std::string(reg_name(reg)) + " @" +
-                 hex_ea(pi.ea)});
-    }
-    // Same-slot conflicts apply only to fallback sites.
-    if (plan->has_abs_target &&
-        std::binary_search(conflict_slots_.begin(), conflict_slots_.end(),
-                           plan->abs_target)) {
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "signature conflict at target slot " + hex_ea(plan->abs_target)});
-    }
-    for (const PendingRef& p : pending) {
-        const u8 w = push_width(p);
-        if (w != 32) {
-            unsupported.push_back(
-                {Reason::IndirectSignatureUnsupported,
-                 "pending push @" + hex_ea(pending_origin_ea(p)) + " width " +
-                     std::to_string(w) + " != 32"});
-        }
-    }
-    if (pending.size() > 16) {
-        unsupported.push_back(
-            {Reason::IndirectSignatureUnsupported,
-             "pending stack args " + std::to_string(pending.size()) +
-                 " > 16"});
-    }
-
-    if (!unsupported.empty() || !ambiguous.empty()) {
+    const CallSiteSignature sig = infer_call_site_signature(
+        index, block, pending, pending_lost, false, plan->has_abs_target,
+        plan->abs_target);
+    plan->ecx = sig.ecx;
+    plan->edx = sig.edx;
+    plan->stack_args = sig.stack_args;
+    if (!sig.ok) {
         plan->live = false;
-        std::string detail;
-        const auto append = [&](const std::string& text) {
-            if (!detail.empty()) detail += "; ";
-            detail += text;
-        };
-        if (!unsupported.empty()) {
-            plan->status = IndirectStatus::ManualUnsupported;
-            plan->reason = unsupported.front().first;
-            for (const auto& entry : unsupported) append(entry.second);
-        } else {
-            plan->status = IndirectStatus::ManualAmbiguous;
-            plan->reason = ambiguous.front().first;
-        }
-        if (!ambiguous.empty()) {
-            for (const auto& entry : ambiguous) append(entry.second);
-        }
-        plan->detail = detail;
-        plan->note = detail;
+        plan->status = sig.status;
+        plan->reason = sig.reason;
+        plan->detail = sig.detail;
+        plan->note = sig.detail;
         IncompatibleCall rec;
         rec.site_ea = insn.ea;
         rec.target_ea = plan->target_ea;
@@ -13769,7 +13962,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         rec.mnemonic = insn.mnemonic;
         rec.form = instruction_form(insn);
         rec.reason = plan->reason;
-        rec.detail = detail;
+        rec.detail = sig.detail;
         rec.indirect = true;
         result_.incompatible.push_back(rec);
         return;
@@ -14362,15 +14555,13 @@ void Lowerer::analyze_indirect_tail_jumps() {
 
                 // Priority 2: statically resolvable target (import contract
                 // or generated group ABI).
-                if (in_.target_index == nullptr) {
+                if (in_.target_index == nullptr && plan.has_abs_slot) {
                     // contracts='-' compatibility: an absolute FF 25 target
-                    // keeps the historical missing-contract detail; other
-                    // jmp forms have no static resolution at all.
-                    finish_manual(
-                        plan.has_abs_slot
-                            ? std::string("import contracts not provided")
-                            : std::string("target unresolved and no signature "
-                                          "override for indirect tail jmp"));
+                    // keeps the historical missing-contract detail. Dynamic
+                    // register/memory targets fall through to call-site
+                    // signature inference below (no static resolution exists
+                    // without the target index).
+                    finish_manual("import contracts not provided");
                     pending.clear();
                     lost = false;
                     continue;
@@ -14534,12 +14725,40 @@ void Lowerer::analyze_indirect_tail_jumps() {
                     lost = false;
                     continue;
                 }
-                // Unresolved / NotAttempted / CodeOutsideGroups: no reliable
-                // static signature. Preserve the historical IAT diagnostics
-                // where they are still the precise reason.
-                if (plan.has_abs_slot &&
-                    find_import_contract(plan.slot) == nullptr &&
-                    target_info.detail.find("written") == std::string::npos) {
+                // Priority 3: shared call-site signature inference for
+                // unresolved dynamic targets (the same rules as unresolved
+                // indirect calls). Absolute memory slots keep the historical
+                // IAT diagnostics: an import slot holds a real shim pointer
+                // that must not be fed to resolve_fn as a handle.
+                if (!plan.has_abs_slot) {
+                    const CallSiteSignature sig =
+                        infer_call_site_signature(i, b, pending, lost, true,
+                                                  false, 0);
+                    plan.ecx = sig.ecx;
+                    plan.edx = sig.edx;
+                    plan.stack_args = sig.stack_args;
+                    if (!sig.ok) {
+                        finish_manual(sig.detail);
+                        plan.status = sig.status;
+                        tail_jump_plans_[i] = plan;
+                    } else if (unverified_sp_before[i]) {
+                        finish_manual(
+                            "stack pointer adjusted before tail jmp");
+                    } else if (!prepare_stack()) {
+                        // prepare_stack recorded the manual plan.
+                    } else {
+                        plan.abi_source = TargetAbiSource::CallSiteInfer;
+                        plan.return_kind =
+                            effective_return_kind(caller_return_kind());
+                        plan.live = true;
+                        plan.status = IndirectStatus::AutoInferred;
+                        plan.reason = Reason::OpUnsupported;
+                        plan.detail.clear();
+                        tail_jump_plans_[i] = plan;
+                    }
+                } else if (find_import_contract(plan.slot) == nullptr &&
+                           target_info.detail.find("written") ==
+                               std::string::npos) {
                     finish_manual("import contract not provided for slot " +
                                   hex_ea(plan.slot));
                 } else if (!target_info.detail.empty()) {
@@ -15096,7 +15315,9 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
         for (std::size_t pos = 0; pos < segment.size() && emitted_ok; ++pos) {
             const std::size_t i = segment[pos];
             const DecodedInsn& insn = insns_[i];
-            if (x87_static_ok_) cur_x87_depth_ = x87_depth_before_[i];
+            if (i < x87_depth_before_.size()) {
+                cur_x87_depth_ = x87_depth_before_[i];
+            }
             bool falls_through = true;
             if (states_[i].structural) {
                 // Mirror emit_body's treatment of structural instructions
@@ -15331,9 +15552,9 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             if (arg.empty()) ready = false;
         }
         if (ready && st0_in != 0 &&
-            (!x87_static_ok_ || cur_x87_depth_ < static_cast<int>(st0_in))) {
+            cur_x87_depth_ < static_cast<int>(st0_in)) {
             const std::string detail =
-                !x87_static_ok_
+                cur_x87_depth_ < 0
                     ? "x87 stack height not statically determined for st0 "
                       "argument"
                     : "x87 stack height out of range for st0 argument";
@@ -15375,11 +15596,11 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             } else if (kind == abi::ReturnKind::Void) {
                 code += kIndent + callee + "(" + arg_text + ");\n";
             } else if (kind == abi::ReturnKind::Double) {
-                if (!x87_static_ok_ || cur_x87_depth_ < 0 ||
+                if (cur_x87_depth_ < 0 ||
                     cur_x87_depth_ < static_cast<int>(st0_in) ||
                     cur_x87_depth_ - static_cast<int>(st0_in) >= 8) {
                     const std::string detail =
-                        !x87_static_ok_
+                        cur_x87_depth_ < 0
                             ? "x87 stack height not statically determined "
                               "for Double return call"
                             : "x87 stack height out of range for Double "
@@ -15625,9 +15846,9 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     } else if (kind == abi::ReturnKind::Void) {
         code += kIndent + call + ";\n";
     } else if (kind == abi::ReturnKind::Double) {
-        if (!x87_static_ok_ || cur_x87_depth_ < 0 || cur_x87_depth_ >= 8) {
+        if (cur_x87_depth_ < 0 || cur_x87_depth_ >= 8) {
             const std::string detail =
-                !x87_static_ok_
+                cur_x87_depth_ < 0
                     ? "x87 stack height not statically determined for "
                       "Double return call"
                     : "x87 stack height out of range for Double return call";
@@ -17688,59 +17909,60 @@ void Lowerer::emit_body(std::string* body) {
     x87_has_lowered_ = false;
     x87_uses_sw_ = false;
     x87_declared_depth_ = 0;
-    if (x87_static_ok_) {
-        for (std::size_t i = 0; i < insns_.size(); ++i) {
-            if (states_[i].structural || states_[i].manual_pre) continue;
-            const X87Desc* desc = find_x87_desc(insns_[i].mnemonic);
-            const bool double_call =
-                desc == nullptr && insns_[i].op == Op::Call &&
-                effective_return_kind(call_return_kind(i)) ==
-                    abi::ReturnKind::Double;
-            const bool st0_call =
-                desc == nullptr && insns_[i].op == Op::Call &&
-                call_st0_input(i) != 0;
-            if (desc == nullptr && !double_call && !st0_call) continue;
-            x87_has_lowered_ = true;
-            const int before =
-                i < x87_depth_before_.size() ? x87_depth_before_[i] : -1;
-            const int after =
-                i < x87_depth_after_.size() ? x87_depth_after_[i] : -1;
-            if (before > x87_declared_depth_) {
-                x87_declared_depth_ = before;
-            }
-            if (after > x87_declared_depth_) {
-                x87_declared_depth_ = after;
-            }
-            if (desc != nullptr) {
-                const std::string& mnemonic = insns_[i].mnemonic;
-                if (mnemonic.rfind("fcom", 0) == 0 ||
-                    mnemonic.rfind("fucom", 0) == 0 ||
-                    mnemonic == "fnstsw" || mnemonic == "fstsw") {
-                    x87_uses_sw_ = true;
-                }
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural || states_[i].manual_pre) continue;
+        const X87Desc* desc = find_x87_desc(insns_[i].mnemonic);
+        const bool double_call =
+            desc == nullptr && insns_[i].op == Op::Call &&
+            effective_return_kind(call_return_kind(i)) ==
+                abi::ReturnKind::Double;
+        const bool st0_call =
+            desc == nullptr && insns_[i].op == Op::Call &&
+            call_st0_input(i) != 0;
+        if (desc == nullptr && !double_call && !st0_call) continue;
+        // A tainted/unknown height keeps this x87 instruction fail-closed
+        // manual; it does not gate the declarations for other blocks.
+        const int before =
+            i < x87_depth_before_.size() ? x87_depth_before_[i] : -1;
+        if (before < 0) continue;
+        x87_has_lowered_ = true;
+        const int after =
+            i < x87_depth_after_.size() ? x87_depth_after_[i] : -1;
+        if (before > x87_declared_depth_) {
+            x87_declared_depth_ = before;
+        }
+        if (after > x87_declared_depth_) {
+            x87_declared_depth_ = after;
+        }
+        if (desc != nullptr) {
+            const std::string& mnemonic = insns_[i].mnemonic;
+            if (mnemonic.rfind("fcom", 0) == 0 ||
+                mnemonic.rfind("fucom", 0) == 0 ||
+                mnemonic == "fnstsw" || mnemonic == "fstsw") {
+                x87_uses_sw_ = true;
             }
         }
-        if (x87_declared_depth_ > 8) x87_declared_depth_ = 8;
-        if (x87_declared_depth_ > 0) {
-            const u8 entry_st0 =
-                abi_ != nullptr ? resolution_st0_inputs(*abi_) : 0u;
-            *body += kIndent + "double ";
-            for (int slot = 0; slot < x87_declared_depth_; ++slot) {
-                if (slot != 0) *body += ", ";
-                *body += "fp" + std::to_string(slot) + " = ";
-                if (slot >= 0 && slot < static_cast<int>(entry_st0)) {
-                    *body += "st" +
-                             std::to_string(static_cast<int>(entry_st0) - 1 -
-                                            slot);
-                } else {
-                    *body += "0.0";
-                }
+    }
+    if (x87_declared_depth_ > 8) x87_declared_depth_ = 8;
+    if (x87_declared_depth_ > 0) {
+        const u8 entry_st0 =
+            abi_ != nullptr ? resolution_st0_inputs(*abi_) : 0u;
+        *body += kIndent + "double ";
+        for (int slot = 0; slot < x87_declared_depth_; ++slot) {
+            if (slot != 0) *body += ", ";
+            *body += "fp" + std::to_string(slot) + " = ";
+            if (slot >= 0 && slot < static_cast<int>(entry_st0)) {
+                *body += "st" +
+                         std::to_string(static_cast<int>(entry_st0) - 1 -
+                                        slot);
+            } else {
+                *body += "0.0";
             }
-            *body += ";\n";
         }
-        if (x87_uses_sw_) {
-            *body += kIndent + "std::uint16_t fp_sw = 0;\n";
-        }
+        *body += ";\n";
+    }
+    if (x87_uses_sw_) {
+        *body += kIndent + "std::uint16_t fp_sw = 0;\n";
     }
     // Integer MMX registers: mm0..mm7 are plain 64-bit locals, declared only
     // for the registers referenced by MMX instructions that actually lower.
@@ -17799,8 +18021,7 @@ void Lowerer::emit_body(std::string* body) {
         if (!blocks_[b].reachable) continue;
         const Block& block = blocks_[b];
         current_block_ = b;
-        cur_x87_depth_ =
-            x87_static_ok_ ? x87_block_in_[b] : -1;
+        cur_x87_depth_ = x87_block_in_[b];
         pending_.clear();
         for (const PendingRef& ref : pending_in_[b]) {
             pending_.push_back(pending_from_ref(ref));
@@ -17809,7 +18030,7 @@ void Lowerer::emit_body(std::string* body) {
         bool terminated = false;
         for (std::size_t i = block.begin; i < block.end; ++i) {
             const DecodedInsn& insn = insns_[i];
-            if (x87_static_ok_) cur_x87_depth_ = x87_depth_before_[i];
+            cur_x87_depth_ = x87_depth_before_[i];
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
                     std::size_t words = 0;
@@ -17873,7 +18094,7 @@ void Lowerer::emit_body(std::string* body) {
                                           block_text);
             }
         }
-        if (x87_static_ok_) cur_x87_depth_ = x87_block_out_[b];
+        cur_x87_depth_ = x87_block_out_[b];
         if (!terminated) {
             const std::size_t fallthrough = fallthrough_block(b);
             if (fallthrough != kNpos) {

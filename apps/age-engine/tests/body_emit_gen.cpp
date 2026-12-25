@@ -1345,6 +1345,7 @@ int main(int argc, char** argv) {
         entry.ea = prepared[i].input.ea;
         entry.abi = &entries[i].resolution;
         entry.label_only = prepared[i].input.kind == "label";
+        entry.symbol = prepared[i].input.symbol;
         abi_entries.push_back(entry);
     }
     std::vector<EmitImportThunk> import_entries;

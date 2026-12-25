@@ -263,6 +263,10 @@ struct EmitAbiEntry {
     guest_ea ea = 0;
     const abi::BodyAbiResolution* abi = nullptr;
     bool label_only = false;
+    // Diagnostic/analysis symbol name (group symbol or provenance name, e.g.
+    // `_CxxThrowException(x,x)`). The x87 height dataflow uses it to recognize
+    // known-noreturn call targets; empty means "unknown / not noreturn".
+    std::string_view symbol;
 };
 
 struct EmitImportThunk {

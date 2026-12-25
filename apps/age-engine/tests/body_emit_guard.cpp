@@ -8532,9 +8532,10 @@ void guard_iat_jump_lowering() {
         const EmitResult mem = emit_bytes(bytes_of({0xFF, 0x60, 0x04}), frameless,
                                           abi, nullptr, false, true, {}, {},
                                           &target);
-        check(has_spot_at(mem, kEntry, Reason::IndirectJump) &&
-                  !has(mem, "rt::resolve_fn<"),
-              "iat jmp non-IAT base+disp: fail closed");
+        require_no_manual(mem, "iat jmp non-IAT base+disp inferred");
+        check(has(mem, "return rt::resolve_fn<std::uint32_t()>("
+                       "rt::rd32(eax + 0x00000004u))();"),
+              "iat jmp non-IAT base+disp: call-site inferred call");
         const EmitResult indexed = emit_bytes(
             bytes_of({0xFF, 0x24, 0x85, 0x4C, 0x00, 0x50, 0x00}), frameless,
             abi, nullptr, false, true, {}, {}, &target);
@@ -8704,7 +8705,8 @@ void guard_indirect_tail_jump_lowering() {
         remember("0048E620 indirect tail jmp override", r.definition);
     }
 
-    // 4) Same shape without an override: no caller-register guessing.
+    // 4) Same shape without an override: the shared call-site inference
+    //    forwards the declared ecx entry argument through resolve_fn.
     {
         BodyAbiResolution abi = make_abi();
         abi.ecx = true;
@@ -8712,17 +8714,16 @@ void guard_indirect_tail_jump_lowering() {
             bytes_of({0x83, 0x79, 0x04, 0x00, 0x75, 0x03, 0x33, 0xC0, 0xC3,
                       0x8B, 0x41, 0x08, 0xFF, 0xE0}),
             frameless, abi);
-        check(has_spot_at(r, kEntry + 12, Reason::IndirectJump),
-              "0048E620 no override: manual indirect_jump");
-        check(fail_detail(r, kEntry + 12, "target unresolved"),
-              "0048E620 no override: detail names unresolved target");
-        check(!has(r, "rt::resolve_fn<"),
-              "0048E620 no override: no resolve_fn emitted");
+        require_no_manual(r, "0048E620 no override inferred");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*ecx*/)>(eax)(ecx);"),
+              "0048E620 no override: call-site inferred resolve_fn");
         const IndirectCallRecord* rec = jmp_record(r, kEntry + 12);
-        check(rec != nullptr && rec->status == IndirectStatus::ManualUnsupported &&
-                  !rec->ecx && !rec->eax && rec->stack_args == 0,
-              "0048E620 no override: manual record never forwards caller ecx");
-        remember("0048E620 no override", r.definition);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->abi_source == TargetAbiSource::CallSiteInfer &&
+                  rec->ecx && !rec->eax && rec->stack_args == 0,
+              "0048E620 no override: auto-inferred record forwards ecx");
+        remember("0048E620 no override inferred", r.definition);
     }
 
     // 5) jmp edx with two pending 32-bit pushes (top push is arg0).
@@ -8858,9 +8859,9 @@ void guard_indirect_tail_jump_lowering() {
         const EmitResult r = emit_bytes(bytes_of({0xFF, 0xE0}), frameless,
                                         make_abi());
         check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
-                  fail_detail(r, kEntry, "target unresolved") &&
+                  fail_detail(r, kEntry, "target register eax inherited") &&
                   !has(r, "rt::resolve_fn<"),
-              "indirect tail jmp no override: fail closed");
+              "indirect tail jmp no override: ambiguous target stays manual");
         remember("indirect tail jmp no override", r.definition);
     }
 
@@ -9014,18 +9015,18 @@ void guard_indirect_tail_jump_lowering() {
         remember("indirect tail jmp unresolved abs slot override", r.definition);
     }
 
-    // 20) A dynamic target (vtable-like load) without an override stays manual:
-    //     never reuse the call-site ecx heuristic for a tail jump.
+    // 20) A dynamic target (vtable-like load) without an override reuses the
+    //     shared call-site ecx inference.
     {
         BodyAbiResolution abi = make_abi();
         abi.ecx = true;
         const EmitResult r = emit_bytes(
             bytes_of({0x8B, 0x01, 0xFF, 0xE0}), frameless, abi);
-        check(has_spot_at(r, kEntry + 2, Reason::IndirectJump) &&
-                  fail_detail(r, kEntry + 2, "target unresolved") &&
-                  !has(r, "rt::resolve_fn<") && !has(r, "/*ecx*/"),
-              "indirect tail jmp vtable without override: manual, no ecx guess");
-        remember("indirect tail jmp vtable without override", r.definition);
+        require_no_manual(r, "indirect tail jmp vtable inferred");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*ecx*/)>(eax)(ecx);"),
+              "indirect tail jmp vtable: call-site inferred ecx argument");
+        remember("indirect tail jmp vtable inferred", r.definition);
     }
 
     // 21) ebp-based memory target stays manual.
@@ -11308,23 +11309,29 @@ void guard_direct_winapi_shim_emission() {
 void guard_x87_height_fail_closed() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
     const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
     {
         // test eax,eax; jz +2; fld1; fld1; ret
         // Fallthrough path reaches the join at depth 1; the taken path reaches
-        // it at depth 0 -> conflicting merge height.
+        // it at depth 0 -> the join block's height is unknown. Only the join
+        // block is fail-closed: the first fld1 (block depth 0) still lowers.
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x02, 0xD9, 0xE8, 0xD9, 0xE8, 0xC3}),
             facts, abi);
         check(r.status != EmitStatus::EmittedAuto,
               "x87 height conflict: function is not emitted auto");
-        check(has_spot_at(r, 0x00401004u, Reason::FpOrVector),
-              "x87 height conflict: first fld1 is manual");
+        check(!has_spot_at(r, 0x00401004u, Reason::FpOrVector),
+              "x87 height conflict: known-depth block still lowers");
         check(has_spot_at(r, 0x00401006u, Reason::FpOrVector),
               "x87 height conflict: join fld1 is manual");
+        check(has(r, "fp0 = 1.0;"),
+              "x87 height conflict: known-depth fld1 lowers natively");
+        check(has(r, "double fp0 = 0.0;"),
+              "x87 height conflict: known-depth block declares fp0");
         check(r.definition.find("rt::x87_") == std::string::npos,
               "x87 height conflict: no rt::x87_ helper");
-        check(r.definition.find("double fp0") == std::string::npos,
-              "x87 height conflict: no x87 locals declared");
         check(r.definition.find("// MANUAL @0x00401006") != std::string::npos,
               "x87 height conflict: manual marker at the join");
         remember("x87 height conflict manual", r.definition);
@@ -16215,6 +16222,226 @@ void guard_pending_esp_alias_and_reserve() {
 
 }  // namespace
 
+// 32b-y) Per-block x87 height dataflow: a step failure in one block taints
+// only that block and its successors; known-noreturn direct calls do not
+// contribute an x87 fallthrough edge to the following block.
+void guard_x87_block_scoped_and_noreturn() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+
+    // cmp eax,0; jnz bad; fld1; jmp join; bad: fstp st(0); join: fld1; ret
+    // The fstp at depth 0 taints only the bad block and the join; the good
+    // block's fld1 keeps its statically known depth (0) and lowers natively.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x00, 0x75, 0x04, 0xD9, 0xE8, 0xEB, 0x02,
+                      0xDD, 0xD8, 0xD9, 0xE8, 0xC3}),
+            frameless, abi);
+        check(has_spot_at(r, 0x00401009u, Reason::FpOrVector),
+              "x87 step failure: bad block stays manual");
+        check(has_spot_at(r, 0x0040100Bu, Reason::FpOrVector),
+              "x87 step failure: tainted join stays manual");
+        check(!has_spot_at(r, 0x00401005u, Reason::FpOrVector),
+              "x87 step failure: independent known-depth block lowers");
+        check(has(r, "fp0 = 1.0;") && has(r, "double fp0 = 0.0;"),
+              "x87 step failure: known-depth fld1 and fp0 declaration kept");
+        check(r.definition.find("rt::x87_") == std::string::npos,
+              "x87 step failure: no rt::x87_ helper");
+        remember("x87 step failure block scoped", r.definition);
+    }
+
+    // cmp eax,0; jz join; fld1; call noreturn; join: fldz; ret
+    // The taken path reaches the join at depth 0; the call path would arrive
+    // at depth 1, but a known-noreturn call has no fallthrough edge.
+    const auto noreturn_code = bytes_of({
+        0x83, 0xF8, 0x00,                    // cmp eax, 0
+        0x74, 0x07,                          // jz +7 -> join
+        0xD9, 0xE8,                          // fld1 (depth 0 -> 1)
+        0xE8, 0xF4, 0x00, 0x00, 0x00,        // call 0x00401100
+        0xD9, 0xEE,                          // join: fldz (depth 0)
+        0xC3,
+    });
+    const char* const noreturn_symbols[] = {
+        "__CxxThrowException@8",
+        "_CxxThrowException(x,x)",
+        "_exit",
+        "terminate(void)",
+        "__startOneArgErrorHandling",
+    };
+    for (const char* symbol : noreturn_symbols) {
+        BodyAbiResolution callee = make_abi();
+        EmitAbiEntry entry;
+        entry.ea = 0x00401100u;
+        entry.abi = &callee;
+        entry.label_only = false;
+        entry.symbol = symbol;
+        std::vector<EmitAbiEntry> abis = {entry};
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r =
+            emit_bytes(noreturn_code, frameless, abi, &index);
+        const std::string label =
+            std::string("x87 noreturn fallthrough ") + symbol;
+        require_no_manual(r, label);
+        check(has(r, "fp0 = 1.0;") && has(r, "fp0 = 0.0;"),
+              label + ": both blocks keep their native x87 lowering");
+        remember(label, r.definition);
+    }
+    {
+        // Control: a normal returning callee propagates depth 1 into the join,
+        // conflicting with the taken path's depth 0 and tainting it.
+        BodyAbiResolution callee = make_abi();
+        EmitAbiEntry entry;
+        entry.ea = 0x00401100u;
+        entry.abi = &callee;
+        entry.label_only = false;
+        std::vector<EmitAbiEntry> abis = {entry};
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r =
+            emit_bytes(noreturn_code, frameless, abi, &index);
+        check(has_spot_at(r, 0x0040100Cu, Reason::FpOrVector),
+              "x87 returning call: fallthrough reaches the join and taints it");
+        check(r.definition.find("\n    fp0 = 0.0;") == std::string::npos,
+              "x87 returning call: tainted join fldz stays manual");
+    }
+}
+
+// 32f-y) Dynamic indirect tail jumps reuse the shared call-site signature
+// inference (registers + pending / entry stack, u32 caller return kind);
+// every ambiguity remains fail-closed.
+void guard_indirect_tail_jump_callsite_inference() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const auto jmp_record = [](const EmitResult& r,
+                               guest_ea site) -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : r.indirect_jumps) {
+            if (rec.call_ea == site) return &rec;
+        }
+        return nullptr;
+    };
+    const auto fail_detail = [](const EmitResult& result, guest_ea ea,
+                                const char* token) {
+        const ManualSpot* spot =
+            find_spot(result, ea, Reason::IndirectJump);
+        return spot != nullptr &&
+               spot->detail.find(token) != std::string::npos;
+    };
+
+    // 1) jmp [eax+4] with no call-site evidence: zero-argument u32 tail.
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xFF, 0x60, 0x04}),
+                                        frameless, make_abi());
+        require_no_manual(r, "tail jmp dynamic mem inferred");
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(eax + 0x00000004u))();"),
+              "tail jmp dynamic mem inferred: resolve_fn shape");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->abi_source == TargetAbiSource::CallSiteInfer &&
+                  rec->target_resolution == TargetResolution::NotAttempted &&
+                  rec->stack_args == 0,
+              "tail jmp dynamic mem inferred: auto record");
+        remember("tail jmp dynamic mem inferred", r.definition);
+    }
+
+    // 2) jmp eax after a visible same-block definition, caller ABI ecx.
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x41, 0x08, 0xFF, 0xE0}), frameless, abi);
+        require_no_manual(r, "tail jmp reg inferred");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*ecx*/)>(eax)(ecx);"),
+              "tail jmp reg inferred: ecx forwarded");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 3);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->abi_source == TargetAbiSource::CallSiteInfer &&
+                  rec->ecx && !rec->eax && rec->stack_args == 0,
+              "tail jmp reg inferred: auto record");
+        remember("tail jmp reg inferred", r.definition);
+    }
+
+    // 3) Pending 32-bit stack args win (top push is arg0).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x6A, 0x01, 0xFF, 0x60, 0x28}), frameless,
+            make_abi());
+        require_no_manual(r, "tail jmp pending inferred");
+        check(has(r, "std::uint32_t p0 = 0x00000001u;"),
+              "tail jmp pending inferred: push snapshot materialized");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(eax + 0x00000028u))(p0);"),
+              "tail jmp pending inferred: pending arg forwarded");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 2);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->stack_args == 1,
+              "tail jmp pending inferred: auto record arity");
+        remember("tail jmp pending inferred", r.definition);
+    }
+
+    // 4) Entry-stack forwarding of the caller's own stack ABI.
+    {
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x60, 0x28}), frameless, abi);
+        require_no_manual(r, "tail jmp entry stack inferred");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(eax + 0x00000028u))(arg0);"),
+              "tail jmp entry stack inferred: arg0 forwarded");
+        remember("tail jmp entry stack inferred", r.definition);
+    }
+
+    // 5) An inherited target register (no same-block write) stays fail-closed.
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xFF, 0xE0}), frameless, make_abi());
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "inherited") &&
+                  !has(r, "rt::resolve_fn<"),
+              "tail jmp inherited target: fail closed");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualAmbiguous,
+              "tail jmp inherited target: manual_ambiguous record");
+    }
+
+    // 6) A 16-bit pending push remains fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x6A, 0x01, 0xFF, 0x60, 0x28}), frameless,
+            make_abi());
+        check(has_spot_at(r, kEntry + 3, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 3, "width 16 != 32") &&
+                  !has(r, "rt::resolve_fn<"),
+              "tail jmp 16-bit pending inferred: fail closed");
+    }
+
+    // 7) Caller stack params with no pending at a non-entry jmp cannot be
+    //    forwarded: fail closed instead of guessing zero stack args.
+    {
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0xC0, 0xFF, 0x60, 0x28}), frameless, abi);
+        check(has_spot_at(r, kEntry + 2, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 2, "no pending stack args") &&
+                  !has(r, "rt::resolve_fn<"),
+              "tail jmp non-entry caller stack args: fail closed");
+    }
+}
+
 int main() {
     guard_standard_frame();
     guard_parameter_names();
@@ -16272,6 +16499,7 @@ int main() {
     guard_host_overrides();
     guard_iat_jump_lowering();
     guard_indirect_tail_jump_lowering();
+    guard_indirect_tail_jump_callsite_inference();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
     guard_seh_prolog4_frame();
@@ -16284,6 +16512,7 @@ int main() {
     guard_determinism();
     guard_return_kind_emission();
     guard_x87_height_fail_closed();
+    guard_x87_block_scoped_and_noreturn();
     guard_frame_scope_emission();
     guard_frame_buffer_layout();
     guard_frame_indexed_buffer();
