@@ -14468,11 +14468,6 @@ void guard_direct_call_surplus() {
     }
     {
         BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
-        callee.return_kind = ReturnKind::Double;
-        expect_two_push_gated(callee, "surplus neg double return");
-    }
-    {
-        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
         std::vector<u8> code;
         push_imm(code, 0x11);
         code.insert(code.end(), {0x66, 0x6A, 0x02});  // 16-bit push
@@ -14614,6 +14609,269 @@ void guard_direct_call_surplus() {
             check(r.definition.find("= guest_fn_") == std::string::npos,
                   "add esp boundary leave: no live call");
         }
+    }
+}
+
+// 33b-bis) Double-return surplus: a Double-returning callee may consume the
+// top declared stack slots while outer pending arguments survive, so the
+// pre-positioned outer slot reaches the following exact call. Both cleanup
+// owners must keep their integer stack effect (Caller KeepAll, Callee
+// PopSlots) independent of the x87 result.
+void guard_double_return_surplus() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller = make_abi();
+    caller.return_kind = ReturnKind::Double;
+    const guest_ea kCalleeA = 0x00401100u;
+    const guest_ea kCalleeB = 0x00401200u;
+    const auto make_callee = [](u32 slots, CleanupOwner cleanup, u16 ret_imm,
+                                ReturnKind kind) {
+        BodyAbiResolution abi = make_abi();
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        abi.return_kind = kind;
+        for (u32 k = 0; k < slots; ++k) {
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+            abi.stack_offsets.push_back(k * 4u);
+        }
+        return abi;
+    };
+    const auto emit_code = [&](const std::vector<u8>& code,
+                               std::vector<EmitAbiEntry> entries) {
+        std::sort(entries.begin(), entries.end(),
+                  [](const EmitAbiEntry& a, const EmitAbiEntry& b) {
+                      return a.ea < b.ea;
+                  });
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        return emit_bytes(code, frameless, caller, &index);
+    };
+    const auto push_imm = [](std::vector<u8>& code, u8 value) {
+        code.push_back(0x6A);
+        code.push_back(value);
+    };
+    const auto add_esp = [](std::vector<u8>& code, u8 value) {
+        code.push_back(0x83);
+        code.push_back(0xC4);
+        code.push_back(value);
+    };
+    const auto call_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+
+    // Caller-cleanup Double callee: the surplus outer push survives the
+    // call and add esp,4 consumes only the inner argument; a later exact
+    // call receives the outer push plus its own fresh push.
+    {
+        BodyAbiResolution inner =
+            make_callee(1, CleanupOwner::Caller, 0, ReturnKind::Double);
+        BodyAbiResolution outer =
+            make_callee(2, CleanupOwner::Caller, 0, ReturnKind::U32);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // outer p0
+        push_imm(code, 0x22);  // inner p1
+        const guest_ea inner_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        add_esp(code, 4);
+        push_imm(code, 0x33);  // outer p2
+        const guest_ea outer_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeB);
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &inner, false},
+                   EmitAbiEntry{kCalleeB, &outer, false}});
+        require_no_manual(r, "double return caller-cleanup surplus");
+        check(r.definition.find(
+                  "fp0 = guest_fn_00401100(p1);") != std::string::npos,
+              "double return caller-cleanup surplus: inner Double call "
+              "takes the top pending slot");
+        check(r.definition.find(
+                  "eax = guest_fn_00401200(p2, p0);") != std::string::npos,
+              "double return caller-cleanup surplus: outer exact call sees "
+              "the surviving push");
+        check(!has_spot_at(r, inner_ea, Reason::CallArgsMismatch) &&
+                  !has_spot_at(r, outer_ea, Reason::CallArgsMismatch),
+              "double return caller-cleanup surplus: neither call is gated");
+        check(r.incompatible.empty(),
+              "double return caller-cleanup surplus: no incompatible row");
+        remember("double return caller-cleanup surplus", r.definition);
+    }
+
+    // Callee-cleanup Double callee: ret 4 pops only its own declared slot;
+    // the outer pending slot remains and feeds the following exact stdcall.
+    {
+        BodyAbiResolution inner =
+            make_callee(1, CleanupOwner::Callee, 4, ReturnKind::Double);
+        BodyAbiResolution outer =
+            make_callee(1, CleanupOwner::Callee, 4, ReturnKind::U32);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // outer p0
+        push_imm(code, 0x22);  // inner p1
+        const guest_ea inner_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        const guest_ea outer_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeB);
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &inner, false},
+                   EmitAbiEntry{kCalleeB, &outer, false}});
+        require_no_manual(r, "double return callee-cleanup surplus");
+        check(r.definition.find(
+                  "fp0 = guest_fn_00401100(p1);") != std::string::npos,
+              "double return callee-cleanup surplus: inner Double call "
+              "takes the top pending slot");
+        check(r.definition.find(
+                  "eax = guest_fn_00401200(p0);") != std::string::npos,
+              "double return callee-cleanup surplus: outer exact call sees "
+              "the surviving push");
+        check(!has_spot_at(r, inner_ea, Reason::CallArgsMismatch) &&
+                  !has_spot_at(r, outer_ea, Reason::CallArgsMismatch),
+              "double return callee-cleanup surplus: neither call is gated");
+        check(r.incompatible.empty(),
+              "double return callee-cleanup surplus: no incompatible row");
+        remember("double return callee-cleanup surplus", r.definition);
+    }
+}
+
+// 33b-ter) Cross-block target-register must-def: a register defined on every
+// reachable predecessor feeds a non-head indirect call at the join. If only
+// one predecessor defines the register the must-def intersection is empty and
+// the target stays IndirectTargetAmbiguous. A caller ABI-declared entry
+// register is defined at the entry block.
+void guard_cross_block_target_mustdef() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+
+    // Both predecessors define edi; the join block starts with nop and the
+    // indirect call follows, so only the cross-block must-def rule can prove
+    // the target.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC9, 0x74, 0x07,
+                      0xBF, 0x11, 0x00, 0x00, 0x00, 0xEB, 0x05,
+                      0xBF, 0x22, 0x00, 0x00, 0x00, 0x90,
+                      0xFF, 0xD7, 0xC3}),
+            frameless, caller);
+        const guest_ea call_ea = kEntry + 17;
+        require_no_manual(r, "cross-block must-def both predecessors");
+        check(!has_spot_at(r, call_ea, Reason::IndirectTargetAmbiguous),
+              "cross-block must-def both predecessors: target is defined");
+        check(has(r, "rt::resolve_fn<std::uint32_t()>(edi)();"),
+              "cross-block must-def both predecessors: live call emitted");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred,
+              "cross-block must-def both predecessors: auto-inferred record");
+        remember("cross-block must-def both predecessors", r.definition);
+    }
+    // Only the fallthrough predecessor defines edi; the jz path jumps
+    // straight to the join, so the intersection must be empty.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC9, 0x74, 0x05,
+                      0xBF, 0x11, 0x00, 0x00, 0x00, 0x90,
+                      0xFF, 0xD7, 0xC3}),
+            frameless, caller);
+        const guest_ea call_ea = kEntry + 10;
+        check(!has(r, "rt::resolve_fn<"),
+              "cross-block must-def single predecessor: no live call");
+        check(has_spot_at(r, call_ea, Reason::IndirectTargetAmbiguous),
+              "cross-block must-def single predecessor: still ambiguous");
+        remember("cross-block must-def single predecessor", r.definition);
+    }
+    // An ABI-declared entry register is defined on every path from entry.
+    {
+        BodyAbiResolution entry_args = make_abi();
+        entry_args.edi = true;
+        const EmitResult r =
+            emit_bytes(bytes_of({0xFF, 0xD7, 0xC3}), frameless, entry_args);
+        require_no_manual(r, "cross-block must-def entry parameter");
+        check(has(r, "rt::resolve_fn<std::uint32_t()>(edi)();"),
+              "cross-block must-def entry parameter: declared register is "
+              "defined at entry");
+        remember("cross-block must-def entry parameter", r.definition);
+    }
+}
+
+// 33b-quater) A block ending in a known-noreturn direct call that was actually
+// emitted has an unobservable continuation: pending argument pushes are dead
+// state, not PushCrossBlock manual spots. The check covers both a known
+// noreturn symbol and the pinned 0x004F1557 abort helper (no descriptive
+// symbol), while a normal returning callee still reports the pending push.
+void guard_noreturn_direct_call_tail_pending() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto emit_tail = [&](guest_ea target, const char* symbol,
+                               const BodyAbiResolution& callee) {
+        EmitAbiEntry entry;
+        entry.ea = target;
+        entry.abi = &callee;
+        entry.label_only = false;
+        entry.symbol = symbol;
+        std::vector<EmitAbiEntry> abis = {entry};
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02,
+                                0xE8, 0x00, 0x00, 0x00, 0x00};
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size());
+        const u32 rel = static_cast<u32>(target - next);
+        code[5] = static_cast<u8>(rel & 0xFFu);
+        code[6] = static_cast<u8>((rel >> 8) & 0xFFu);
+        code[7] = static_cast<u8>((rel >> 16) & 0xFFu);
+        code[8] = static_cast<u8>((rel >> 24) & 0xFFu);
+        return emit_bytes(code, frameless, caller, &index);
+    };
+    {
+        BodyAbiResolution callee = make_abi();
+        const EmitResult r = emit_tail(0x00401100u, "abort", callee);
+        require_no_manual(r, "noreturn direct call tail (symbol)");
+        check(r.definition.find("guest_fn_00401100") != std::string::npos,
+              "noreturn direct call tail (symbol): call emitted");
+        check(!has_spot(r, Reason::PushCrossBlock),
+              "noreturn direct call tail (symbol): pending cleared");
+        remember("noreturn direct call tail symbol", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        const EmitResult r = emit_tail(0x004F1557u, "sub_4F1557", callee);
+        require_no_manual(r, "noreturn direct call tail (0x4F1557)");
+        check(r.definition.find("guest_fn_004F1557") != std::string::npos,
+              "noreturn direct call tail (0x4F1557): call emitted");
+        check(!has_spot(r, Reason::PushCrossBlock),
+              "noreturn direct call tail (0x4F1557): pending cleared");
+        remember("noreturn direct call tail 4F1557", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        const EmitResult r = emit_tail(0x00401100u, "ordinary_helper", callee);
+        check(r.definition.find("guest_fn_00401100") != std::string::npos,
+              "noreturn direct call tail: returning callee still emitted");
+        check(has_spot(r, Reason::PushCrossBlock),
+              "noreturn direct call tail: returning callee keeps the "
+              "pending PushCrossBlock");
+        remember("noreturn direct call tail returning callee", r.definition);
     }
 }
 
@@ -17061,6 +17319,9 @@ int main() {
     guard_aligned_64_stack_arg_call_gate();
     guard_caller_cleanup_residual_reuse();
     guard_switch_jump_tables();
+    guard_double_return_surplus();
+    guard_cross_block_target_mustdef();
+    guard_noreturn_direct_call_tail_pending();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

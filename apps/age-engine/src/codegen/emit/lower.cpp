@@ -108,6 +108,13 @@ bool is_known_noreturn_symbol(std::string_view symbol) {
     return kNames.count(name) != 0;
 }
 
+// Known-noreturn entry points that carry no descriptive CRT symbol in the ABI
+// table. 0x004F1557 reports an invalid parameter (0xC0000417) and then calls
+// TerminateProcess; its trailing `pop esi; retn` is unreachable.
+bool is_known_noreturn_address(guest_ea ea) {
+    return ea == 0x004F1557u;
+}
+
 // MSVC SEH frame helpers in the pinned AGE.EXE. `__SEH_prolog4` owns the EBP
 // frame setup for a `push imm; push imm32; call __SEH_prolog4` entry;
 // `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
@@ -2242,6 +2249,7 @@ private:
     TargetInfo resolve_target(guest_ea target) const;
     void analyze_esp_depth();
     void analyze_gpr_definitions();
+    void analyze_call_target_definitions();
     bool classify_esp_stack_arg(const DecodedInsn& insn, const MemOperand& mem,
                                 u8 access_bits, u32* stack_off,
                                 u8* byte_offset) const;
@@ -2539,6 +2547,10 @@ private:
     // Must-defined GPR mask (full 32-bit body definitions on all reachable
     // paths) before each instruction; guards tail register-input forwarding.
     std::vector<u8> gpr_def_before_;
+    // Must-defined GPR mask before each instruction for indirect call target
+    // inference: includes declared entry parameters and call return-kind
+    // definitions, and propagates across predecessor edges (must-def join).
+    std::vector<u8> call_target_def_before_;
     std::vector<std::vector<PendingRef>> pending_in_;
     std::vector<std::vector<PendingRef>> pending_out_;
     std::vector<bool> pending_join_conflict_;
@@ -7247,6 +7259,110 @@ void Lowerer::analyze_gpr_definitions() {
     }
 }
 
+// Must-defined GPR analysis for indirect-call target registers: unlike the
+// tail-jump-only gpr_def_before_ above, this seeds the caller ABI's declared
+// entry registers and counts call return-kind definitions. A register is set
+// only when every reachable path from the entry has defined it; each block
+// entry is the intersection of all reachable predecessor outs (must-def).
+// Non-convergence leaves every reachable instruction undefined (fail closed).
+void Lowerer::analyze_call_target_definitions() {
+    const std::size_t n = insns_.size();
+    const std::size_t nb = blocks_.size();
+    call_target_def_before_.assign(n, 0);
+    if (n == 0 || nb == 0) return;
+    const u8 kTracked = static_cast<u8>(
+        gpr_bit(0) | gpr_bit(1) | gpr_bit(2) | gpr_bit(3) | gpr_bit(6) |
+        gpr_bit(7));
+    std::vector<u8> defs(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Call) {
+            u8 def = 0;
+            switch (effective_return_kind(call_return_kind(i))) {
+                case abi::ReturnKind::U64:
+                    def = static_cast<u8>(gpr_bit(0) | gpr_bit(2));
+                    break;
+                case abi::ReturnKind::Void:
+                case abi::ReturnKind::Double:
+                    break;
+                case abi::ReturnKind::U32:
+                case abi::ReturnKind::Unknown:
+                default:
+                    def = gpr_bit(0);
+                    break;
+            }
+            defs[i] = def;
+        } else {
+            defs[i] = static_cast<u8>(insn.gpr_write_mask & kTracked);
+        }
+    }
+    u8 entry_seed = 0;
+    if (have_abi_ && abi_ != nullptr) {
+        if (abi_->eax) entry_seed |= gpr_bit(0);
+        if (abi_->ecx) entry_seed |= gpr_bit(1);
+        if (abi_->edx) entry_seed |= gpr_bit(2);
+        if (abi_->ebx) entry_seed |= gpr_bit(3);
+        if (abi_->esi) entry_seed |= gpr_bit(6);
+        if (abi_->edi) entry_seed |= gpr_bit(7);
+    }
+    std::vector<u8> block_in(nb, 0);
+    std::vector<u8> block_out(nb, 0);
+    // Must-def starts at the top of the lattice so a loop backedge only
+    // removes definitions that are truly missing on every path; the entry
+    // block is pinned to the declared caller ABI seed below.
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (!blocks_[b].reachable) continue;
+        block_in[b] = kTracked;
+        block_out[b] = kTracked;
+    }
+    bool changed = true;
+    std::size_t iterations = 0;
+    while (changed && iterations++ < nb * 8u + 64u) {
+        changed = false;
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable) continue;
+            u8 in = 0;
+            if (b == entry_block_) {
+                in = entry_seed;
+            } else {
+                bool any = false;
+                for (const std::size_t pred : block_preds_[b]) {
+                    if (pred >= nb || !blocks_[pred].reachable) continue;
+                    if (!any) {
+                        in = block_out[pred];
+                        any = true;
+                    } else {
+                        in &= block_out[pred];
+                    }
+                }
+                if (!any) in = kTracked;
+            }
+            if (in != block_in[b]) {
+                block_in[b] = in;
+                changed = true;
+            }
+            u8 out = in;
+            const std::size_t begin = blocks_[b].begin;
+            const std::size_t end = std::min(blocks_[b].end, n);
+            for (std::size_t i = begin; i < end; ++i) out |= defs[i];
+            if (out != block_out[b]) {
+                block_out[b] = out;
+                changed = true;
+            }
+        }
+    }
+    const bool converged = !changed;
+    for (std::size_t b = 0; b < nb; ++b) {
+        u8 state = (blocks_[b].reachable && converged) ? block_in[b] : 0;
+        const std::size_t begin = blocks_[b].begin;
+        const std::size_t end = std::min(blocks_[b].end, n);
+        for (std::size_t i = begin; i < end; ++i) {
+            call_target_def_before_[i] = state;
+            state |= defs[i];
+        }
+    }
+}
+
 bool Lowerer::classify_esp_stack_arg(const DecodedInsn& insn,
                                      const MemOperand& mem, u8 access_bits,
                                      u32* stack_off,
@@ -8216,6 +8332,7 @@ bool Lowerer::is_noreturn_direct_call(std::size_t index) const {
         return false;
     }
     const guest_ea target = *insn.branch_target;
+    if (is_known_noreturn_address(target)) return true;
     if (in_.index == nullptr) return false;
     const auto& imports = in_.index->imports;
     const auto thunk = std::lower_bound(
@@ -13865,7 +13982,12 @@ CallSiteSignature Lowerer::infer_call_site_signature(
     std::vector<std::pair<Reason, std::string>> unsupported;
     std::vector<std::pair<Reason, std::string>> ambiguous;
 
-    if (target_is_reg && !register_defined_in_block(index, target_reg)) {
+    const u8 target_defined =
+        index < call_target_def_before_.size()
+            ? call_target_def_before_[index]
+            : 0;
+    if (target_is_reg &&
+        (target_defined & gpr_bit(target_reg)) == 0) {
         ambiguous.push_back(
             {Reason::IndirectTargetAmbiguous,
              "target register " + std::string(reg_name(target_reg)) +
@@ -14397,10 +14519,27 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
 }
 
 void Lowerer::analyze_indirect_calls() {
+    if (pending_in_.size() != blocks_.size()) {
+        indirect_plans_.assign(insns_.size(), IndirectPlan{});
+        pending_lost_at_.assign(insns_.size(), false);
+        analyze_call_target_definitions();
+        return;
+    }
+    // Target-register must-def depends on call return kinds (including
+    // resolved indirect plans), and inference depends on that mask: iterate
+    // until the mask is a fixed point. A final bounded pass is fail-closed.
     indirect_plans_.assign(insns_.size(), IndirectPlan{});
     pending_lost_at_.assign(insns_.size(), false);
-    if (pending_in_.size() != blocks_.size()) return;
-    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+    analyze_call_target_definitions();
+    constexpr std::size_t kMaxTargetDefPasses = 8;
+    for (std::size_t target_pass = 0;
+         target_pass <= kMaxTargetDefPasses; ++target_pass) {
+        if (target_pass == kMaxTargetDefPasses) {
+            call_target_def_before_.assign(insns_.size(), 0);
+        }
+        indirect_plans_.assign(insns_.size(), IndirectPlan{});
+        pending_lost_at_.assign(insns_.size(), false);
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<PendingRef> pending = pending_in_[b];
         bool lost = b < pending_lost_.size() && pending_lost_[b];
         // Slots at block entry are reliable iff the entry is untainted; every
@@ -14645,6 +14784,11 @@ void Lowerer::analyze_indirect_calls() {
                 continue;
             }
         }
+        }
+        if (target_pass == kMaxTargetDefPasses) break;
+        const std::vector<u8> used = call_target_def_before_;
+        analyze_call_target_definitions();
+        if (call_target_def_before_ == used) break;
     }
 }
 
@@ -15437,10 +15581,11 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
         if (pending_count > gate.slots) {
             const bool direct_call =
                 insn.op == Op::Call && insn.branch == BranchKind::Direct;
-            const bool kind_ok =
-                !info.abi->st0 &&
-                effective_return_kind(info.abi->return_kind) !=
-                    abi::ReturnKind::Double;
+            // A Double-returning callee may also take surplus outer pending
+            // slots: the x87 result is orthogonal to the integer stack effect
+            // (Caller cleanup keeps outer slots, Callee cleanup pops only its
+            // own declared slots).
+            const bool kind_ok = !info.abi->st0;
             if (!direct_call || !pending_all_32 ||
                 pending_count > 256 || !kind_ok ||
                 !typed_surplus_abi_ok(*info.abi, gate.slots)) {
@@ -18766,10 +18911,16 @@ void Lowerer::emit_body(std::string* body) {
         const bool trap_terminal =
             block.end > block.begin &&
             insns_[block.end - 1].flow == FlowClass::Trap;
-        if (trap_terminal) {
-            // The block ends in a noreturn rt::trap. Pending argument pushes
-            // left on the unobservable stack are dead state, not unresolved
-            // cross-block pushes (no manual spot/trap is emitted).
+        const bool noreturn_call_terminal =
+            block.end > block.begin &&
+            is_noreturn_direct_call(block.end - 1) &&
+            !states_[block.end - 1].primary_manual &&
+            !states_[block.end - 1].manual_pre;
+        if (trap_terminal || noreturn_call_terminal) {
+            // The block ends in a noreturn rt::trap or a known-noreturn direct
+            // call that was actually emitted. Pending argument pushes left on
+            // the unobservable stack are dead state, not unresolved cross-block
+            // pushes (no manual spot/trap is emitted).
             pending_.clear();
         } else if (!pending_.empty()) {
             const auto same_pending_identity = [&](const std::size_t succ) {
