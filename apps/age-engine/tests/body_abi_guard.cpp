@@ -276,6 +276,64 @@ void guard_fp_stack_arg_type_confirmation() {
         check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
               "fp type: 80-bit x87 stack arg keeps type_unconfirmed");
     }
+
+    // Positive: fldcw word ptr [ebp+0Ah] / fnstcw word ptr [ebp+0Ah] access
+    // the upper 16 bits of stack slot 0. That is an in-slot FP access and
+    // must not force type_unconfirmed.
+    {
+        const BodyFunctionScan fldcw = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x6D, 0x0A, 0x5D, 0xC3}));
+        check(fldcw.abi.fp_stack_arg && !fldcw.abi.fp_stack_arg_unconfirmed &&
+                  !fldcw.abi.width_unconfirmed &&
+                  fldcw.abi.stack_args.size() == 1 &&
+                  fldcw.abi.stack_args[0].stack_off == 0 &&
+                  fldcw.abi.stack_args[0].width_bits == 16 &&
+                  fldcw.abi.stack_args[0].read,
+              "fp type: fldcw word [ebp+0Ah] is an in-slot 16-bit FP read");
+        const BodyAbiResolution r = resolve_auto(fldcw.abi);
+        check(r.generated && !r.type_unconfirmed && !r.width_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 16 &&
+                  !r.stack_params[0].width_unconfirmed,
+              "fp type: in-slot 16-bit FLDCW confirms the dword slot");
+
+        const BodyFunctionScan fnstcw = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x7D, 0x0A, 0x5D, 0xC3}));
+        check(fnstcw.abi.fp_stack_arg && !fnstcw.abi.fp_stack_arg_unconfirmed &&
+                  fnstcw.abi.stack_args.size() == 1 &&
+                  fnstcw.abi.stack_args[0].stack_off == 0 &&
+                  fnstcw.abi.stack_args[0].width_bits == 16 &&
+                  fnstcw.abi.stack_args[0].write,
+              "fp type: fnstcw word [ebp+0Ah] is an in-slot 16-bit FP write");
+        const BodyAbiResolution w = resolve_auto(fnstcw.abi);
+        check(w.generated && !w.type_unconfirmed && !w.width_unconfirmed,
+              "fp type: in-slot 16-bit FNSTCW resolves without type_unconfirmed");
+    }
+
+    // Negative: a 16-bit FP word at byte 3 crosses the 4-byte slot boundary.
+    {
+        const BodyFunctionScan crossing = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x6D, 0x0B, 0x5D, 0xC3}));
+        check(crossing.abi.fp_stack_arg && crossing.abi.fp_stack_arg_unconfirmed &&
+                  crossing.abi.width_unconfirmed &&
+                  crossing.abi.stack_args.size() == 1 &&
+                  crossing.abi.stack_args[0].width_bits == 16,
+              "fp type: fldcw word [ebp+0Bh] crosses the slot boundary");
+        const BodyAbiResolution r = resolve_auto(crossing.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: slot-crossing 16-bit FP access keeps type_unconfirmed");
+    }
+    {
+        const BodyFunctionScan dword_crossing = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x0A, 0x5D, 0xC3}));
+        check(dword_crossing.abi.fp_stack_arg &&
+                  dword_crossing.abi.fp_stack_arg_unconfirmed &&
+                  dword_crossing.abi.width_unconfirmed,
+              "fp type: fld dword [ebp+0Ah] crosses the slot boundary");
+        const BodyAbiResolution r = resolve_auto(dword_crossing.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: slot-crossing dword FP access keeps type_unconfirmed");
+    }
 }
 
 // 1b) width confirmation is per 4-byte stack slot: sub-width accesses inside
@@ -858,14 +916,23 @@ void guard_manual_override() {
                 usercall_body.abi, completion, usercall, true, true);
             const std::string skeleton = render_body_skeleton_definition(
                 kFunctionEa, "sub_401000", resolved, usercall_body.abi);
+            // The body is fully confirmed (`mov eax,ecx; ret`), so the old
+            // regs_unconfirmed UNKNOWN marker is rechecked and dropped while
+            // explicit manual-only EAX survives and ECX comes from the body;
+            // stale manual EBX/ESI/EDI declarations are replaced.
+            check(resolved.generated && resolved.manual && resolved.ecx &&
+                      !resolved.edx && resolved.eax && !resolved.ebx &&
+                      !resolved.esi && !resolved.edi &&
+                      resolved.unknown_reasons.empty(),
+                  "manual override: usercall UNKNOWN rechecked against body facts");
             check(skeleton.find("eax_arg") != std::string::npos &&
-                      skeleton.find("ebx_arg") != std::string::npos &&
-                      skeleton.find("esi_arg") != std::string::npos &&
-                      skeleton.find("edi_arg") != std::string::npos &&
-                      skeleton.find("ecx_arg") == std::string::npos &&
-                      skeleton.find("unknown=regs_unconfirmed") !=
-                          std::string::npos,
-                  "manual override: usercall render carries extra registers and unknown");
+                      skeleton.find("ecx_arg") != std::string::npos &&
+                      skeleton.find("ebx_arg") == std::string::npos &&
+                      skeleton.find("esi_arg") == std::string::npos &&
+                      skeleton.find("edi_arg") == std::string::npos &&
+                      skeleton.find("unknown=none") != std::string::npos,
+                  "manual override: usercall render keeps explicit EAX and "
+                  "adopts the confirmed body ECX");
         }
     }
 
@@ -1438,9 +1505,36 @@ void guard_other_unsupported_shapes() {
     check(other.abi.other_reg_param &&
               (other.abi.other_reg_mask & static_cast<u8>(1u << 3)) != 0,
           "other regs: EBX read-before-write is flagged");
-    check(!resolve_auto(other.abi).generated &&
-              resolve_auto(other.abi).unsupported_reason == "other_reg_params",
-          "other regs: resolves unsupported");
+    {
+        const BodyAbiResolution r = resolve_auto(other.abi);
+        check(r.generated && r.unsupported_reason.empty() &&
+                  r.ebx && !r.esi && !r.edi &&
+                  !r.ecx && !r.edx && !r.eax,
+              "other regs: EBX read-before-write resolves to an ebx parameter");
+    }
+    {
+        const BodyFunctionScan all = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0xC3, 0x8B, 0xC6, 0x8B, 0xC7, 0x5D,
+             0xC3}));
+        check(all.abi.other_reg_mask ==
+                  static_cast<u8>((1u << 3) | (1u << 6) | (1u << 7)),
+              "other regs: EBX+ESI+EDI live-in mask is complete");
+        const BodyAbiResolution r = resolve_auto(all.abi);
+        check(r.generated && r.unsupported_reason.empty() &&
+                  r.ebx && r.esi && r.edi &&
+                  r.unknown_reasons.empty() && !r.width_unconfirmed &&
+                  !r.type_unconfirmed,
+              "other regs: EBX+ESI+EDI auto-resolve without unknown markers");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", r, all.abi);
+        check(skeleton.find("std::uint32_t ebx_arg") != std::string::npos &&
+                  skeleton.find("std::uint32_t esi_arg") != std::string::npos &&
+                  skeleton.find("std::uint32_t edi_arg") != std::string::npos &&
+                  skeleton.find("ebx_arg=EBX(source=body)") !=
+                      std::string::npos &&
+                  skeleton.find("other_reg") == std::string::npos,
+              "other regs: skeleton renders confirmed body EBX/ESI/EDI parameters");
+    }
 
     const BodyFunctionScan body = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
@@ -1462,6 +1556,261 @@ void guard_other_unsupported_shapes() {
         check(!cf.generated &&
                   cf.unsupported_reason == "unsupported_control_flow",
               "extent: unsupported control flow reason");
+    }
+}
+
+// 10c) Plan A: a manual group carrying old UNKNOWN markers is rechecked
+// against the current body facts. Only a fully confirmed auto resolution
+// replaces the stale manual shape (registers/stack/cleanup) and clears the
+// UNKNOWN markers; explicit manual return semantics, manual-only EAX/ST0
+// inputs, and downstream VARARGS/tail stacking stay intact. Any unconfirmed
+// auto fact (wide FP, extent_incomplete, control flow) keeps the old manual
+// fields and UNKNOWN markers untouched.
+void guard_manual_unknown_reconfirmed() {
+    // Explicit manual RET kinds survive the adoption of a confirmed auto shape.
+    for (const auto& entry :
+         {std::pair<const char*, ReturnKind>{"u64", ReturnKind::U64},
+          std::pair<const char*, ReturnKind>{"double", ReturnKind::Double},
+          std::pair<const char*, ReturnKind>{"void", ReturnKind::Void}}) {
+        const std::string text =
+            "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "UNKNOWN\tg\tregs_unconfirmed\n"
+            "RET\tg\t" +
+            std::string(entry.first) +
+            "\n"
+            "MEMBER\tg\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: RET TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        check(sig != nullptr, "manual recheck: RET member signature found");
+        if (sig == nullptr) continue;
+        const BodyFunctionScan body = scan_bytes(bytes_of({0xC3}));
+        const BodyAbiResolution auto_res = resolve_auto(body.abi);
+        check(auto_res.generated && !auto_res.manual &&
+                  auto_res.unsupported_reason.empty() &&
+                  auto_res.unknown_reasons.empty() &&
+                  !auto_res.width_unconfirmed && !auto_res.type_unconfirmed,
+              "manual recheck: synthetic ret body auto-confirms");
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved = resolve_body_abi(
+            body.abi, completion, sig, true, true);
+        check(resolved.generated && resolved.manual &&
+                  resolved.unknown_reasons.empty() &&
+                  resolved.return_kind == entry.second &&
+                  resolved.return_source == ReturnSource::Manual &&
+                  !resolved.return_unconfirmed,
+              "manual recheck: explicit manual RET kind survives UNKNOWN clear");
+    }
+
+    // Stale manual shape fields must be replaced, not just the UNKNOWN token:
+    // GROUP says ECX+EDX, stack {0}, Callee/ret 4, while the confirmed body is
+    // `mov eax,1; ret` (no register params, no stack, Caller/ret 0). Manual
+    // EAX/ST0 inputs and the manual RET U64 remain explicit.
+    {
+        const std::string text =
+            "GROUP\trechecked_ret\t1\t1\t0\tCallee\t4\ttrue\tg\n"
+            "REGS\trechecked_ret\teax,st0\n"
+            "UNKNOWN\trechecked_ret\tregs_unconfirmed,type_unconfirmed\n"
+            "RET\trechecked_ret\tu64\n"
+            "MEMBER\trechecked_ret\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: stale-shape TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        check(sig != nullptr && sig->ecx && sig->edx && sig->eax &&
+                  sig->st0 && sig->st0_inputs == 1 &&
+                  sig->stack_offsets.size() == 1 &&
+                  sig->unknown_reasons == "regs_unconfirmed,type_unconfirmed",
+              "manual recheck: stale manual signature carries the old facts");
+        if (sig != nullptr) {
+            const BodyFunctionScan body = scan_bytes(bytes_of(
+                {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D,
+                 0xC3}));
+            const BodyAbiResolution auto_res = resolve_auto(body.abi);
+            check(auto_res.generated && !auto_res.manual && !auto_res.ecx &&
+                      !auto_res.edx && auto_res.stack_offsets.empty() &&
+                      auto_res.cleanup == CleanupOwner::Caller &&
+                      auto_res.ret_imm_bytes == 0,
+                  "manual recheck: confirmed body differs from the stale shape");
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, sig, true, true);
+            check(resolved.generated && resolved.manual &&
+                      resolved.manual_group == "rechecked_ret" &&
+                      !resolved.ecx && !resolved.edx &&
+                      !resolved.ebx && !resolved.esi && !resolved.edi &&
+                      resolved.stack_offsets.empty() &&
+                      resolved.stack_params.empty() &&
+                      resolved.cleanup == CleanupOwner::Caller &&
+                      resolved.ret_imm_bytes == 0 &&
+                      resolved.ret_imm_unique && !resolved.no_ret &&
+                      resolved.eax && resolved.st0 &&
+                      resolved.st0_inputs == 1 &&
+                      resolved.return_kind == ReturnKind::U64 &&
+                      resolved.return_source == ReturnSource::Manual &&
+                      !resolved.return_unconfirmed &&
+                      resolved.unknown_reasons.empty() &&
+                      !resolved.width_unconfirmed &&
+                      !resolved.type_unconfirmed,
+                  "manual recheck: stale shape adopts auto facts, clears "
+                  "UNKNOWN, and keeps explicit EAX/ST0/RET U64");
+            const std::string skeleton = render_body_skeleton_definition(
+                kFunctionEa, "sub_401000", resolved, body.abi);
+            check(skeleton.find("manual_group=rechecked_ret") !=
+                      std::string::npos &&
+                      skeleton.find("std::uint32_t eax_arg") !=
+                          std::string::npos &&
+                      skeleton.find("double st0_arg") != std::string::npos &&
+                      skeleton.find("ecx_arg") == std::string::npos &&
+                      skeleton.find("edx_arg") == std::string::npos &&
+                      skeleton.find("arg0") == std::string::npos &&
+                      skeleton.find("unknown=none") != std::string::npos,
+                  "manual recheck: skeleton renders only the reconciled shape");
+        }
+    }
+
+    // Auto not fully confirmed (wide FP stack arg -> width/type unconfirmed):
+    // keep the old manual fields and UNKNOWN markers untouched.
+    {
+        const std::string text =
+            "GROUP\tstale_wide\t1\t0\t0\tCallee\t4\ttrue\tg\n"
+            "UNKNOWN\tstale_wide\ttype_unconfirmed,regs_unconfirmed\n"
+            "MEMBER\tstale_wide\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: unconfirmed-auto TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        const BodyFunctionScan body = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC3}));
+        const BodyAbiResolution auto_res = resolve_auto(body.abi);
+        check(auto_res.generated && !auto_res.manual &&
+                  (auto_res.width_unconfirmed || auto_res.type_unconfirmed),
+              "manual recheck: wide FP body auto result is unconfirmed");
+        if (sig != nullptr) {
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, sig, true, true);
+            check(resolved.generated && resolved.manual &&
+                      resolved.manual_group == "stale_wide" &&
+                      resolved.ecx && !resolved.edx &&
+                      resolved.stack_offsets.size() == 1 &&
+                      resolved.stack_offsets[0] == 0 &&
+                      resolved.cleanup == CleanupOwner::Callee &&
+                      resolved.ret_imm_bytes == 4 &&
+                      resolved.unknown_reasons ==
+                          "type_unconfirmed,regs_unconfirmed" &&
+                      resolved.width_unconfirmed &&
+                      resolved.type_unconfirmed,
+                  "manual recheck: unconfirmed auto keeps old manual shape and UNKNOWN");
+        }
+    }
+
+    // Auto unfinished because extent_complete is false: keep manual UNKNOWN.
+    {
+        const std::string text =
+            "GROUP\tstale_extent\t1\t0\t0\tCallee\t4\ttrue\tg\n"
+            "UNKNOWN\tstale_extent\textent_incomplete\n"
+            "MEMBER\tstale_extent\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: extent TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        const BodyFunctionScan body = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+        const BodyAbiResolution auto_res =
+            resolve_body_abi(body.abi, BodyRegCompletion{}, nullptr, true,
+                             false);
+        check(auto_res.generated &&
+                  auto_res.unknown_reasons.find("extent_incomplete") !=
+                      std::string::npos,
+              "manual recheck: incomplete extent marks the auto result unknown");
+        if (sig != nullptr) {
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, sig, true, false);
+            check(resolved.generated && resolved.manual &&
+                      resolved.ecx &&
+                      resolved.stack_offsets.size() == 1 &&
+                      resolved.cleanup == CleanupOwner::Callee &&
+                      resolved.ret_imm_bytes == 4 &&
+                      resolved.unknown_reasons == "extent_incomplete",
+                  "manual recheck: extent_incomplete keeps the manual shape");
+        }
+    }
+
+    // Decode/control-flow failure keeps the manual UNKNOWN unchanged.
+    {
+        const std::string text =
+            "GROUP\tstale_cf\t1\t0\t-\tCaller\t0\ttrue\tg\n"
+            "UNKNOWN\tstale_cf\tcontrol_flow_unknown\n"
+            "MEMBER\tstale_cf\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual recheck: control-flow TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        BodyAbiFacts body = scan_bytes(bytes_of({0xC3})).abi;
+        body.unsupported_control_flow_count = 1;
+        const BodyAbiResolution auto_res = resolve_auto(body);
+        check(!auto_res.generated &&
+                  auto_res.unsupported_reason == "unsupported_control_flow",
+              "manual recheck: control-flow body auto result is unsupported");
+        if (sig != nullptr) {
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body, completion, sig, true, true);
+            check(resolved.generated && resolved.manual &&
+                      resolved.ecx && resolved.stack_offsets.empty() &&
+                      resolved.cleanup == CleanupOwner::Caller &&
+                      resolved.unknown_reasons == "control_flow_unknown",
+                  "manual recheck: control-flow failure keeps the manual shape");
+        }
+    }
+
+    // A reconciled manual group still stacks with downstream VARARGS and tail
+    // inheritance: the stale manual {0} slot list is replaced by the body's
+    // four confirmed slots, so min_fixed_slots=3 validates.
+    {
+        const BodyFunctionScan body = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x03, 0x45, 0x0C, 0x03,
+             0x45, 0x10, 0x8D, 0x4D, 0x14, 0x5D, 0xC3}));
+        ManualAbiSignature sig;
+        sig.group = "va_recheck";
+        sig.stack_offsets.push_back(0);
+        sig.cleanup = CleanupOwner::Caller;
+        sig.return_unconfirmed = true;
+        sig.unknown_reasons = "regs_unconfirmed";
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved =
+            resolve_body_abi(body.abi, completion, &sig, true, true);
+        check(resolved.generated && resolved.manual &&
+                  resolved.stack_offsets.size() == 4 &&
+                  resolved.stack_params.size() == 4 &&
+                  resolved.cleanup == CleanupOwner::Caller &&
+                  resolved.ret_imm_bytes == 0 &&
+                  resolved.unknown_reasons.empty(),
+              "manual recheck: VARARGS body adopts the confirmed four slots");
+        std::string why;
+        check(validate_varargs_min_fixed(resolved, 3, &why),
+              "manual recheck: VARARGS min_fixed=3 validates after reconciliation",
+              why.c_str());
+        BodyAbiResolution annotated = resolved;
+        annotated.varargs_min_fixed_slots = 3;
+        const BodyAbiResolution inherited =
+            inherit_tail_abi(annotated, 0x00401008u);
+        check(inherited.varargs_min_fixed_slots == 3 &&
+                  inherited.stack_params.size() == 4,
+              "manual recheck: VARARGS annotation survives tail inheritance");
     }
 }
 
@@ -3044,6 +3393,7 @@ int main() {
     guard_frameless_esp_entry_args();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();
+    guard_manual_unknown_reconfirmed();
     guard_return_kind_abi();
     guard_return_facts_scan();
     guard_seh_prolog4_frame();

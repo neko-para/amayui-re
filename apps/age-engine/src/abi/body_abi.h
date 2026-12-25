@@ -8,7 +8,8 @@
 //   - entry ECX/EDX read-before-write (instruction-level operand access),
 //   - ret / ret imm and cleanup owner (ret_imm > 0 => Callee, else Caller),
 //   - unsupported shape markers (frameless, incomplete extent, unsupported
-//     control flow, 64-bit/FP stack arguments, other register parameters).
+//     control flow, 64-bit/FP stack arguments);
+//   - entry live-in EBX/ESI/EDI parameters (plain GPR32 usercall registers).
 //
 // Unknown data instructions are not rejected: their operands still carry
 // read/write and memory facts. Return types are carried as explicit ABI facts
@@ -130,8 +131,9 @@ struct BodyAbiFacts {
     u32 stack_span_bytes = 0;
     bool width_unconfirmed = false; // any stack slot not confirmed as 32-bit
     bool fp_stack_arg = false;          // any FP/vector stack access
-    // True when an FP/vector stack access is not a confirmed aligned 32-bit
-    // single-slot dword access (unknown width, unaligned, or slot-crossing).
+    // True when an FP/vector stack access is wider than 32 bits or crosses a
+    // 4-byte slot boundary. In-slot 8/16/32-bit FP/vector accesses (e.g.
+    // fnstcw/fldcw word access) observe the dword slot and stay confirmed.
     // Only such accesses force type_unconfirmed.
     bool fp_stack_arg_unconfirmed = false;
     bool wide_stack_arg = false;      // > 32-bit stack access
@@ -185,8 +187,7 @@ struct BodyAbiFacts {
 };
 
 // True when a stack argument's type must stay unconfirmed: any >32-bit stack
-// access, or an FP/vector access that is not a confirmed aligned single-slot
-// 32-bit dword.
+// access, or an FP/vector access wider than 32 bits or crossing a 4-byte slot.
 bool body_type_unconfirmed(const BodyAbiFacts& body);
 
 // One direct call site and the explicit ECX/EDX write evidence seen before it,

@@ -1230,12 +1230,12 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                 }
                 if (insn.fp_or_vector) {
                     facts.fp_stack_arg = true;
-                    // An aligned 32-bit FP/vector (e.g. float / MMX dword)
-                    // stack argument occupies exactly one confirmed dword slot
-                    // and is passed as a raw uint32 bit pattern. Wider,
-                    // unknown-width, unaligned, or slot-crossing FP/vector
-                    // accesses stay fail-closed.
-                    if (operand.width_bits != 32 || byte_in_slot != 0) {
+                    // A FP/vector stack access wholly inside one 4-byte slot
+                    // (including a 16-bit fnstcw/fldcw word access at an even
+                    // sub-offset) observes that dword slot; only >32-bit
+                    // accesses and slot-crossing accesses stay fail-closed.
+                    if (operand.width_bits > 32 ||
+                        byte_in_slot + access_bytes > 4u) {
                         facts.fp_stack_arg_unconfirmed = true;
                     }
                 }
@@ -2719,6 +2719,39 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.type_unconfirmed =
             manual_wide && body_type_unconfirmed(body);
         resolution.unknown_reasons = manual->unknown_reasons;
+        // A manual group whose only uncertainty was an old UNKNOWN marker can
+        // be rechecked against the current body facts. Only a fully confirmed
+        // auto resolution may replace the stale manual shape (ECX/EDX,
+        // EBX/ESI/EDI, stack params, cleanup). Explicit manual-only semantics
+        // (return kind/source, EAX, hidden ST0 inputs, varargs) are preserved.
+        if (!manual->unknown_reasons.empty() && extent_ok && extent_complete) {
+            const BodyAbiResolution auto_res =
+                resolve_body_abi(body, completion, nullptr, extent_ok,
+                                 extent_complete);
+            if (auto_res.generated && !auto_res.manual &&
+                auto_res.unsupported_reason.empty() &&
+                auto_res.unknown_reasons.empty() &&
+                !auto_res.width_unconfirmed && !auto_res.type_unconfirmed &&
+                !body.decode_failed && !body.liveness_unknown &&
+                body.unsupported_control_flow_count == 0) {
+                resolution.ecx = auto_res.ecx;
+                resolution.ecx_source = auto_res.ecx_source;
+                resolution.edx = auto_res.edx;
+                resolution.edx_source = auto_res.edx_source;
+                resolution.ebx = auto_res.ebx;
+                resolution.esi = auto_res.esi;
+                resolution.edi = auto_res.edi;
+                resolution.stack_offsets = auto_res.stack_offsets;
+                resolution.stack_params = auto_res.stack_params;
+                resolution.cleanup = auto_res.cleanup;
+                resolution.ret_imm_bytes = auto_res.ret_imm_bytes;
+                resolution.ret_imm_unique = auto_res.ret_imm_unique;
+                resolution.no_ret = auto_res.no_ret;
+                resolution.width_unconfirmed = false;
+                resolution.type_unconfirmed = false;
+                resolution.unknown_reasons.clear();
+            }
+        }
         return resolution;
     }
     if (!extent_ok) {
@@ -2777,10 +2810,6 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.unsupported_reason = "ret_imm_conflict";
         return resolution;
     }
-    if (body.other_reg_param) {
-        resolution.unsupported_reason = "other_reg_params";
-        return resolution;
-    }
     resolution.generated = true;
     resolution.manual = false;
     if (completion.ecx_conflict) {
@@ -2800,6 +2829,9 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         body.edx_param ? BodyRegSource::Body : completion.edx_source;
     resolution.edx = body.edx_param ||
                      completion.edx_source != BodyRegSource::None;
+    resolution.ebx = (body.other_reg_mask & kBitEbx) != 0;
+    resolution.esi = (body.other_reg_mask & kBitEsi) != 0;
+    resolution.edi = (body.other_reg_mask & kBitEdi) != 0;
     for (const BodyStackArg& arg : body.stack_args) {
         resolution.stack_offsets.push_back(arg.stack_off);
         resolution.stack_params.push_back(arg);
@@ -3179,9 +3211,11 @@ std::string render_body_skeleton_definition(
                      ? std::string("manual")
                      : std::string(body_reg_source_name(resolution.edx_source)));
     add_register(resolution.eax, "eax_arg", "EAX", std::string("manual"));
-    add_register(resolution.ebx, "ebx_arg", "EBX", std::string("manual"));
-    add_register(resolution.esi, "esi_arg", "ESI", std::string("manual"));
-    add_register(resolution.edi, "edi_arg", "EDI", std::string("manual"));
+    const std::string other_source =
+        resolution.manual ? std::string("manual") : std::string("body");
+    add_register(resolution.ebx, "ebx_arg", "EBX", other_source);
+    add_register(resolution.esi, "esi_arg", "ESI", other_source);
+    add_register(resolution.edi, "edi_arg", "EDI", other_source);
     const u8 st0_count =
         resolution.st0_inputs != 0
             ? resolution.st0_inputs
@@ -3214,10 +3248,6 @@ std::string render_body_skeleton_definition(
     if (resolution.type_unconfirmed) {
         if (!unknown.empty()) unknown += ",";
         unknown += "type";
-    }
-    if (!manual && body.other_reg_param) {
-        if (!unknown.empty()) unknown += ",";
-        unknown += "other_reg";
     }
     if (!resolution.unknown_reasons.empty()) {
         if (!unknown.empty()) unknown += ",";
