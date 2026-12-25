@@ -5785,14 +5785,16 @@ void Lowerer::recover_save_pairs_by_token() {
                         return true;
                     }
                 } else if (base_ebp) {
-                    if (!cand_ebp_known) return true;
-                    const std::int64_t protected_low =
-                        cand_ebp_off -
-                        4 * static_cast<std::int64_t>(st.toks.size());
-                    const std::int64_t protected_high =
-                        cand_ebp_off + 4;
-                    if (low < protected_high && high > protected_low) {
-                        return true;
+                    if (frame_recognized()) {
+                        if (!cand_ebp_known) return true;
+                        const std::int64_t protected_low =
+                            cand_ebp_off -
+                            4 * static_cast<std::int64_t>(st.toks.size());
+                        const std::int64_t protected_high =
+                            cand_ebp_off + 4;
+                        if (low < protected_high && high > protected_low) {
+                            return true;
+                        }
                     }
                 } else {
                     return true;

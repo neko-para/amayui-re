@@ -17455,7 +17455,26 @@ void guard_x87_ftst_fxam() {
           "x87 ftst/fxam: emitted fxam classification");
 }
 
+void guard_frameless_ebp_mem_write_save_restore() {
+    const std::vector<u8> bytes = {
+        0x56,              // push esi
+        0x89, 0x45, 0x04,  // mov [ebp+4], eax (frameless EBP as GP pointer)
+        0x5E,              // pop esi
+        0xC3,              // ret
+    };
+    BodyAbiFacts frameless;
+    BodyAbiResolution abi;
+    abi.generated = true;
+    abi.cleanup = CleanupOwner::Caller;
+    abi.return_kind = ReturnKind::Void;
+    abi.eax = true;
+    const EmitResult res = emit_bytes(bytes, frameless, abi);
+    check(!has_spot(res, Reason::PopWithoutPush),
+          "frameless ebp mem write: does not clobber save slot");
+}
+
 int main() {
+    guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
     guard_standard_frame();
     guard_parameter_names();
