@@ -13895,11 +13895,8 @@ bool Lowerer::simulate_pending_lost(std::size_t block, bool lost) const {
         const DecodedInsn& insn = insns_[i];
         if (insn.op == Op::Push || insn.op == Op::Pop) continue;
         if (insn.op == Op::Call) {
-            if (insn.branch != BranchKind::Direct &&
-                find_indirect_override(insn.ea) != nullptr) {
-                // An override retains the pending pushes it does not consume.
-                continue;
-            }
+            // Explicit indirect overrides carry exact stack_args just like
+            // direct/auto-inferred calls, so do not preserve incoming taint.
             lost = false;
             continue;
         }
@@ -13994,7 +13991,7 @@ bool Lowerer::pending_merge_eligible(
     std::size_t k = 0;
     for (std::size_t idx = 0; idx < preds.size(); ++idx) {
         const std::size_t p = preds[idx];
-        if (p < lost.size() && lost[p]) return false;
+        if (p < lost.size() && simulate_pending_lost(p, lost[p])) return false;
         if (idx == 0) {
             k = pending_out_[p].size();
         } else if (pending_out_[p].size() != k) {
@@ -14673,7 +14670,9 @@ void Lowerer::compute_pending_flow() {
                 if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
                     continue;
                 }
-                if (pending_lost_[p]) merge_ok = false;
+                if (simulate_pending_lost(p, pending_lost_[p])) {
+                    merge_ok = false;
+                }
             }
         }
     }

@@ -16074,6 +16074,117 @@ void guard_pending_lost_reliable_suffix() {
     }
 }
 
+// 37a) Explicit indirect overrides clear incoming pending_lost taint so a
+// downstream cross-block pending_merge_join_ indirect call can still merge its
+// fresh predecessor pushes (mirrors sub_49E390 L_0049E50B/L_0049E608 -> L_0049E662).
+void guard_override_clears_pending_lost_for_join() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    std::vector<u8> code;
+    std::vector<std::pair<std::size_t, std::string>> fixups;
+    std::vector<std::pair<std::string, std::size_t>> labels;
+    const auto emit = [&](std::initializer_list<unsigned> values) {
+        for (const unsigned v : values) code.push_back(static_cast<u8>(v));
+    };
+    const auto mark = [&](const std::string& name) {
+        labels.emplace_back(name, code.size());
+        return kEntry + static_cast<guest_ea>(code.size());
+    };
+    const auto target_of = [&](const std::string& name) {
+        for (const auto& item : labels) {
+            if (item.first == name) return kEntry + static_cast<guest_ea>(item.second);
+        }
+        return kEntry;
+    };
+    const auto jmp_rel32 = [&](const std::string& name) {
+        emit({0xE9});
+        fixups.emplace_back(code.size(), name);
+        emit({0, 0, 0, 0});
+    };
+    const auto jz_rel32 = [&](const std::string& name) {
+        emit({0x0F, 0x84});
+        fixups.emplace_back(code.size(), name);
+        emit({0, 0, 0, 0});
+    };
+
+    // Upstream conflict join into a self-loop header H so H is pending_lost.
+    emit({0x85, 0xC0});  // test eax, eax
+    jz_rel32("B1");
+    mark("A0");
+    emit({0x6A, 0x01});  // push 1
+    jmp_rel32("H");
+    mark("B1");
+    emit({0x6A, 0x02});  // push 2
+    emit({0x6A, 0x03});  // push 3
+    jmp_rel32("H");
+    mark("H");
+    emit({0x85, 0xDB});  // test ebx, ebx
+    jz_rel32("H_exit");
+    jmp_rel32("H");
+    mark("H_exit");
+    emit({0x85, 0xC9});  // test ecx, ecx
+    jz_rel32("P2");
+
+    // Both predecessors of J enter tainted from H, clear taint via an
+    // explicit indirect override, then push 2 fresh words before jumping to J.
+    mark("P1");
+    const guest_ea p1_call_ea = kEntry + static_cast<guest_ea>(code.size());
+    emit({0xFF, 0x10});  // call [eax]
+    emit({0x6A, 0x11});  // push 0x11
+    emit({0x6A, 0x22});  // push 0x22
+    jmp_rel32("J");
+
+    mark("P2");
+    const guest_ea p2_call_ea = kEntry + static_cast<guest_ea>(code.size());
+    emit({0xFF, 0x10});  // call [eax]
+    emit({0x6A, 0x33});  // push 0x33
+    emit({0x6A, 0x44});  // push 0x44
+    jmp_rel32("J");
+
+    mark("J");
+    emit({0x6A, 0x55});  // push 0x55
+    const guest_ea j_call_ea = kEntry + static_cast<guest_ea>(code.size());
+    emit({0xFF, 0x12});  // call [edx]
+    emit({0xC3});        // ret
+
+    for (const auto& fix : fixups) {
+        const guest_ea target = target_of(fix.second);
+        const guest_ea next = kEntry + static_cast<guest_ea>(fix.first) + 4;
+        const u32 rel = static_cast<u32>(target - next);
+        code[fix.first] = static_cast<u8>(rel & 0xFFu);
+        code[fix.first + 1] = static_cast<u8>((rel >> 8) & 0xFFu);
+        code[fix.first + 2] = static_cast<u8>((rel >> 16) & 0xFFu);
+        code[fix.first + 3] = static_cast<u8>((rel >> 24) & 0xFFu);
+    }
+
+    auto make_ov = [](guest_ea ea, u8 stack_args) {
+        IndirectOverride ov;
+        ov.call_ea = ea;
+        ov.stack_args = stack_args;
+        return ov;
+    };
+    const std::vector<IndirectOverride> overrides = {
+        make_ov(p1_call_ea, 0),
+        make_ov(p2_call_ea, 0),
+        make_ov(j_call_ea, 3),
+    };
+    const EmitResult r = emit_bytes(
+        code, frameless, caller, nullptr, false, true,
+        std::span<const IndirectOverride>(overrides.data(), overrides.size()));
+    check(r.override_errors.empty(),
+          "override clears pending_lost for join: no override errors");
+    check(r.definition.find("pj_") != std::string::npos,
+          "override clears pending_lost for join: emits Phi slots at J");
+    check(!has_spot_at(r, p1_call_ea, Reason::IndirectSignatureAmbiguous) &&
+              !has_spot_at(r, p2_call_ea, Reason::IndirectSignatureAmbiguous) &&
+              !has_spot_at(r, j_call_ea, Reason::IndirectSignatureAmbiguous),
+          "override clears pending_lost for join: no ambiguous indirect spots");
+    check(!has_spot_at(r, p1_call_ea + 2, Reason::PushCrossBlock) &&
+              !has_spot_at(r, p2_call_ea + 2, Reason::PushCrossBlock),
+          "override clears pending_lost for join: no push_cross_block spots");
+    remember("override clears pending_lost for join", r.definition);
+}
+
 // Frameless entry-ESP stack arguments: [esp+disp] normalizes to a declared
 // entry slot by per-program-point D = ESP - entry ESP, and lower emits argN
 // reads/writes. rel<4 windows, LEA, unknown-cleanup calls and join conflicts
@@ -19431,6 +19542,7 @@ int main() {
     guard_s2c_indirect_fix_round();
     guard_s2c_lost_convergence();
     guard_pending_lost_reliable_suffix();
+    guard_override_clears_pending_lost_for_join();
     guard_s2c_r2_target_priority();
     guard_s2c_r2_target_edges();
     guard_s2c_r2_driver_support();
