@@ -11716,19 +11716,23 @@ void guard_frame_buffer_layout() {
         remember("frame buffer g4", r.definition);
     }
     // G4b: P=0x10001 exceeds the 64 KiB cap after rounding (0x10010);
-    // the function fails closed instead of emitting a huge frame_buf.
+    // static frame_buf[] is skipped and the function uses FrameScope +
+    // rt::frame_buf_ptr() so address-taken buffers are never promoted to
+    // 4-byte locals.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x81, 0xEC, 0x01, 0x00, 0x01,
                       0x00, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
             facts, abi);
-        check(r.status == EmitStatus::ManualFunction,
-              "frame buffer g4b: over-cap frame is whole manual");
-        check(r.whole_reason.has_value() &&
-                  *r.whole_reason == Reason::FrameModified,
-              "frame buffer g4b: over-cap frame reason");
-        check(r.definition.find("frame_buf[") == std::string::npos,
+        check(r.status == EmitStatus::EmittedAuto,
+              "frame buffer g4b: over-cap frame uses FrameScope");
+        check(r.definition.find("std::uint8_t frame_buf[") == std::string::npos,
               "frame buffer g4b: no frame_buf declaration emitted");
+        check(r.definition.find("rt::FrameScope frame_scope(") !=
+                  std::string::npos,
+              "frame buffer g4b: uses rt::FrameScope");
+        check(r.definition.find("rt::frame_buf_ptr(") != std::string::npos,
+              "frame buffer g4b: uses rt::frame_buf_ptr");
         remember("frame buffer g4b", r.definition);
     }
     // G4c: the cap only applies when frame storage is emitted.  A clean
@@ -12436,6 +12440,28 @@ void guard_frame_indexed_lea() {
               "frame indexed lea esp base: no frame_buf / helper");
         remember("frame indexed lea esp base manual", r.definition);
     }
+    // Stack-neutral alignment NOP `lea esp, [esp+0]` (8D 64 24 00) must not
+    // disable frame_buffer_mode_ or reject indexed [ebp+idx-disp] accesses.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({
+                0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+                0x81, 0xEC, 0x20, 0x01, 0x00, 0x00,  // sub esp, 0x120
+                0x8D, 0x64, 0x24, 0x00,              // lea esp, [esp+0]
+                0x80, 0xBC, 0x05, 0xEF, 0xFE, 0xFF, 0xFF, 0x5C,  // cmp byte ptr [ebp+eax-0x111], 0x5C
+                0x74, 0x02,                          // je +2
+                0x31, 0xC0,                          // xor eax, eax
+                0xC9, 0xC3,                          // leave; ret
+            }),
+            facts, abi);
+        check(r.status == EmitStatus::EmittedAuto,
+              "frame indexed with lea esp,[esp+0]: emitted_auto");
+        check(!has_spot(r, Reason::FrameIndexed),
+              "frame indexed with lea esp,[esp+0]: no frame_indexed spot");
+        check(has(r, "frame_indexed_offset"),
+              "frame indexed with lea esp,[esp+0]: uses frame_indexed_offset");
+        remember("frame indexed with lea esp,[esp+0]", r.definition);
+    }
     // FS/GS prefixes stay ArgAddressTaken and never reach segment helpers.
     for (const unsigned prefix : {0x64u, 0x65u}) {
         const EmitResult r = emit_bytes(
@@ -12637,6 +12663,29 @@ void guard_string_ops() {
         check(has_spot_at(lods, 0x00401000u, Reason::StringOp),
               "lodsb: stays string_op fail-closed");
         remember("lodsb", lods.definition);
+    }
+    {
+        // Non-string F2/F3 prefixes: `rep ret` (F3 C3) and `pause` (F3 90)
+        // lower cleanly; SSE2 `cvttsd2si eax, [esp]` (F2 0F 2C 04 24) stays
+        // Reason::FpOrVector instead of Reason::StringOp.
+        const EmitResult rep_ret = emit_bytes(bytes_of({0xF3, 0xC3}), facts, abi);
+        check(rep_ret.status == EmitStatus::EmittedAuto,
+              "rep ret: emitted_auto without string_op");
+        check(rep_ret.definition.find("return") != std::string::npos,
+              "rep ret: emits return");
+        remember("rep ret", rep_ret.definition);
+
+        const EmitResult pause =
+            emit_bytes(bytes_of({0xF3, 0x90, 0xC3}), facts, abi);
+        check(pause.status == EmitStatus::EmittedAuto,
+              "pause: emitted_auto without string_op");
+        remember("pause", pause.definition);
+
+        const EmitResult cvtt = emit_bytes(
+            bytes_of({0xF2, 0x0F, 0x2C, 0x04, 0x24, 0xC3}), facts, abi);
+        check(has_spot_at(cvtt, 0x00401000u, Reason::FpOrVector),
+              "cvttsd2si: classified as fp_or_vector, not string_op");
+        remember("cvttsd2si", cvtt.definition);
     }
 }
 

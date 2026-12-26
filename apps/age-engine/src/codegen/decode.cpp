@@ -500,10 +500,16 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
     out.legacy_prefix_count = instruction.raw.prefix_count;
     for (u8 i = 0; i < instruction.raw.prefix_count; ++i) {
         const u8 value = instruction.raw.prefixes[i].value;
+        const bool is_mandatory =
+            instruction.raw.prefixes[i].type == ZYDIS_PREFIX_TYPE_MANDATORY;
         switch (value) {
             case 0xF0: out.lock = true; break;
-            case 0xF2: out.rep = 0xF2; break;
-            case 0xF3: out.rep = 0xF3; break;
+            case 0xF2:
+                if (!is_mandatory) out.rep = 0xF2;
+                break;
+            case 0xF3:
+                if (!is_mandatory) out.rep = 0xF3;
+                break;
             case 0x2E: out.seg_override = SegOverride::Cs; break;
             case 0x36: out.seg_override = SegOverride::Ss; break;
             case 0x3E: out.seg_override = SegOverride::Ds; break;
@@ -528,6 +534,11 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
         } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_REPNE) {
             out.rep = 0xF2;
         }
+    }
+    // `rep ret` (F3 C3 / F3 C2 imm16) is an MSVC/AMD branch-predictor
+    // padding spelling of near `ret` with no repeat semantics.
+    if (out.op == Op::Ret && out.rep == 0xF3) {
+        out.rep = 0;
     }
     if (out.seg_override == SegOverride::None) {
         if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_CS) {
@@ -556,6 +567,12 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
     // computation regardless of whether the memory access is a load or store.
     const u8 visible = instruction.operand_count_visible;
     out.fp_or_vector = is_fp_or_vector_category(instruction.meta.category);
+    if (instruction.mnemonic == ZYDIS_MNEMONIC_CVTTSD2SI ||
+        instruction.mnemonic == ZYDIS_MNEMONIC_CVTSD2SI ||
+        instruction.mnemonic == ZYDIS_MNEMONIC_CVTTSS2SI ||
+        instruction.mnemonic == ZYDIS_MNEMONIC_CVTSS2SI) {
+        out.fp_or_vector = true;
+    }
     for (ZyanU8 i = 0; i < instruction.operand_count && i < ZYDIS_MAX_OPERAND_COUNT;
          ++i) {
         const ZydisDecodedOperand& source = zoperands[i];

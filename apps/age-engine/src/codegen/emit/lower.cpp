@@ -1469,6 +1469,12 @@ struct StringOpPlan {
 // Recognize the whole string-instruction mnemonic family. Movs/stos have a
 // direct lowering; scas/cmps and cold forms (lods/ins/outs/64-bit) stay
 // Reason::StringOp fail-closed.
+bool is_pause_hint(const DecodedInsn& insn) {
+    return insn.mnemonic == "pause" && insn.operand_count == 0 &&
+           !insn.lock && insn.rep == 0 &&
+           insn.seg_override == SegOverride::None;
+}
+
 bool classify_string_op(const DecodedInsn& insn, StringOpPlan* plan) {
     static const std::pair<std::string, StringOpKind> kForms[] = {
         {"movs", StringOpKind::Movs},
@@ -3173,6 +3179,13 @@ bool Lowerer::find_stack_param_covering(u32 relative, u32* arg_off,
                                         bool* width_unconfirmed,
                                         u8* byte_offset) const {
     if (!have_abi_ || abi_ == nullptr) return false;
+    // Prefer declared ABI params first so raw 32-bit stack_offsets or
+    // facts->stack_args cannot split a confirmed 64-bit param into its high
+    // dword (which would emit an undeclared argN+1 name).
+    if (find_declared_stack_param_covering(relative, arg_off, width_bits,
+                                           width_unconfirmed, byte_offset)) {
+        return true;
+    }
     bool found = false;
     u32 best_off = 0;
     u32 best_width = 0;
@@ -3443,6 +3456,8 @@ void Lowerer::plan_frame_usage() {
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         const DecodedInsn& insn = insns_[i];
+        if (is_lea_esp_esp(insn)) continue;  // stack-neutral alignment NOP
+        if (is_seh_handler_stub_establisher_frame_load(i)) continue;
         const X87Desc* x87 = find_x87_desc(insn.mnemonic);
         for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
             const Operand& operand = insn.operands[op_index];
@@ -7847,6 +7862,9 @@ bool Lowerer::check_instruction(std::size_t index) {
                                  function_contains_std(insns_))) {
             return fail(Reason::StringOp, "string instruction");
         }
+        return true;
+    }
+    if (is_pause_hint(insn)) {
         return true;
     }
     if (insn.rep != 0 || insn.op == Op::Stosd) {
@@ -20409,6 +20427,10 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         out += code;
         return true;
     }
+    if (is_pause_hint(insn)) {
+        out += kIndent + "// pause (spin-wait hint)\n";
+        return true;
+    }
     switch (insn.op) {
         case Op::Mov: {
             if (dyn_esp_read_insns_.count(index) != 0) {
@@ -21488,8 +21510,18 @@ void Lowerer::emit_body(std::string* body) {
         const std::uint64_t buf_size =
             frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
                                               : frame_bytes_;
-        *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
-                 hex_compact(buf_size) + "] = {};\n";
+        if (buf_size <= kMaxFrameBytes) {
+            *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
+                     hex_compact(buf_size) + "] = {};\n";
+        } else {
+            // Host-stack safety cap: large clean address-taken/indexed frames
+            // live in the guest frame stack via FrameScope rather than host
+            // stack frame_buf[] or promoted 4-byte scalars.
+            *body += kIndent + "rt::FrameScope frame_scope(" +
+                     hex_u32(static_cast<u32>(buf_size)) + ");\n";
+            *body += kIndent + "std::uint8_t* const frame_buf = rt::frame_buf_ptr(" +
+                     hex_u32(static_cast<u32>(buf_size)) + ");\n";
+        }
         for (const auto& [stack_off, slot] : fuzzy_sp_arg_buf_off_) {
             u32 decl_width = 32;
             if (!find_declared_stack_param(stack_off, &decl_width)) continue;
@@ -21980,13 +22012,6 @@ EmitResult Lowerer::run() {
         }
     }
     analyze_esp_depth();
-    if (frame_buffer_mode_ && frame_bytes_ > kMaxFrameBytes) {
-        return make_whole(
-            Reason::FrameModified,
-            "frame buffer size " + hex_compact(frame_bytes_) +
-                " exceeds 64 KiB cap",
-            insns_.size());
-    }
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         check_instruction(i);

@@ -122,6 +122,27 @@ inline std::uint32_t frame_base() {
     return thread->frame_base;
 }
 
+inline std::uint8_t* frame_buf_ptr(std::uint32_t frame_bytes) {
+    ::age::runtime::ThreadCtx* thread = ::age::runtime::try_current_thread();
+    if (thread == nullptr || thread->frame_base == 0) {
+        detail::generated_runtime_abort("frame_buf_ptr() without an active FrameScope");
+    }
+    if (frame_bytes > thread->frame_base) {
+        detail::generated_runtime_abort("frame_buf_ptr() underflow");
+    }
+    const std::uint32_t guest_addr = thread->frame_base - frame_bytes;
+    if (guest_addr < thread->frame_stack_base) {
+        detail::generated_runtime_abort("frame_buf_ptr() below frame_stack_base");
+    }
+    std::uint8_t* const base = ::age::runtime::current_process().memory().base();
+    if (base == nullptr) {
+        detail::generated_runtime_abort("frame_buf_ptr() without guest arena");
+    }
+    std::uint8_t* const ptr = base + guest_addr;
+    std::memset(ptr, 0, frame_bytes);
+    return ptr;
+}
+
 inline std::uint32_t addr32(const void* ptr) noexcept {
     return static_cast<std::uint32_t>(
         reinterpret_cast<std::uintptr_t>(ptr) & 0xffffffffu);
