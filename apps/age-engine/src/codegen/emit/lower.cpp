@@ -16928,7 +16928,13 @@ void Lowerer::analyze_indirect_calls() {
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             const DecodedInsn& insn = insns_[i];
             if (states_[i].structural) {
-                if (states_[i].clears_pending) {
+                const auto esp_it = esp_slot_by_sub_.find(i);
+                if (esp_it != esp_slot_by_sub_.end()) {
+                    const std::size_t before = pending.size();
+                    append_esp_slot_refs(pending, esp_it->second);
+                    reliable += pending.size() - before;
+                    tentative_top_words = 0;
+                } else if (states_[i].clears_pending) {
                     std::size_t words = 0;
                     bool ok = false;
                     if (plain_add_esp_cleanup_delta(insn, &words)) {
@@ -17308,7 +17314,10 @@ void Lowerer::analyze_indirect_tail_jumps() {
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             const DecodedInsn& insn = insns_[i];
             if (states_[i].structural) {
-                if (states_[i].clears_pending) {
+                const auto esp_it = esp_slot_by_sub_.find(i);
+                if (esp_it != esp_slot_by_sub_.end()) {
+                    append_esp_slot_refs(pending, esp_it->second);
+                } else if (states_[i].clears_pending) {
                     std::size_t words = 0;
                     if (plain_add_esp_cleanup_delta(insn, &words) &&
                         try_pop_pending_words(pending, words)) {
