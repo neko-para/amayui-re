@@ -116,3 +116,5 @@ HOST	0x004EE130	crt_image	__initterm_e: host walks 4-byte initializer slots in [
 HOST	0x004EE154	crt_image	__cinit: host runs the CRT startup sequence; conditional [0x52FDA0](arg0) and [0x55F2FC](0,2,0) typed dispatch via __IsNonwritableInCurrentImage, __initp_misc_cfltcvt_tab, __initterm_e(0x51D568,0x51D588), _atexit(0x50449E), C++ initializer loop [0x51D520,0x51D564)
 HOST	0x0051C2A9	crt_image	__ExceptionPtr::m_badAllocExceptionPtr static initializer (MSVC CRT): host clears 0x0055F170/0x0055F174 to 0; normal path does not trigger bad_alloc; returns 0u
 HOST	0x004E8E61	crt_conv	_atof cdecl double(const char*)
+HOST	0x004F0F4F	crt_image	___report_gsfailure: host prints GS failure diagnostic to stderr and calls std::abort()
+HOST	0x004E73EB	crt_image	__security_check_cookie: compare ecx against [0x00559A68] and abort on mismatch
