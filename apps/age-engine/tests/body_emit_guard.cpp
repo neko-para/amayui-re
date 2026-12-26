@@ -19122,6 +19122,138 @@ void guard_cpuid_lowering() {
           "cpuid_lowering: support header declares rt::cpuid");
 }
 
+// Guarded MSVC vtable call where `this` is loaded into ECX in a predecessor
+// block before a null check:
+//   mov ecx, [esi]; test ecx, ecx; jz skip
+//   mov eax, [ecx]; mov edx, [eax]; push 1; call edx
+// ECX is not written in the call block, yet the target is loaded through a
+// vtable dereference rooted at [ecx], so ECX must be inferred as a live arg.
+void guard_guarded_live_in_ecx_vtable_call() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto record_at = [](const EmitResult& result, guest_ea call_ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& record : result.indirect) {
+            if (record.call_ea == call_ea) return &record;
+        }
+        return nullptr;
+    };
+
+    // Indirect reg form: mov eax, [ecx]; mov edx, [eax]; push 1; call edx
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x0E,        // mov ecx, [esi]
+                      0x85, 0xC9,        // test ecx, ecx
+                      0x74, 0x08,        // jz +8 -> 0x0040100E
+                      0x8B, 0x01,        // mov eax, [ecx]
+                      0x8B, 0x10,        // mov edx, [eax]
+                      0x6A, 0x01,        // push 1
+                      0xFF, 0xD2,        // call edx (@ 0x0040100C)
+                      0xC3}),            // ret (@ 0x0040100E)
+            frameless, abi);
+        require_no_manual(r, "guarded live-in ecx vtable (mov+call edx)");
+        const IndirectCallRecord* rec = record_at(r, 0x0040100Cu);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx && !rec->edx && rec->stack_args == 1,
+              "guarded live-in ecx vtable (mov+call edx): record");
+        check(r.definition.find(
+                  "rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
+                  "std::uint32_t /*arg0*/)>") != std::string::npos,
+              "guarded live-in ecx vtable (mov+call edx): signature");
+        check(r.definition.find("(ecx, p0)") != std::string::npos,
+              "guarded live-in ecx vtable (mov+call edx): passes (ecx, p0)");
+        remember("guarded live-in ecx vtable (mov+call edx)", r.definition);
+    }
+
+    // Direct mem form: mov eax, [ecx]; push 1; call dword ptr [eax + 4]
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x0E,              // mov ecx, [esi]
+                      0x85, 0xC9,              // test ecx, ecx
+                      0x74, 0x07,              // jz +7 -> 0x0040100D
+                      0x8B, 0x01,              // mov eax, [ecx]
+                      0x6A, 0x01,              // push 1
+                      0xFF, 0x50, 0x04,        // call [eax+4] (@ 0x0040100A)
+                      0xC3}),                  // ret (@ 0x0040100D)
+            frameless, abi);
+        require_no_manual(r, "guarded live-in ecx vtable (call [eax+4])");
+        const IndirectCallRecord* rec = record_at(r, 0x0040100Au);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx && !rec->edx && rec->stack_args == 1,
+              "guarded live-in ecx vtable (call [eax+4]): record");
+        check(r.definition.find(
+                  "rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
+                  "std::uint32_t /*arg0*/)>") != std::string::npos,
+              "guarded live-in ecx vtable (call [eax+4]): signature");
+        check(r.definition.find("(ecx, p0)") != std::string::npos,
+              "guarded live-in ecx vtable (call [eax+4]): passes (ecx, p0)");
+        remember("guarded live-in ecx vtable (call [eax+4])", r.definition);
+    }
+
+    // Negative: push ecx before vtable load (COM __stdcall shape).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x51,              // push ecx
+                      0x8B, 0x01,        // mov eax, [ecx]
+                      0xFF, 0x50, 0x04,  // call [eax+4] (@ 0x00401003)
+                      0xC3}),            // ret
+            frameless, abi);
+        require_no_manual(r, "guarded live-in ecx vtable neg (push ecx)");
+        const IndirectCallRecord* rec = record_at(r, 0x00401003u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx && rec->stack_args == 1,
+              "guarded live-in ecx vtable neg (push ecx): must not infer ecx");
+        remember("guarded live-in ecx vtable neg (push ecx)", r.definition);
+    }
+
+    // Negative: push copy of ecx before vtable load (COM __stdcall shape).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x89, 0xCA,        // mov edx, ecx
+                      0x52,              // push edx
+                      0x8B, 0x01,        // mov eax, [ecx]
+                      0xFF, 0x50, 0x04,  // call [eax+4] (@ 0x00401005)
+                      0xC3}),            // ret
+            frameless, abi);
+        require_no_manual(r, "guarded live-in ecx vtable neg (push copy)");
+        const IndirectCallRecord* rec = record_at(r, 0x00401005u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx && rec->stack_args == 1,
+              "guarded live-in ecx vtable neg (push copy): must not infer ecx");
+        remember("guarded live-in ecx vtable neg (push copy)", r.definition);
+    }
+
+    // Negative: prior Op::Call before vtable load clobbers ecx.
+    {
+        std::vector<EmitImportContract> contracts = {
+            make_contract(0x50000010u, "kernel32.dll", "GetLastError",
+                          ImportContractState::Usable, 0),
+        };
+        std::vector<EmitAbsSlot> abs_slots;
+        std::vector<EmitCodeRange> code_ranges;
+        EmitTargetIndex target_index;
+        target_index.imports = std::span<const EmitImportContract>(
+            contracts.data(), contracts.size());
+        target_index.abs_slots =
+            std::span<const EmitAbsSlot>(abs_slots.data(), abs_slots.size());
+        target_index.code_ranges = std::span<const EmitCodeRange>(
+            code_ranges.data(), code_ranges.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x10, 0x00, 0x00, 0x50,  // call [IAT]
+                      0x8B, 0x01,        // mov eax, [ecx]
+                      0x6A, 0x01,        // push 1
+                      0xFF, 0x50, 0x04,  // call [eax+4] (@ 0x0040100A)
+                      0xC3}),            // ret
+            frameless, abi, nullptr, false, true, {}, {}, &target_index);
+        require_no_manual(r, "guarded live-in ecx vtable neg (prior call)");
+        const IndirectCallRecord* rec = record_at(r, 0x0040100Au);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx && rec->stack_args == 1,
+              "guarded live-in ecx vtable neg (prior call): must not infer ecx");
+        remember("guarded live-in ecx vtable neg (prior call)", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -19249,6 +19381,7 @@ int main() {
     guard_packed_non_tail_stack_args();
     guard_lea_esp_ebp_epilogue();
     guard_cpuid_lowering();
+    guard_guarded_live_in_ecx_vtable_call();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

@@ -16718,8 +16718,106 @@ CallSiteCandidate Lowerer::call_site_candidates(
         }
     }
 
-    out.ecx = !target_reg_ecx && last_ecx_write != kNpos &&
-              !com_vtable_in_ecx && !com_this_on_stack;
+    // Live-in `ecx` vtable call heuristic:
+    // When `insn` is an indirect `call`, no prior `Op::Call` or visible write
+    // to `ecx` occurred earlier in this block (so `ecx` came live-in from a
+    // predecessor), and the call target is loaded via a vtable dereference
+    // rooted at `[ecx]` (`mov r_vtbl, [ecx]` followed by
+    // `mov r_target, [r_vtbl + disp]` or `call [r_vtbl + disp]`), infer `ecx`
+    // as `this` unless a pending push passes `ecx` (or a copy of `ecx` from
+    // `mov r, ecx`) on the stack (COM `__stdcall` shape).
+    bool live_in_ecx_vtable_call = false;
+    if (insn.op == Op::Call && !target_reg_ecx && last_ecx_write == kNpos &&
+        !com_this_on_stack) {
+        bool ecx_written_or_clobbered_in_block = false;
+        for (std::size_t j = blocks_[block].begin; j < index; ++j) {
+            if (states_[j].structural) continue;
+            if (insns_[j].op == Op::Call ||
+                (insns_[j].visible_gpr_write_mask & gpr_bit(1)) != 0) {
+                ecx_written_or_clobbered_in_block = true;
+                break;
+            }
+        }
+        bool ecx_pushed_as_arg = false;
+        if (!ecx_written_or_clobbered_in_block) {
+            for (const PendingRef& ref : pending) {
+                if (ref.kind != PendingRef::Kind::Push) continue;
+                const std::size_t p_idx = ref.push_index;
+                if (p_idx >= index || p_idx >= insns_.size()) continue;
+                const DecodedInsn& push_insn = insns_[p_idx];
+                if (push_insn.op != Op::Push || push_insn.operand_count < 1 ||
+                    push_insn.operands[0].kind != OperandKind::Reg ||
+                    push_insn.operands[0].reg.cls != RegClass::Gpr32) {
+                    continue;
+                }
+                const u8 pushed_reg = push_insn.operands[0].reg.index;
+                if (pushed_reg == 1) {
+                    ecx_pushed_as_arg = true;
+                    break;
+                }
+                const std::size_t reg_write =
+                    last_write_in_window(pushed_reg, p_idx);
+                if (reg_write != kNpos) {
+                    const DecodedInsn& w = insns_[reg_write];
+                    if (w.op == Op::Mov && w.operand_count == 2 && !w.lock &&
+                        w.operands[0].kind == OperandKind::Reg &&
+                        w.operands[0].reg.cls == RegClass::Gpr32 &&
+                        w.operands[0].reg.index == pushed_reg &&
+                        w.operands[0].width_bits == 32 &&
+                        w.operands[1].kind == OperandKind::Reg &&
+                        w.operands[1].reg.cls == RegClass::Gpr32 &&
+                        w.operands[1].reg.index == 1 &&
+                        w.operands[1].width_bits == 32) {
+                        ecx_pushed_as_arg = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!ecx_written_or_clobbered_in_block && !ecx_pushed_as_arg) {
+            std::size_t target_write = kNpos;
+            u8 vtable_reg = 255;
+            if (insn.branch == BranchKind::IndirectMem &&
+                insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Mem &&
+                insn.operands[0].mem.has_base &&
+                !insn.operands[0].mem.has_index &&
+                insn.operands[0].mem.address_width_bits == 32 &&
+                insn.operands[0].mem.base.cls == RegClass::Gpr32) {
+                vtable_reg = insn.operands[0].mem.base.index;
+                target_write = index;
+            } else if (target_is_reg) {
+                target_write = last_write_in_window(target_reg, index);
+                const MemOperand* target_source = nullptr;
+                if (target_write != kNpos &&
+                    mov_32_loads_mem(insns_[target_write], target_reg,
+                                     &target_source) &&
+                    target_source->has_base && !target_source->has_index &&
+                    target_source->base.cls == RegClass::Gpr32 &&
+                    target_source->address_width_bits == 32) {
+                    vtable_reg = target_source->base.index;
+                }
+            }
+            if (vtable_reg != 255 && vtable_reg != 1) {
+                const std::size_t scan_limit =
+                    target_write == index ? index : target_write;
+                const std::size_t vtable_write =
+                    last_write_in_window(vtable_reg, scan_limit);
+                const MemOperand* vtable_source = nullptr;
+                if (vtable_write != kNpos &&
+                    mov_32_loads_mem(insns_[vtable_write], vtable_reg,
+                                     &vtable_source) &&
+                    mem_base_is(*vtable_source, 1) &&
+                    vtable_source->disp == 0) {
+                    live_in_ecx_vtable_call = true;
+                }
+            }
+        }
+    }
+
+    out.ecx = !target_reg_ecx && !com_this_on_stack &&
+              ((last_ecx_write != kNpos && !com_vtable_in_ecx) ||
+               live_in_ecx_vtable_call);
     out.edx = false;
     out.stack_args = static_cast<u8>(arg_window > 255 ? 255 : arg_window);
     return out;
