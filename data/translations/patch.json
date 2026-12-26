@@ -38194,7 +38194,7 @@
   },
   "SC1660.BIN": {
    "baseSha": "4997225a56e5b033a577c3b3fdaf585106fad9777b65a980085f6259714eefcf",
-   "resultSha": "2343191974d5d850c95118106e67268f18655689c80f84398fe959964af9112c",
+   "resultSha": "3add784288f52fa0a2c51fce26c1bb09cf09e77aac57bd017da7c3266735bc5b",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -38290,7 +38290,7 @@
     {"op":"replace-line","i":3575,"sha8":"10172d11","line":"show-text 0 \"「你们的传闻我都听说过……！拜托了，请一定救救我们\""},
     {"op":"insert-after","i":3575,"instr":"end-text-line 0"},
     {"op":"insert-after","i":3575,"instr":"show-text 0 \"！只要能付得起，什么我们都肯付！」\""},
-    {"op":"replace-line","i":3596,"sha8":"4e36e58d","line":"show-text 0 \"我接住了这充满决心的恳求，立刻看了看菲亚和姬斯尼\""},
+    {"op":"replace-line","i":3596,"sha8":"4e36e58d","line":"show-text 0 \"我感受到了他那份下定决心的恳求，立刻看了看菲亚和姬斯尼\""},
     {"op":"replace-line","i":3597,"sha8":"87a18b55","line":"end-text-line 0"},
     {"op":"replace-line","i":3598,"sha8":"87c4bb06","line":"show-text 0 \"尔，点了点头。\""},
     {"op":"replace-line","i":3619,"sha8":"3bb2b794","line":"show-text 0 \"对村民的回答，因彼此相识，由姬斯尼尔代为作出\""},
