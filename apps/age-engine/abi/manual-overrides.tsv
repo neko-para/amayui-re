@@ -806,7 +806,6 @@ GROUP	manual_049	0	0	-	Unknown	0	true	manual signature group
 UNKNOWN	manual_049	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_049	0x004E6E63
 MEMBER	manual_049	0x004E7039
-MEMBER	manual_049	0x004F2855
 MEMBER	manual_049	0x005068F0
 GROUP	manual_050	0	0	0	Callee	4	true	manual signature group
 UNKNOWN	manual_050	esp_stack_unconfirmed,regs_unconfirmed
@@ -1201,6 +1200,78 @@ GROUP	crt_math_004F2869	0	0	-	Caller	0	true	__check_range_exit dead helper
 MEMBER	crt_math_004F2869	0x004F2869
 GROUP	crt_math_004F1769	0	0	-	Caller	0	true	__libm_error_support dead helper
 MEMBER	crt_math_004F1769	0x004F1769
+GROUP	crt_math_004E8292	0	0	-	Caller	0	true	_test_whether_TOS_is_int dead helper
+MEMBER	crt_math_004E8292	0x004E8292
+GROUP	crt_math_004F2550	0	0	-	Caller	0	true	__trandisp1 dead helper
+MEMBER	crt_math_004F2550	0x004F2550
+GROUP	crt_math_004F25B7	0	0	-	Caller	0	true	__trandisp2 dead helper
+MEMBER	crt_math_004F25B7	0x004F25B7
+GROUP	crt_math_004F2643	0	0	-	Caller	0	true	__rttospopde dead helper
+MEMBER	crt_math_004F2643	0x004F2643
+GROUP	crt_math_004F264D	0	0	-	Caller	0	true	__rtnospopde dead helper
+MEMBER	crt_math_004F264D	0x004F264D
+GROUP	crt_math_004F2654	0	0	-	Caller	0	true	__rtzeropop dead helper
+MEMBER	crt_math_004F2654	0x004F2654
+GROUP	crt_math_004F2662	0	0	-	Caller	0	true	__tosnan1 dead helper
+MEMBER	crt_math_004F2662	0x004F2662
+GROUP	crt_math_004F267F	0	0	-	Caller	0	true	_tossnan1 dead helper
+MEMBER	crt_math_004F267F	0x004F267F
+GROUP	crt_math_004F268D	0	0	-	Caller	0	true	__nosnan2 dead helper
+MEMBER	crt_math_004F268D	0x004F268D
+GROUP	crt_math_004F26AD	0	0	-	Caller	0	true	_tossnan2 dead helper
+MEMBER	crt_math_004F26AD	0x004F26AD
+GROUP	crt_math_004F26B7	0	0	-	Caller	0	true	__nan2 dead helper
+MEMBER	crt_math_004F26B7	0x004F26B7
+GROUP	crt_math_004F26EC	0	0	-	Caller	0	true	_snan2 dead helper
+MEMBER	crt_math_004F26EC	0x004F26EC
+GROUP	crt_math_004F26F6	0	0	-	Caller	0	true	__rtindfpop dead helper
+MEMBER	crt_math_004F26F6	0x004F26F6
+GROUP	crt_math_004F2720	0	0	-	Caller	0	true	__startTwoArgErrorHandling dead helper
+MEMBER	crt_math_004F2720	0x004F2720
+GROUP	crt_math_004F2737	0	0	-	Caller	0	true	__startOneArgErrorHandling dead helper
+MEMBER	crt_math_004F2737	0x004F2737
+GROUP	crt_math_004F2780	0	0	-	Caller	0	true	__twoToTOS dead helper
+MEMBER	crt_math_004F2780	0x004F2780
+GROUP	crt_math_004F2855	0	0	-	Caller	0	true	__check_overflow_exit dead helper
+MEMBER	crt_math_004F2855	0x004F2855
+GROUP	crt_math_004F3470	0	0	-	Caller	0	true	fFYTOX dead helper
+MEMBER	crt_math_004F3470	0x004F3470
+GROUP	crt_math_004F3481	0	0	-	Caller	0	true	__fFEXP dead helper
+MEMBER	crt_math_004F3481	0x004F3481
+GROUP	crt_math_004F34B6	0	0	-	Caller	0	true	negYTOX dead helper
+MEMBER	crt_math_004F34B6	0x004F34B6
+GROUP	crt_math_004F34CE	0	0	-	Caller	0	true	_rtfor0to0 dead helper
+MEMBER	crt_math_004F34CE	0x004F34CE
+GROUP	crt_math_004F34D8	0	0	-	Caller	0	true	__rtinfpopse dead helper
+MEMBER	crt_math_004F34D8	0x004F34D8
+GROUP	crt_math_004F34EA	0	0	-	Caller	0	true	__fFLN dead helper
+MEMBER	crt_math_004F34EA	0x004F34EA
+GROUP	crt_math_004F3504	0	0	-	Caller	0	true	_rtforln0 dead helper
+MEMBER	crt_math_004F3504	0x004F3504
+GROUP	crt_math_004F3514	0	0	-	Caller	0	true	_rtforloginf dead helper
+MEMBER	crt_math_004F3514	0x004F3514
+GROUP	crt_math_004F3519	0	0	-	Caller	0	true	fFLOGm dead helper
+MEMBER	crt_math_004F3519	0x004F3519
+GROUP	crt_math_004F351D	0	0	-	Caller	0	true	fFLNm dead helper
+MEMBER	crt_math_004F351D	0x004F351D
+GROUP	crt_math_004F3528	0	0	-	Caller	0	true	_rtforyto0 dead helper
+MEMBER	crt_math_004F3528	0x004F3528
+GROUP	crt_math_004F352D	0	0	-	Caller	0	true	_rtfor0tox dead helper
+MEMBER	crt_math_004F352D	0x004F352D
+GROUP	crt_math_004F3562	0	0	-	Caller	0	true	tranzeropop dead helper
+MEMBER	crt_math_004F3562	0x004F3562
+GROUP	crt_math_004F3569	0	0	-	Caller	0	true	tranindfpop dead helper
+MEMBER	crt_math_004F3569	0x004F3569
+GROUP	crt_math_004F359F	0	0	-	Caller	0	true	__rtinfpop dead helper
+MEMBER	crt_math_004F359F	0x004F359F
+GROUP	crt_math_004F35B1	0	0	-	Caller	0	true	_rtforexpinf dead helper
+MEMBER	crt_math_004F35B1	0x004F35B1
+GROUP	crt_math_004F35BE	0	0	-	Caller	0	true	__ffexpm1 dead helper
+MEMBER	crt_math_004F35BE	0x004F35BE
+GROUP	crt_math_004F3601	0	0	-	Caller	0	true	_isintTOS dead helper
+MEMBER	crt_math_004F3601	0x004F3601
+GROUP	crt_math_004F5BE3	0	0	-	Caller	0	true	cintrinexit dead helper
+MEMBER	crt_math_004F5BE3	0x004F5BE3
 # Verified variadic minimum fixed stack arity (VARARGS ea min_fixed_slots).
 # The body signature keeps its trailing address-taken variadic home slot; these
 # records only let a Caller-cleanup call omit the trailing variadic slots while
