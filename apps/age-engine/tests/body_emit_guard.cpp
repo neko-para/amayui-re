@@ -19703,6 +19703,45 @@ void guard_save_search_diamond_memo() {
     remember("save_search diamond memo", r.definition);
 }
 
+// Backwards epilogue scan may step back across a bounded, stack-neutral
+// single-entry/single-exit diamond (`test eax, eax; jz skip; dec eax;
+// mov [ecx+8], eax; skip: mov esp, ebp; pop ebp; ret`) to match prologue-saved
+// pops before the branch (`std::_Tree::erase` pattern).
+void guard_epilogue_scan_diamond_step() {
+    const std::vector<u8> code = bytes_of({
+        0x55,              // push ebp
+        0x89, 0xE5,        // mov ebp, esp
+        0x53,              // push ebx
+        0x56,              // push esi
+        0x57,              // push edi
+        0x5F,              // pop edi
+        0x5E,              // pop esi
+        0x5B,              // pop ebx
+        0x85, 0xC0,        // test eax, eax
+        0x74, 0x04,        // jz skip (+4)
+        0x48,              // dec eax
+        0x89, 0x41, 0x08,  // mov [ecx+8], eax
+        0x89, 0xEC,        // skip: mov esp, ebp
+        0x5D,              // pop ebp
+        0xC3,              // ret
+    });
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    const EmitResult r = emit_bytes(code, facts, abi);
+    check(r.status == EmitStatus::EmittedAuto,
+          "epilogue scan diamond: emitted_auto (" +
+              std::string(emit_status_name(r.status)) + ")");
+    check(!has_spot(r, Reason::PopWithoutPush),
+          "epilogue scan diamond: no PopWithoutPush spot");
+    check(!has(r, "pop_without_push"),
+          "epilogue scan diamond: no pop_without_push text");
+    check(!has(r, "manual_trap"),
+          "epilogue scan diamond: no manual_trap text");
+    remember("epilogue scan diamond", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -19836,6 +19875,7 @@ int main() {
     guard_cpuid_lowering();
     guard_guarded_live_in_ecx_vtable_call();
     guard_save_search_diamond_memo();
+    guard_epilogue_scan_diamond_step();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

@@ -5435,7 +5435,126 @@ void Lowerer::structural_analysis() {
             // seen later in forward order (already walked over backwards).
             u8 restored_save_mask = 0;
             bool current_interlude = false;
+            bool saw_frame_epilogue = false;
             while (j > 0) {
+                if (is_ret && saw_frame_epilogue) {
+                    const std::size_t cur_block = block_of_insn(current);
+                    if (cur_block != kNpos && cur_block < blocks_.size() &&
+                        current == blocks_[cur_block].begin &&
+                        block_preds_[cur_block].size() == 2) {
+                        const u8 kCalleeSaveMask = static_cast<u8>(
+                            gpr_bit(3) | gpr_bit(6) | gpr_bit(7));
+                        std::size_t pred_branch = kNpos;
+                        std::size_t pred_then = kNpos;
+                        for (int idx = 0; idx < 2; ++idx) {
+                            const std::size_t p =
+                                block_preds_[cur_block][idx];
+                            const std::size_t t =
+                                block_preds_[cur_block][1 - idx];
+                            if (p >= blocks_.size() || t >= blocks_.size()) {
+                                continue;
+                            }
+                            if (blocks_[p].end <= blocks_[p].begin ||
+                                blocks_[p].succ.size() != 2) {
+                                continue;
+                            }
+                            const std::size_t jcc_idx = blocks_[p].end - 1;
+                            const DecodedInsn& jcc = insns_[jcc_idx];
+                            if (jcc.op != Op::Jcc || !jcc.branch_target ||
+                                *jcc.branch_target !=
+                                    blocks_[cur_block].start) {
+                                continue;
+                            }
+                            if (fallthrough_block(p) != t) continue;
+                            if (block_preds_[t].size() != 1 ||
+                                block_preds_[t][0] != p ||
+                                blocks_[t].succ.size() != 1 ||
+                                blocks_[t].succ[0] != cur_block) {
+                                continue;
+                            }
+                            pred_branch = p;
+                            pred_then = t;
+                            break;
+                        }
+                        if (pred_branch != kNpos && pred_then != kNpos) {
+                            const std::size_t jcc_idx =
+                                blocks_[pred_branch].end - 1;
+                            const std::size_t t_start =
+                                blocks_[pred_then].begin;
+                            const std::size_t t_end = blocks_[pred_then].end;
+                            const std::size_t t_len = t_end - t_start;
+                            bool diamond_ok =
+                                t_len > 0 &&
+                                jcc_idx > blocks_[pred_branch].begin &&
+                                interlude_steps + t_len + 2 <=
+                                    kMaxEpilogueInterludes;
+                            if (diamond_ok) {
+                                const DecodedInsn& flag_insn =
+                                    insns_[jcc_idx - 1];
+                                const DecodedInsn& jcc_insn = insns_[jcc_idx];
+                                if (flag_insn.ea + flag_insn.length !=
+                                        jcc_insn.ea ||
+                                    (flag_insn.op != Op::Test &&
+                                     flag_insn.op != Op::Cmp) ||
+                                    !is_stack_neutral_interlude(flag_insn) ||
+                                    ((flag_insn.gpr_write_mask &
+                                      kCalleeSaveMask) &
+                                     ~restored_save_mask) != 0) {
+                                    diamond_ok = false;
+                                }
+                            }
+                            if (diamond_ok) {
+                                for (std::size_t k = t_start; k < t_end; ++k) {
+                                    const DecodedInsn& tins = insns_[k];
+                                    if (!is_stack_neutral_interlude(tins)) {
+                                        diamond_ok = false;
+                                        break;
+                                    }
+                                    if (!is_epilogue_noop(tins) &&
+                                        ((tins.gpr_write_mask &
+                                          kCalleeSaveMask) &
+                                         ~restored_save_mask) != 0) {
+                                        diamond_ok = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (diamond_ok) {
+                                // Propagate liveness backwards over both arms
+                                // of `if (cond) { T; } B` and then over
+                                // `test/cmp; jcc` so no pop in P clobbers a
+                                // register read in T, B, or the branch test.
+                                u8 live_through_t = interlude_live;
+                                for (std::size_t k = t_end; k-- > t_start;) {
+                                    const DecodedInsn& tins = insns_[k];
+                                    if (!is_epilogue_noop(tins)) {
+                                        live_through_t = static_cast<u8>(
+                                            (live_through_t &
+                                             ~tins.gpr_write_mask) |
+                                            tins.gpr_read_mask);
+                                    }
+                                }
+                                u8 new_live = static_cast<u8>(
+                                    interlude_live | live_through_t);
+                                const DecodedInsn& jcc_insn = insns_[jcc_idx];
+                                new_live = static_cast<u8>(
+                                    (new_live & ~jcc_insn.gpr_write_mask) |
+                                    jcc_insn.gpr_read_mask);
+                                const std::size_t flag_idx = jcc_idx - 1;
+                                const DecodedInsn& flag_insn = insns_[flag_idx];
+                                new_live = static_cast<u8>(
+                                    (new_live & ~flag_insn.gpr_write_mask) |
+                                    flag_insn.gpr_read_mask);
+                                interlude_live = new_live;
+                                interlude_steps += t_len + 2;
+                                current = flag_idx;
+                                current_interlude = true;
+                                j = flag_idx;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 const std::size_t prev = j - 1;
                 if (insns_[prev].ea + insns_[prev].length !=
                     insns_[current].ea) {
@@ -5621,10 +5740,15 @@ void Lowerer::structural_analysis() {
                     const u8 reg = insn.operands[0].reg.index;
                     restored_save_mask = static_cast<u8>(
                         restored_save_mask | gpr_bit(reg));
+                    if (reg == 5) {
+                        saw_frame_epilogue = true;
+                    }
                     if (reg == 3 || reg == 6 || reg == 7) {
                         states_[prev].save_pop = true;
                         states_[prev].save_pop_reg = reg;
                     }
+                } else if (insn.op == Op::Leave || is_mov_esp_ebp(insn)) {
+                    saw_frame_epilogue = true;
                 }
                 mark(prev, true);
                 current = prev;
