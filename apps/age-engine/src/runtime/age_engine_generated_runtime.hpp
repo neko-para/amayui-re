@@ -17,6 +17,9 @@
 #include <limits>
 #include <optional>
 #include <type_traits>
+#if !defined(__clang__) && !defined(__GNUC__) && defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 #include "dynamic_dispatch.h"
 #include "frame_scope.h"
@@ -151,6 +154,14 @@ inline std::uint8_t* frame_buf_ptr(std::uint32_t frame_bytes) {
 }
 
 inline std::uint32_t addr32(const void* ptr) noexcept {
+    // Prevent optimizing compilers (e.g. clang-cl -O2) from assuming ptr never
+    // aliases memory().base() and dead-store-eliminating prior writes to *ptr
+    // before a guest memory access through the truncated 32-bit address.
+#if defined(__clang__) || defined(__GNUC__)
+    asm volatile("" : : "r"(ptr) : "memory");
+#elif defined(_MSC_VER)
+    _ReadWriteBarrier();
+#endif
     return static_cast<std::uint32_t>(
         reinterpret_cast<std::uintptr_t>(ptr) & 0xffffffffu);
 }
