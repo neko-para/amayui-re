@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwctype>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -38,20 +39,15 @@
 namespace {
 
 #if defined(_WIN32)
-LONG CALLBACK cli_crash_veh(PEXCEPTION_POINTERS info) {
+void log_crash_report(const char* tag, PEXCEPTION_POINTERS info) {
     const DWORD code = info->ExceptionRecord->ExceptionCode;
-    if (code != EXCEPTION_ACCESS_VIOLATION &&
-        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
-        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
-        code != EXCEPTION_STACK_OVERFLOW) {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
     const auto base =
         reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     const auto rip =
         reinterpret_cast<std::uintptr_t>(info->ExceptionRecord->ExceptionAddress);
     std::fprintf(stderr,
-                 "\n[age_engine_cli] crash code=0x%08lX rip=0x%llX rva=0x%llX",
+                 "\n[age_engine_cli] %s code=0x%08lX rip=0x%llX rva=0x%llX",
+                 tag,
                  static_cast<unsigned long>(code),
                  static_cast<unsigned long long>(rip),
                  static_cast<unsigned long long>(rip - base));
@@ -85,7 +81,23 @@ LONG CALLBACK cli_crash_veh(PEXCEPTION_POINTERS info) {
         }
     }
     std::fflush(stderr);
+}
+
+LONG CALLBACK cli_crash_veh(PEXCEPTION_POINTERS info) {
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        code != EXCEPTION_STACK_OVERFLOW) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    log_crash_report("crash", info);
     TerminateProcess(GetCurrentProcess(), 3);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+LONG WINAPI cli_unhandled_filter(PEXCEPTION_POINTERS info) {
+    log_crash_report("unhandled", info);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
@@ -166,12 +178,24 @@ bool same_or_within(const fs::path& base, const fs::path& candidate) {
 struct BootContext {
     std::uint32_t result = 0;
     bool returned = false;
+    int exit_code = 0;
 };
 
 void boot_entry(void* raw) {
     auto* context = static_cast<BootContext*>(raw);
-    context->result = age::generated::guest_fn_004EDBDE();
-    context->returned = true;
+    try {
+        context->result = age::generated::guest_fn_004EDBDE();
+        context->returned = true;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "\n[age_engine_cli] unhandled std::exception: %s\n",
+                     e.what());
+        std::fflush(stderr);
+        context->exit_code = 4;
+    } catch (...) {
+        std::fprintf(stderr, "\n[age_engine_cli] unhandled unknown C++ exception\n");
+        std::fflush(stderr);
+        context->exit_code = 4;
+    }
 }
 
 }  // namespace
@@ -465,6 +489,7 @@ int main(int argc, char** argv) {
 
 #if defined(_WIN32)
     AddVectoredExceptionHandler(1, &cli_crash_veh);
+    SetUnhandledExceptionFilter(&cli_unhandled_filter);
 #endif
     BootContext context;
     stack->run(*thread, &boot_entry, &context);
@@ -479,5 +504,5 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     }
     stack->release(process.memory());
-    return 0;
+    return context.exit_code;
 }
