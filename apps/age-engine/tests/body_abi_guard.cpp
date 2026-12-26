@@ -544,9 +544,9 @@ void guard_stack_slot_width_confirmation() {
              0xC3}));
         check(wide_mixed.abi.stack_args.size() == 1 &&
                   wide_mixed.abi.stack_args[0].width_bits == 64 &&
-                  wide_mixed.abi.stack_args[0].width_unconfirmed &&
-                  wide_mixed.abi.width_unconfirmed,
-              "stack width: a dword access does not rescue a wide slot");
+                  !wide_mixed.abi.stack_args[0].width_unconfirmed &&
+                  !wide_mixed.abi.width_unconfirmed,
+              "stack width: in-slot dword sub-access in aligned qword confirms");
     }
 
     {
@@ -565,18 +565,37 @@ void guard_stack_slot_width_confirmation() {
     }
 
     {
-        // A dword access to the high slot overlaps the qword [ebp+8].
-        const BodyFunctionScan overlap = scan_bytes(bytes_of(
-            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x8B, 0x45, 0x0C, 0x5D,
+        // Positive: aligned qword [ebp+08h] with 32-bit [ebp+0Ch] and 16-bit
+        // [ebp+0Eh] sub-accesses wholly within the high dword slot.
+        const BodyFunctionScan sub_ok = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x8B, 0x45, 0x0C, 0x0F, 0xB7,
+             0x45, 0x0E, 0x5D, 0xC3}));
+        check(sub_ok.abi.stack_args.size() == 1 &&
+                  sub_ok.abi.stack_args[0].width_bits == 64 &&
+                  !sub_ok.abi.stack_args[0].width_unconfirmed &&
+                  !sub_ok.abi.width_unconfirmed,
+              "stack width: aligned qword with [ebp+0Ch]/[ebp+0Eh] sub-accesses confirms");
+        const BodyAbiResolution r = resolve_auto(sub_ok.abi);
+        check(r.generated && !r.width_unconfirmed && !r.type_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 64,
+              "stack width: aligned qword sub-access resolution is confirmed");
+    }
+
+    {
+        // Negative: 16-bit access at [ebp+0Bh] crosses the internal dword
+        // boundary inside aligned qword [ebp+08h].
+        const BodyFunctionScan sub_cross = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x0F, 0xB7, 0x45, 0x0B, 0x5D,
              0xC3}));
-        check(overlap.abi.stack_args.size() == 1 &&
-                  overlap.abi.stack_args[0].width_bits == 64 &&
-                  overlap.abi.stack_args[0].width_unconfirmed &&
-                  overlap.abi.width_unconfirmed,
-              "stack width: dword overlap in the qword interval rejects");
-        const BodyAbiResolution r = resolve_auto(overlap.abi);
+        check(sub_cross.abi.stack_args.size() == 1 &&
+                  sub_cross.abi.stack_args[0].width_bits == 64 &&
+                  sub_cross.abi.stack_args[0].width_unconfirmed &&
+                  sub_cross.abi.width_unconfirmed,
+              "stack width: qword sub-access crossing internal dword boundary rejects");
+        const BodyAbiResolution r = resolve_auto(sub_cross.abi);
         check(r.generated && r.width_unconfirmed && r.type_unconfirmed,
-              "stack width: overlapping qword resolution stays unconfirmed");
+              "stack width: crossing qword sub-access resolution stays unconfirmed");
     }
 }
 

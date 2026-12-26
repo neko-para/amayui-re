@@ -1869,11 +1869,14 @@ bool scan_body_function(
     facts.other_reg_mask = static_cast<u8>(entry_live & kOtherRegMask);
     facts.other_reg_param = facts.other_reg_mask != 0;
 
-    // An aligned 64-bit stack access is allowed only when its complete 8-byte
-    // interval is itself the only observed access: no narrower/other-width
-    // access may overlap either dword slot. Repeated 64-bit accesses at the
-    // same start offset are the same parameter (e.g. a load followed by a
-    // store). Any conflict re-marks the argument width-unconfirmed.
+    // An aligned 64-bit stack access may also contain narrower {8, 16, 32}-bit
+    // sub-accesses that lie completely inside its 8-byte interval without
+    // crossing the internal 4-byte dword boundary (lower.cpp natively lowers
+    // sub-slot GP reads/writes on a confirmed u64 argN). Repeated 64-bit
+    // accesses at the same start offset are the same parameter (e.g. a load
+    // followed by a store). Any other overlapping access (wrong width or
+    // crossing the internal dword boundary) re-marks the argument
+    // width-unconfirmed.
     for (auto& [offset, arg] : stack_map) {
         (void)offset;
         if (arg.width_bits != 64) continue;
@@ -1882,6 +1885,15 @@ bool scan_body_function(
             const u32 end = begin + access.width_bits / 8u;
             if (end <= arg.stack_off || begin >= arg.stack_off + 8u) continue;
             if (begin == arg.stack_off && access.width_bits == 64) continue;
+            const u32 w_bytes = access.width_bits / 8u;
+            const bool valid_sub_width =
+                access.width_bits == 8 || access.width_bits == 16 ||
+                access.width_bits == 32;
+            const bool inside_qword =
+                begin >= arg.stack_off && end <= arg.stack_off + 8u;
+            const bool within_dword_slot =
+                ((begin - arg.stack_off) % 4u) + w_bytes <= 4u;
+            if (valid_sub_width && inside_qword && within_dword_slot) continue;
             arg.width_unconfirmed = true;
             break;
         }
