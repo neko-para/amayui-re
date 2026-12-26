@@ -1333,3 +1333,8 @@ RETEA	0x004CF130	double	verified_lst_x87_double_return
 GROUP	x87_004CF190	0	0	0,4	Caller	0	true	verified_lst_double_cdecl_2ptr_stack
 MEMBER	x87_004CF190	0x004CF190
 RETEA	0x004CF190	double	verified_lst_x87_double_return
+# __cftof2_l (0x004F21A6): usercall taking EAX (STRFLT ptr), ECX (char *buf), and 4 stack args;
+# Caller cleanup, ret_imm=0, return_unconfirmed=false (matches existing auto ABI).
+GROUP	manual_101	1	0	0,4,8,12	Caller	0	false	__cftof2_l: EAX+ECX usercall inputs + 4 stack args
+REGS	manual_101	eax
+MEMBER	manual_101	0x004F21A6
