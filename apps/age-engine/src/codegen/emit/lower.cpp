@@ -5560,9 +5560,56 @@ void Lowerer::structural_analysis() {
 
 bool Lowerer::register_written_before(std::size_t push_index, u8 reg) const {
     const u8 bit = gpr_bit(reg);
-    for (std::size_t j = 0; j < push_index; ++j) {
+    const std::size_t push_block = block_of_insn(push_index);
+    if (push_block == kNpos || entry_block_ == kNpos ||
+        entry_block_ >= blocks_.size()) {
+        for (std::size_t j = 0; j < push_index; ++j) {
+            if (states_[j].structural_noop) continue;
+            if ((insns_[j].gpr_write_mask & bit) != 0) return true;
+        }
+        return false;
+    }
+    for (std::size_t j = blocks_[push_block].begin; j < push_index; ++j) {
         if (states_[j].structural_noop) continue;
         if ((insns_[j].gpr_write_mask & bit) != 0) return true;
+    }
+    if (push_block == entry_block_) return false;
+    const std::size_t nb = blocks_.size();
+    std::vector<u8> from_entry(nb, 0);
+    std::vector<std::size_t> work;
+    from_entry[entry_block_] = 1;
+    work.push_back(entry_block_);
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        if (b == push_block) continue;
+        for (const std::size_t s : blocks_[b].succ) {
+            if (s >= nb || !blocks_[s].reachable || from_entry[s]) continue;
+            from_entry[s] = 1;
+            work.push_back(s);
+        }
+    }
+    if (!from_entry[push_block]) return true;
+    std::vector<u8> seen(nb, 0);
+    for (const std::size_t p : block_preds_[push_block]) {
+        if (p < nb && p != push_block && from_entry[p] && !seen[p]) {
+            seen[p] = 1;
+            work.push_back(p);
+        }
+    }
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        for (std::size_t j = blocks_[b].begin; j < blocks_[b].end; ++j) {
+            if (states_[j].structural_noop) continue;
+            if ((insns_[j].gpr_write_mask & bit) != 0) return true;
+        }
+        for (const std::size_t p : block_preds_[b]) {
+            if (p < nb && p != push_block && from_entry[p] && !seen[p]) {
+                seen[p] = 1;
+                work.push_back(p);
+            }
+        }
     }
     return false;
 }
@@ -5584,6 +5631,35 @@ long Lowerer::call_arg_estimate(std::size_t index) const {
     if (insn.branch == BranchKind::Direct && insn.branch_target) {
         const TargetInfo target = resolve_target(*insn.branch_target);
         if (target.kind == TargetKind::Typed && target.abi != nullptr) {
+            u32 effect_words = 0;
+            if (!target.abi->no_ret &&
+                body_abi_stack_effect(*target.abi, &effect_words)) {
+                if (target.abi->cleanup == abi::CleanupOwner::Callee) {
+                    return static_cast<long>(effect_words);
+                }
+                if (target.abi->cleanup == abi::CleanupOwner::Caller) {
+                    const std::size_t block = block_of_insn(index);
+                    if (block != kNpos) {
+                        for (std::size_t k = index + 1;
+                             k < blocks_[block].end; ++k) {
+                            std::size_t add_words = 0;
+                            if (plain_add_esp_cleanup_delta(insns_[k],
+                                                            &add_words) &&
+                                add_words > 0) {
+                                return 0;
+                            }
+                            if (insns_[k].op == Op::Call ||
+                                insns_[k].op == Op::Push ||
+                                insns_[k].op == Op::Pop ||
+                                insns_[k].op == Op::Leave ||
+                                is_sub_add_esp_imm(insns_[k]) ||
+                                (insns_[k].gpr_write_mask & gpr_bit(4)) != 0) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             u32 max_off = 0;
             bool any = false;
             if (!target.abi->stack_params.empty()) {
@@ -6183,7 +6259,9 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
     }
 
     std::vector<std::size_t> work;
-    work.push_back(0);
+    if (entry_block_ < nb && blocks_[entry_block_].reachable) {
+        work.push_back(entry_block_);
+    }
     std::size_t steps = 0;
     const std::size_t kMaxSteps = nb * 16 + 1024;
     while (!work.empty() && steps < kMaxSteps) {
@@ -6192,7 +6270,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
         work.pop_back();
         if (b >= nb || !blocks_[b].reachable) continue;
         std::vector<ShrinkSlot> joined;
-        if (b != 0) {
+        if (b != entry_block_) {
             bool first = true;
             for (const std::size_t p : preds[b]) {
                 if (p >= nb || !blocks_[p].reachable || !visited[p]) continue;
@@ -6636,7 +6714,9 @@ void Lowerer::recover_save_pairs_by_token() {
             // the unmodeled ESP-write rejection path below.
             if (is_lea_esp_esp(insn)) return true;
             if (st.restored) {
-                if ((insn.gpr_read_mask & reg_bit) != 0 &&
+                if (states_[idx].structural_noop) return true;
+                if (!(states_[idx].structural && !states_[idx].save_pop) &&
+                    (insn.gpr_read_mask & reg_bit) != 0 &&
                     !st.post_restore_written) {
                     return false;
                 }
