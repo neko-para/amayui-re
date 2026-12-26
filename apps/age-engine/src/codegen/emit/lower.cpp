@@ -719,6 +719,28 @@ bool is_mov_esp_ebp(const DecodedInsn& insn) {
            insn.operands[1].reg.index == 5;
 }
 
+bool is_lea_esp_ebp_neg(const DecodedInsn& insn) {
+    if (insn.op != Op::Lea || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != 4 || dst.width_bits != 32) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+        src.mem.address_width_bits != 32 || !src.mem.has_base ||
+        src.mem.base.cls != RegClass::Gpr32 || src.mem.base.index != 5 ||
+        src.mem.has_index || !src.mem.has_disp || src.mem.disp >= 0 ||
+        src.mem.segment == SegOverride::Fs ||
+        src.mem.segment == SegOverride::Gs) {
+        return false;
+    }
+    return true;
+}
+
 bool is_plain_fuzzy_sp_insn(const DecodedInsn& insn) {
     return !insn.lock && insn.rep == 0 &&
            insn.seg_override == SegOverride::None;
@@ -1115,7 +1137,7 @@ bool is_stack_neutral_interlude(const DecodedInsn& insn) {
     if (insn.op == Op::Push || insn.op == Op::Pop || insn.op == Op::Call ||
         insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
         insn.op == Op::Leave || is_mov_esp_ebp(insn) ||
-        is_sub_add_esp_imm(insn)) {
+        is_lea_esp_ebp_neg(insn) || is_sub_add_esp_imm(insn)) {
         return false;
     }
     if (insn.flow != FlowClass::None || insn.op == Op::Unclassified) {
@@ -5419,6 +5441,22 @@ void Lowerer::structural_analysis() {
                          frame == abi::BodyFrameKind::EhEbp)) {
                         epilogue = true;
                     }
+                } else if (is_lea_esp_ebp_neg(insn)) {
+                    const bool next_structural =
+                        current < states_.size() &&
+                        current < insns_.size() &&
+                        states_[current].structural;
+                    const bool next_epilogue_ok =
+                        next_structural &&
+                        (insns_[current].op == Op::Pop ||
+                         insns_[current].op == Op::Leave ||
+                         is_mov_esp_ebp(insns_[current]) ||
+                         is_eh_epilog3_tail(insns_, current));
+                    if (next_epilogue_ok &&
+                        (frame == abi::BodyFrameKind::StandardEbp ||
+                         frame == abi::BodyFrameKind::EhEbp)) {
+                        epilogue = true;
+                    }
                 } else if (fuzzy_sp_aligned() && is_mov_esp_ebx(insn)) {
                     const bool next_ok =
                         current < insns_.size() &&
@@ -6362,7 +6400,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                  insn.operands[0].kind == OperandKind::Reg &&
                  insn.operands[0].reg.cls == RegClass::Gpr32 &&
                  insn.operands[0].reg.index == 4) ||
-                is_mov_esp_ebp(insn)) {
+                is_mov_esp_ebp(insn) || is_lea_esp_ebp_neg(insn)) {
                 s.clear();
                 tentative_top_words = 0;
             }
@@ -6579,6 +6617,11 @@ void Lowerer::recover_save_pairs_by_token() {
             if (is_mov_ebp_esp(insn) || is_mov_esp_ebp(insn)) {
                 known = true;
                 value = 0;
+                return;
+            }
+            if (is_lea_esp_ebp_neg(insn)) {
+                known = true;
+                value = insn.operands[1].mem.disp;
                 return;
             }
             if (insn.op == Op::Leave) {
@@ -6992,8 +7035,8 @@ void Lowerer::recover_save_pairs_by_token() {
                 }
                 return true;
             } else if (insn.op == Op::Leave ||
-                       is_mov_esp_ebp(insn) || is_mov_ebp_esp(insn) ||
-                       insn.op == Op::Ret) {
+                       is_mov_esp_ebp(insn) || is_lea_esp_ebp_neg(insn) ||
+                       is_mov_ebp_esp(insn) || insn.op == Op::Ret) {
                 return false;
             } else if (is_sub_add_esp_imm(insn)) {
                 std::int64_t delta = 0;
@@ -7466,7 +7509,8 @@ void Lowerer::analyze_esp_slot_addrs() {
             }
             if (d.op == Op::Call || d.op == Op::Leave ||
                 is_sub_add_esp_imm(d) || is_mov_esp_ebp(d) ||
-                is_mov_ebp_esp(d) || is_unmodeled_stack_effect(d)) {
+                is_lea_esp_ebp_neg(d) || is_mov_ebp_esp(d) ||
+                is_unmodeled_stack_effect(d)) {
                 active.clear();
                 continue;
             }
@@ -17787,7 +17831,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
         }
         const DecodedInsn& previous = insns_[k];
         return previous.op == Op::Leave || previous.op == Op::Pop ||
-               is_mov_esp_ebp(previous);
+               is_mov_esp_ebp(previous) || is_lea_esp_ebp_neg(previous);
     };
     std::vector<bool> unverified_sp_before(insns_.size() + 1, false);
     for (std::size_t k = 0; k < insns_.size(); ++k) {

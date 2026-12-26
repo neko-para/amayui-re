@@ -18973,6 +18973,71 @@ void guard_packed_non_tail_stack_args() {
     }
 }
 
+void guard_lea_esp_ebp_epilogue() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    // Case 1: standard epilogue restore `lea esp, [ebp - 0x10]` before
+    // saved-register pops + `mov esp, ebp; pop ebp; ret` lowers cleanly.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x83, 0xEC, 0x04,  // sub esp, 4
+            0x53,              // push ebx
+            0x56,              // push esi
+            0x57,              // push edi
+            0x8D, 0x65, 0xF0,  // lea esp, [ebp - 0x10]
+            0x5F,              // pop edi
+            0x5E,              // pop esi
+            0x5B,              // pop ebx
+            0x89, 0xEC,        // mov esp, ebp
+            0x5D,              // pop ebp
+            0xC3,              // ret
+        });
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "lea_esp_ebp_epilogue case1 standard epilogue auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("frame_modified") == std::string::npos,
+              "lea_esp_ebp_epilogue case1 no frame_modified");
+        remember("lea_esp_ebp_epilogue_case1", r.definition);
+    }
+    // Case 2: non-epilogue `lea esp, [ebp - 0x10]` must fail closed.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x83, 0xEC, 0x10,  // sub esp, 0x10
+            0x8D, 0x65, 0xF0,  // lea esp, [ebp - 0x10]
+            0xB8, 0x01, 0x00, 0x00, 0x00,  // mov eax, 1
+            0x89, 0xEC,        // mov esp, ebp
+            0x5D,              // pop ebp
+            0xC3,              // ret
+        });
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.definition.find("frame_modified") != std::string::npos,
+              "lea_esp_ebp_epilogue case2 non-epilogue fails closed");
+    }
+    // Case 3: positive displacement `lea esp, [ebp + 0x10]` in epilogue must
+    // fail closed.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x56,              // push esi
+            0x8D, 0x65, 0x10,  // lea esp, [ebp + 0x10]
+            0x5E,              // pop esi
+            0x89, 0xEC,        // mov esp, ebp
+            0x5D,              // pop ebp
+            0xC3,              // ret
+        });
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(!r.spots.empty() &&
+                  r.definition.find("rt::manual_trap") != std::string::npos,
+              "lea_esp_ebp_epilogue case3 positive disp fails closed");
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -19098,6 +19163,7 @@ int main() {
     guard_gp_u64_stack_arg_half_slot();
     guard_x87_split64_stack_args();
     guard_packed_non_tail_stack_args();
+    guard_lea_esp_ebp_epilogue();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
