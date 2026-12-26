@@ -10258,6 +10258,59 @@ void guard_caller_cleanup_pop_r32() {
               "caller cleanup implicit fallthrough return: no discard emitted");
         remember("caller cleanup implicit fallthrough return", r.definition);
     }
+
+    // Positive 8: two predecessors each push a 32-bit arg and jump to a join
+    // block whose Phi slot feeds a live direct cdecl 1-arg call followed by
+    // `pop ecx; ret`. The caller-cleanup slot preserves the Phi identity so
+    // `pop ecx` emits `ecx = pj_<join>_0;` directly instead of trapping as
+    // `pop_without_push` or relying on `register_dead_after`.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        // 00: test eax, eax
+        code.insert(code.end(), {0x85, 0xC0});
+        // 02: je pred_b (rel8 patched below)
+        const std::size_t je_pos = code.size();
+        code.insert(code.end(), {0x74, 0x00});
+        // 04: pred_a: push 0x11; jmp join (rel8 patched below)
+        push_imm8(code, 0x11);
+        const std::size_t jmp_pos = code.size();
+        code.insert(code.end(), {0xEB, 0x00});
+        // pred_b: push 0x22
+        const std::size_t pred_b_pos = code.size();
+        code[je_pos + 1] = static_cast<u8>(pred_b_pos - (je_pos + 2));
+        push_imm8(code, 0x22);
+        // join: call callee; pop ecx; ret
+        const std::size_t join_pos = code.size();
+        code[jmp_pos + 1] = static_cast<u8>(join_pos - (jmp_pos + 2));
+        const std::string phi_name =
+            "pj_" +
+            [&] {
+                char buf[16];
+                std::snprintf(buf, sizeof(buf), "%08X",
+                              static_cast<unsigned>(
+                                  kEntry + static_cast<guest_ea>(join_pos)));
+                return std::string(buf);
+            }() +
+            "_0";
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59, 0xC3});  // pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup phi arg pop r32");
+        check(r.definition.find("pop_without_push") == std::string::npos,
+              "caller cleanup phi arg pop r32: no pop_without_push");
+        check(r.definition.find("manual_trap") == std::string::npos,
+              "caller cleanup phi arg pop r32: no manual_trap");
+        check(r.definition.find("guest_fn_00401100(" + phi_name + ")") !=
+                  std::string::npos,
+              "caller cleanup phi arg pop r32: call passes phi arg");
+        check(r.definition.find("ecx = " + phi_name + ";") !=
+                  std::string::npos,
+              "caller cleanup phi arg pop r32: pop emits exact phi value");
+        remember("caller cleanup phi arg pop r32", r.definition);
+    }
 }
 
 // 32b2) GS stack-cookie pairing: the MSVC /GS prologue triple

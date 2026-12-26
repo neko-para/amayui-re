@@ -1793,6 +1793,11 @@ bool pending_ref_stack_same_with_origins(const std::vector<PendingRef>& a,
 // it is therefore only consumable as a proven-dead discard.
 struct CleanupSlot {
     std::size_t push_index = kNpos;
+    // When created from a merged 32-bit PendingRef::Kind::Phi argument of a
+    // direct caller-cleanup call, keep the Phi identity (join block index and
+    // stack slot) so a matching same-block pop emits `pj_<block>_<slot>`.
+    std::size_t phi_block = kNpos;
+    std::size_t phi_slot = kNpos;
     bool ambiguous = false;
     bool incoming = false;
     // A slot left by a call-site-inferred (auto_inferred) indirect call: the
@@ -1811,6 +1816,8 @@ bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
     if (a.size() != b.size()) return false;
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i].push_index != b[i].push_index ||
+            a[i].phi_block != b[i].phi_block ||
+            a[i].phi_slot != b[i].phi_slot ||
             a[i].ambiguous != b[i].ambiguous ||
             a[i].tentative != b[i].tentative ||
             a[i].direct != b[i].direct) {
@@ -2912,6 +2919,14 @@ private:
     // Per Pop instruction: the push_index of the caller-cleanup stack slot it
     // consumes; kNpos when no live direct caller-cleanup call owns it.
     std::vector<std::size_t> caller_cleanup_push_;
+    // Per Pop instruction: when the consumed same-block caller-cleanup slot
+    // originated from a 32-bit PendingRef::Kind::Phi argument, record its
+    // (join block, stack slot) so emission reads `pj_<block>_<slot>` directly.
+    struct CallerCleanupPhi {
+        std::size_t block = kNpos;
+        std::size_t slot = kNpos;
+    };
+    std::vector<CallerCleanupPhi> caller_cleanup_phi_;
     // Cross-block caller-cleanup slots are pure stack cleanup: their pop target
     // must be dead, and the value is discarded instead of reading a snapshot
     // that may come from a different predecessor.
@@ -14689,11 +14704,31 @@ bool Lowerer::direct_caller_cleanup_call(
     // the fixed prefix it does own keeps its caller-cleanup pop slots.
     if (pending.size() > gate.slots) return false;
     for (const PendingRef& ref : pending) {
-        if (ref.kind != PendingRef::Kind::Push) return false;
-        const std::size_t p = ref.push_index;
-        if (p >= insns_.size() || insns_[p].op != Op::Push) return false;
-        if (states_[p].structural || states_[p].manual_pre) return false;
-        if (push_width_at(p) != 32) return false;
+        if (ref.kind == PendingRef::Kind::Push) {
+            const std::size_t p = ref.push_index;
+            if (p >= insns_.size() || insns_[p].op != Op::Push) return false;
+            if (states_[p].structural || states_[p].manual_pre) return false;
+            if (push_width_at(p) != 32) return false;
+        } else if (ref.kind == PendingRef::Kind::Phi) {
+            if (ref.is_addr_slot || ref.width_bits != 32) return false;
+            if (ref.block >= blocks_.size() || ref.slot == kNpos) {
+                return false;
+            }
+            if (ref.block >= pending_merge_join_.size() ||
+                !pending_merge_join_[ref.block] ||
+                ref.block >= pending_merge_arity_.size() ||
+                ref.slot >= pending_merge_arity_[ref.block]) {
+                return false;
+            }
+            if (ref.block >= pending_in_.size() ||
+                ref.slot >= pending_in_[ref.block].size() ||
+                pending_in_[ref.block][ref.slot].kind !=
+                    PendingRef::Kind::Phi) {
+                return false;
+            }
+        } else {
+            return false;
+        }
     }
     return true;
 }
@@ -14736,6 +14771,7 @@ void Lowerer::compute_push_usage() {
     push_cross_.assign(count, false);
     insn_push_temp_.assign(count, kNpos);
     caller_cleanup_push_.assign(count, kNpos);
+    caller_cleanup_phi_.assign(count, {});
     caller_cleanup_discard_.assign(count, false);
     esp_cleanup_ok_.assign(count, false);
     esp_pending_take_.assign(count, 0);
@@ -14857,6 +14893,18 @@ void Lowerer::compute_push_usage() {
                 if (record) {
                     caller_cleanup_push_[index] = slot.push_index;
                     push_needed_[slot.push_index] = true;
+                }
+                return;
+            }
+            const bool concrete_phi = !slot.incoming && !slot.ambiguous &&
+                                      !slot.tentative &&
+                                      slot.phi_block != kNpos &&
+                                      slot.phi_slot != kNpos;
+            if (concrete_phi) {
+                cleanup.pop_back();
+                if (record) {
+                    caller_cleanup_phi_[index] = {slot.phi_block,
+                                                  slot.phi_slot};
                 }
                 return;
             }
@@ -15242,7 +15290,12 @@ void Lowerer::compute_push_usage() {
                             if (direct_caller_cleanup_call(i, pending)) {
                                 for (const PendingRef& ref : pending) {
                                     CleanupSlot slot;
-                                    slot.push_index = ref.push_index;
+                                    if (ref.kind == PendingRef::Kind::Phi) {
+                                        slot.phi_block = ref.block;
+                                        slot.phi_slot = ref.slot;
+                                    } else {
+                                        slot.push_index = ref.push_index;
+                                    }
                                     slot.direct = true;
                                     cleanup.push_back(slot);
                                 }
@@ -15448,7 +15501,12 @@ void Lowerer::compute_push_usage() {
                     if (direct_caller_cleanup_call(i, pending)) {
                         for (const PendingRef& ref : pending) {
                             CleanupSlot slot;
-                            slot.push_index = ref.push_index;
+                            if (ref.kind == PendingRef::Kind::Phi) {
+                                slot.phi_block = ref.block;
+                                slot.phi_slot = ref.slot;
+                            } else {
+                                slot.push_index = ref.push_index;
+                            }
                             slot.direct = true;
                             cleanup.push_back(slot);
                         }
@@ -17532,7 +17590,10 @@ void Lowerer::analyze_indirect_calls() {
                         const CleanupSlot slot = cleanup.back();
                         const bool concrete =
                             !slot.incoming && !slot.ambiguous &&
-                            !slot.tentative && slot.push_index != kNpos;
+                            !slot.tentative &&
+                            (slot.push_index != kNpos ||
+                             (slot.phi_block != kNpos &&
+                              slot.phi_slot != kNpos));
                         if (concrete || register_dead_after(i, reg)) {
                             cleanup.pop_back();
                             if (tentative_top_words > 0) --tentative_top_words;
@@ -17642,7 +17703,12 @@ void Lowerer::analyze_indirect_calls() {
                         if (direct_caller_cleanup_call(i, pending)) {
                             for (const PendingRef& ref : pending) {
                                 CleanupSlot slot;
-                                slot.push_index = ref.push_index;
+                                if (ref.kind == PendingRef::Kind::Phi) {
+                                    slot.phi_block = ref.block;
+                                    slot.phi_slot = ref.slot;
+                                } else {
+                                    slot.push_index = ref.push_index;
+                                }
                                 slot.direct = true;
                                 cleanup.push_back(slot);
                             }
@@ -21635,6 +21701,34 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                                          insn.mnemonic + " @" +
                                          hex_ea(insn.ea)) +
                             "\n";
+                    break;
+                }
+                const CallerCleanupPhi phi_slot =
+                    index < caller_cleanup_phi_.size()
+                        ? caller_cleanup_phi_[index]
+                        : CallerCleanupPhi{};
+                if (phi_slot.block != kNpos && phi_slot.slot != kNpos) {
+                    if (!is_plain_r32_pop(insn, nullptr)) {
+                        return fail(Reason::PopWithoutPush,
+                                    "caller-cleanup phi pop is not r32");
+                    }
+                    if (phi_slot.block >= blocks_.size() ||
+                        phi_slot.block >= pending_merge_join_.size() ||
+                        !pending_merge_join_[phi_slot.block] ||
+                        phi_slot.block >= pending_merge_arity_.size() ||
+                        phi_slot.slot >= pending_merge_arity_[phi_slot.block]) {
+                        return fail(Reason::PopWithoutPush,
+                                    "caller-cleanup phi not declared");
+                    }
+                    const std::string value =
+                        pending_phi_name(blocks_[phi_slot.block].start,
+                                         phi_slot.slot);
+                    const Operand& dst = insn.operands[0];
+                    if (!assign_gpr(dst.reg, value, code, fail_reason,
+                                    fail_detail)) {
+                        temp_counter_ = saved_counter;
+                        return false;
+                    }
                     break;
                 }
                 const std::size_t push_index =
