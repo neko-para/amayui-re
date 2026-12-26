@@ -19613,6 +19613,44 @@ void guard_guarded_live_in_ecx_vtable_call() {
     }
 }
 
+void guard_save_search_diamond_memo() {
+    // 16 chained two-way diamonds (65,536 paths) between push esi; push edi
+    // and pop edi; pop esi; ret. Without cycle-safe (block, depth) memoization
+    // in save_search(), the budget (20000) is exhausted and the pops become
+    // pop_without_push manual traps.
+    std::vector<u8> code = {
+        0x56,        // push esi
+        0x57,        // push edi
+        0x31, 0xC0,  // xor eax, eax
+    };
+    for (int d = 0; d < 16; ++d) {
+        const std::initializer_list<unsigned> diamond = {
+            0x85, 0xC0,  // test eax, eax
+            0x74, 0x03,  // jz else_arm (+3)
+            0x40,        // inc eax
+            0xEB, 0x01,  // jmp join (+1)
+            0x48,        // dec eax (else_arm)
+        };
+        for (const unsigned b : diamond) code.push_back(static_cast<u8>(b));
+    }
+    code.push_back(0x5F);  // pop edi
+    code.push_back(0x5E);  // pop esi
+    code.push_back(0xC3);  // ret
+
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult r = emit_bytes(code, facts, abi);
+    check(r.status == EmitStatus::EmittedAuto,
+          "save_search diamond memo: emitted_auto");
+    check(!has_spot(r, Reason::PopWithoutPush),
+          "save_search diamond memo: no PopWithoutPush spot");
+    check(!has(r, "pop_without_push"),
+          "save_search diamond memo: no pop_without_push text");
+    check(!has(r, "manual_trap"),
+          "save_search diamond memo: no manual_trap text");
+    remember("save_search diamond memo", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -19745,6 +19783,7 @@ int main() {
     guard_lea_esp_ebp_epilogue();
     guard_cpuid_lowering();
     guard_guarded_live_in_ecx_vtable_call();
+    guard_save_search_diamond_memo();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

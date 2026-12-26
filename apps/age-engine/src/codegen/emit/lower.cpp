@@ -2465,10 +2465,11 @@ private:
     u32 callee_stack_effect(std::size_t call_index, bool* known) const;
     u32 callee_declared_stack_slots(std::size_t call_index,
                                     bool* known) const;
-    std::size_t save_search(std::size_t block, std::size_t end_index,
-                            long depth, u8 target_reg,
-                            std::set<std::pair<std::size_t, long>>* active,
-                            long* budget);
+    std::size_t save_search(
+        std::size_t block, std::size_t end_index, long depth, u8 target_reg,
+        std::set<std::pair<std::size_t, long>>* active,
+        std::map<std::pair<std::size_t, long>, std::size_t>* memo,
+        long* budget, bool* hit_cycle);
     long call_arg_estimate(std::size_t index) const;
     bool register_written_before(std::size_t push_index, u8 reg) const;
     bool register_written_between(std::size_t push_index, std::size_t pop_index,
@@ -5892,13 +5893,24 @@ long Lowerer::call_arg_estimate(std::size_t index) const {
 
 std::size_t Lowerer::save_search(
     std::size_t block, std::size_t end_index, long depth, u8 target_reg,
-    std::set<std::pair<std::size_t, long>>* active, long* budget) {
+    std::set<std::pair<std::size_t, long>>* active,
+    std::map<std::pair<std::size_t, long>, std::size_t>* memo, long* budget,
+    bool* hit_cycle) {
     if (*budget <= 0) return kNpos;
     const std::pair<std::size_t, long> key(block, depth);
-    if (active->count(key) != 0) return kCycle;
+    if (active->count(key) != 0) {
+        if (hit_cycle) *hit_cycle = true;
+        return kCycle;
+    }
+    const bool is_full_block = (end_index == blocks_[block].end);
+    if (is_full_block && memo) {
+        const auto it = memo->find(key);
+        if (it != memo->end()) return it->second;
+    }
     active->insert(key);
     std::size_t result = kNpos;
     bool failed = false;
+    bool subtree_hit_cycle = false;
     const std::size_t begin = blocks_[block].begin;
     for (std::size_t i = end_index; i-- > begin;) {
         if (--(*budget) <= 0) {
@@ -5957,9 +5969,11 @@ std::size_t Lowerer::save_search(
             bool saw_cycle = false;
             bool saw_none = false;
             for (const std::size_t pred : block_preds_[block]) {
+                bool pred_hit_cycle = false;
                 const std::size_t found =
                     save_search(pred, blocks_[pred].end, depth, target_reg,
-                                active, budget);
+                                active, memo, budget, &pred_hit_cycle);
+                if (pred_hit_cycle) subtree_hit_cycle = true;
                 if (found == kCycle) {
                     saw_cycle = true;
                     continue;
@@ -5985,7 +5999,14 @@ std::size_t Lowerer::save_search(
         }
     }
     active->erase(key);
-    return failed ? kNpos : result;
+    const std::size_t out = failed ? kNpos : result;
+    if (is_full_block && memo && !subtree_hit_cycle && *budget > 0) {
+        (*memo)[key] = out;
+    }
+    if (hit_cycle && subtree_hit_cycle) {
+        *hit_cycle = true;
+    }
+    return out;
 }
 
 void Lowerer::mark_save_pairs() {
@@ -6003,9 +6024,10 @@ void Lowerer::mark_save_pairs() {
         if (block == kNpos) continue;
         // The pop itself is not part of the scan.
         std::set<std::pair<std::size_t, long>> active;
+        std::map<std::pair<std::size_t, long>, std::size_t> memo;
         long budget = 20000;
         const std::size_t found =
-            save_search(block, q, 1, reg, &active, &budget);
+            save_search(block, q, 1, reg, &active, &memo, &budget, nullptr);
         if (found == kNpos || found == kCycle) continue;
         // The saved value must equal the function-entry value of the register:
         // nothing may have written the register before the push.
