@@ -415,6 +415,21 @@ std::uint32_t window_proc_for(std::uint32_t hwnd) {
     return window.proc;
 }
 
+bool window_origin_for(std::uint32_t hwnd, std::int32_t* out_x,
+                       std::int32_t* out_y) {
+    WindowRecord window;
+    if (!lookup_window(hwnd, &window)) {
+        return false;
+    }
+    if (out_x != nullptr) {
+        *out_x = window.x;
+    }
+    if (out_y != nullptr) {
+        *out_y = window.y;
+    }
+    return true;
+}
+
 void host_window_client_size_changed(std::uint32_t hwnd, int client_w,
                                      int client_h) {
     if (hwnd == 0u || client_w <= 0 || client_h <= 0) {

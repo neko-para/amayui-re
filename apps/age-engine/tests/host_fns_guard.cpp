@@ -24,6 +24,7 @@
 #include "runtime/os_state.h"
 #include "runtime/vfs.h"
 #include "runtime/win32/kernel32_cp932.h"
+#include "win32_dynamic_exports.hpp"
 #include "win32_shims.hpp"
 
 namespace {
@@ -1360,6 +1361,189 @@ void guard_enum_font_families() {
           "enum_font: DeleteDC succeeds");
 }
 
+struct EnumLocalesGuardState {
+    ProcessState* process = nullptr;
+    std::vector<std::string> lcids;
+    std::size_t stop_after = 0u;
+};
+
+EnumLocalesGuardState* g_enum_locales_state = nullptr;
+
+std::uint32_t fake_enum_locales_cb(std::uint32_t lcid_ea) {
+    EnumLocalesGuardState* st = g_enum_locales_state;
+    if (st == nullptr || st->process == nullptr) {
+        return 0u;
+    }
+    std::string text;
+    for (std::uint32_t i = 0; i < 32u; ++i) {
+        const auto ch = st->process->memory().rd8(lcid_ea + i);
+        if (!ch.has_value() || *ch == 0u) {
+            break;
+        }
+        text.push_back(static_cast<char>(*ch));
+    }
+    st->lcids.push_back(text);
+    if (st->stop_after != 0u && st->lcids.size() >= st->stop_after) {
+        return 0u;
+    }
+    return 1u;
+}
+
+bool fake_enum_locales_lookup(
+    std::uint32_t ea, age::runtime::dynamic_dispatch::SignatureTag expected,
+    std::uintptr_t* out_addr, const char** out_module, const char** out_name) {
+    constexpr auto kSig =
+        age::runtime::dynamic_dispatch::fn_traits<
+            std::uint32_t(std::uint32_t)>::signature;
+    if (ea != 0x00405678u || expected != kSig) {
+        return false;
+    }
+    *out_addr = reinterpret_cast<std::uintptr_t>(&fake_enum_locales_cb);
+    *out_module = "guard";
+    *out_name = "fake_enum_locales_cb";
+    return true;
+}
+
+void guard_batch2a_win32_shims() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path temp_root =
+        fs::temp_directory_path(ec) / "age_engine_batch2a_guard";
+    fs::remove_all(temp_root, ec);
+    const fs::path install_dir = temp_root / "install";
+    const fs::path appdata_dir = temp_root / "appdata";
+    fs::create_directories(install_dir, ec);
+    fs::create_directories(appdata_dir, ec);
+
+    {
+        constexpr std::uint32_t kHeapBase = 0x20000000u;
+        constexpr std::uint32_t kHeapSize = 0x00010000u;
+        ProcessState process(kHeapBase, kHeapSize);
+        auto thread = process.create_thread();
+        ThreadActivation active(*thread);
+        const std::uint32_t buf = process.memory().virtual_alloc(0x1000u);
+        check(buf != 0u, "batch2a: buffer alloc succeeds");
+
+        // 1. SHGetFolderPathA
+        check(age::runtime::win32::shell32::SHGetFolderPathA(
+                  *thread, 0u, 0x001Au, 0u, 0u, buf) == 0x80070005u,
+              "SHGetFolderPathA: no overlay -> E_ACCESSDENIED");
+        process.vfs().set_install_root(install_dir);
+        process.vfs().set_appdata_root(appdata_dir);
+        check(age::runtime::win32::shell32::SHGetFolderPathA(
+                  *thread, 0u, 0x0099u, 0u, 0u, buf) == 0x80004005u,
+              "SHGetFolderPathA: unknown CSIDL -> E_FAIL");
+        check(age::runtime::win32::shell32::SHGetFolderPathA(
+                  *thread, 0u, 0x001Au, 0u, 0u, 0u) == 0x80070057u,
+              "SHGetFolderPathA: NULL pszPath -> E_INVALIDARG");
+        check(age::runtime::win32::shell32::SHGetFolderPathA(
+                  *thread, 0u, 0x801Au, 0u, 0u, buf) == 0u,
+              "SHGetFolderPathA: CSIDL_APPDATA|CREATE -> S_OK");
+        std::string folder_path;
+        for (std::uint32_t i = 0; i < 64u; ++i) {
+            const auto ch = process.memory().rd8(buf + i);
+            if (!ch.has_value() || *ch == 0u) break;
+            folder_path.push_back(static_cast<char>(*ch));
+        }
+        check(folder_path == "C:\\Users\\Amayui\\AppData\\Roaming",
+              "SHGetFolderPathA: writes AppData\\Roaming path");
+        check(fs::is_directory(appdata_dir / "Roaming", ec),
+              "SHGetFolderPathA: CSIDL_FLAG_CREATE creates Roaming dir");
+
+        // 2. EnumSystemLocalesA
+        process.set_guest_fn_lookup(&fake_enum_locales_lookup);
+        EnumLocalesGuardState loc_st;
+        loc_st.process = &process;
+        g_enum_locales_state = &loc_st;
+        check(age::runtime::win32::kernel32::EnumSystemLocalesA(
+                  *thread, 0x00405678u, 0x00000002u) == 1u,
+              "EnumSystemLocalesA: returns TRUE on full enum");
+        check(loc_st.lcids.size() == 2u && loc_st.lcids[0] == "00000409" &&
+                  loc_st.lcids[1] == "00000411",
+              "EnumSystemLocalesA: emits 00000409 then 00000411");
+        check(process.heap().stats().allocated_blocks == 0u,
+              "EnumSystemLocalesA: frees guest heap buffer");
+        loc_st = EnumLocalesGuardState{};
+        loc_st.process = &process;
+        loc_st.stop_after = 1u;
+        check(age::runtime::win32::kernel32::EnumSystemLocalesA(
+                  *thread, 0x00405678u, 0x00000002u) == 1u,
+              "EnumSystemLocalesA: returns TRUE on early stop");
+        check(loc_st.lcids.size() == 1u && loc_st.lcids[0] == "00000409",
+              "EnumSystemLocalesA: stops when callback returns 0");
+        check(process.heap().stats().allocated_blocks == 0u,
+              "EnumSystemLocalesA: frees guest heap buffer after stop");
+        g_enum_locales_state = nullptr;
+
+        // 3. ScreenToClient / ClientToScreen
+        const std::uint32_t cls_name = buf + 0x100u;
+        write_bytes(process, cls_name, "Batch2aCls", 11u);
+        const std::uint32_t hwnd =
+            age::runtime::win32::user32::CreateWindowExA(
+                *thread, 0u, cls_name, 0u, 0u, 120u, 80u, 320u, 240u, 0u, 0u,
+                0u, 0u);
+        check(hwnd != 0u, "ScreenToClient: CreateWindowExA succeeds");
+        const std::uint32_t pt = buf + 0x200u;
+        check(process.memory().wr32(pt, 10u) &&
+                  process.memory().wr32(pt + 4u, 20u),
+              "ClientToScreen: write initial POINT");
+        check(age::runtime::win32::user32::ClientToScreen(*thread, hwnd, pt) ==
+                  1u,
+              "ClientToScreen: returns TRUE");
+        check(process.memory().rd32(pt) == 130u &&
+                  process.memory().rd32(pt + 4u) == 100u,
+              "ClientToScreen: adds window origin (120, 80)");
+        check(age::runtime::win32::user32::ScreenToClient(*thread, hwnd, pt) ==
+                  1u,
+              "ScreenToClient: returns TRUE");
+        check(process.memory().rd32(pt) == 10u &&
+                  process.memory().rd32(pt + 4u) == 20u,
+              "ScreenToClient: subtracts window origin (120, 80)");
+        check(age::runtime::win32::user32::DestroyWindow(*thread, hwnd) == 1u,
+              "ScreenToClient: DestroyWindow succeeds");
+
+        // 4. GetTempFileNameA
+        const std::uint32_t dir_ea = buf + 0x300u;
+        const std::uint32_t pfx_ea = buf + 0x340u;
+        const std::uint32_t out_ea = buf + 0x380u;
+        const char kTempDir[] = "C:\\Users\\Amayui\\AppData\\Local\\Temp";
+        write_bytes(process, dir_ea, kTempDir, sizeof(kTempDir));
+        write_bytes(process, pfx_ea, "TST", 4u);
+        check(age::runtime::win32::kernel32::GetTempFileNameA(
+                  *thread, dir_ea, pfx_ea, 0x1234u, out_ea) == 0x1234u,
+              "GetTempFileNameA: uUnique!=0 returns uUnique");
+        const auto no_file = process.vfs().resolve(
+            "Users/Amayui/AppData/Local/Temp/TST1234.TMP", true);
+        check(!no_file.has_value() || !no_file->exists,
+              "GetTempFileNameA: uUnique!=0 does not create file");
+        const std::uint32_t created_id =
+            age::runtime::win32::kernel32::GetTempFileNameA(
+                *thread, dir_ea, pfx_ea, 0u, out_ea);
+        check(created_id == 1u, "GetTempFileNameA: uUnique==0 picks 1");
+        const auto yes_file = process.vfs().resolve(
+            "Users/Amayui/AppData/Local/Temp/TST0001.TMP", true);
+        check(yes_file.has_value() && yes_file->exists,
+              "GetTempFileNameA: uUnique==0 creates empty file");
+
+        // 5. SetStdHandle / GetStdHandle
+        check(age::runtime::win32::kernel32::GetStdHandle(
+                  *thread, 0xFFFFFFF5u) == 0xFFFFF010u,
+              "GetStdHandle: default stdout pseudo handle");
+        check(age::runtime::win32::kernel32::SetStdHandle(
+                  *thread, 0xFFFFFFF5u, 0x00000042u) == 1u,
+              "SetStdHandle: updates stdout handle");
+        check(age::runtime::win32::kernel32::GetStdHandle(
+                  *thread, 0xFFFFFFF5u) == 0x00000042u,
+              "GetStdHandle: returns updated stdout handle");
+        check(age::runtime::win32::kernel32::SetStdHandle(
+                  *thread, 0x12345678u, 0x00000042u) == 0u &&
+                  thread->last_error == 87u,
+              "SetStdHandle: invalid selector -> FALSE + 87");
+    }
+
+    fs::remove_all(temp_root, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1375,6 +1559,7 @@ int main() {
     guard_crt_locale(process, base);
     guard_vfs_cp932_paths(process, base);
     guard_enum_font_families();
+    guard_batch2a_win32_shims();
     guard_memset(process, base);
     guard_strlen(process, base);
     guard_initterm_e(process, base);

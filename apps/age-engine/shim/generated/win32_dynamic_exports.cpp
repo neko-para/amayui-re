@@ -60,6 +60,10 @@ std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1) {
     return ::age::runtime::win32::kernel32::GetProcAddress(::age::runtime::current_thread(), arg0, arg1);
 }
 
+std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::shell32::SHGetFolderPathA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
+}
+
 }  // namespace age::generated::rt
 
 namespace age::runtime::dynamic_dispatch {
@@ -77,6 +81,7 @@ const DynamicShimEntry kDynamicShimEntries[] = {
     {"kernel32", "FlsGetValue", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_FlsGetValue), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"kernel32", "FlsSetValue", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_FlsSetValue), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"kernel32", "GetProcAddress", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetProcAddress), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"shell32", "SHGetFolderPathA", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_SHGetFolderPathA), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
 };
 const std::size_t kDynamicShimEntryCount = sizeof(kDynamicShimEntries) / sizeof(kDynamicShimEntries[0]);
 

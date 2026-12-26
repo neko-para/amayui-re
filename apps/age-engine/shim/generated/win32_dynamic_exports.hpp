@@ -39,6 +39,12 @@ std::uint32_t FlsSetValue(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
 
 }  // namespace age::runtime::win32::kernel32
 
+namespace age::runtime::win32::shell32 {
+
+std::uint32_t SHGetFolderPathA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+
+}  // namespace age::runtime::win32::shell32
+
 // ---- flat boundary wrappers (Fn = ret(uint32_t x arity)) ----
 
 namespace age::generated::rt {
@@ -55,6 +61,7 @@ std::uint32_t dyn_shim_FlsFree(std::uint32_t arg0);
 std::uint32_t dyn_shim_FlsGetValue(std::uint32_t arg0);
 std::uint32_t dyn_shim_FlsSetValue(std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 
 }  // namespace age::generated::rt
 

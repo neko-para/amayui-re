@@ -84,6 +84,7 @@
 #include <vector>
 
 #include "runtime/address_layout.h"
+#include "runtime/dynamic_dispatch.h"
 #include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
@@ -3938,11 +3939,69 @@ std::uint32_t EnumSystemLocalesA(ThreadCtx& thread, std::uint32_t arg0,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
-    // No guest-callback dispatch exists in this runtime, so a valid callback
-    // cannot be invoked.  Report the documented "not implemented" error
-    // instead of claiming success with zero enumerations.
-    thread.last_error = kErrorCallNotImplemented;
-    return 0u;
+    if (thread.process == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const auto lookup = thread.process->guest_fn_lookup();
+    if (lookup == nullptr) {
+        thread.last_error = kErrorCallNotImplemented;
+        return 0u;
+    }
+    constexpr auto kSignature =
+        dynamic_dispatch::fn_traits<
+            std::uint32_t(std::uint32_t)>::signature;
+    std::uintptr_t cb_addr = 0;
+    const char* module = nullptr;
+    const char* name = nullptr;
+    if (!lookup(arg0, kSignature, &cb_addr, &module, &name) || cb_addr == 0u) {
+        thread.last_error = kErrorCallNotImplemented;
+        return 0u;
+    }
+    using LocaleEnumProcFn = std::uint32_t (*)(std::uint32_t);
+    const auto cb = reinterpret_cast<LocaleEnumProcFn>(cb_addr);
+
+    constexpr std::uint32_t kBufSize = 16u;
+    auto& heap = thread.process->heap();
+    const std::uint32_t buf_ea = heap.allocate(kBufSize, 16u);
+    if (buf_ea == 0u) {
+        thread.last_error = kErrorCallNotImplemented;
+        return 0u;
+    }
+    struct HeapReleaseGuard {
+        GuestHeap& heap;
+        std::uint32_t ea;
+        ~HeapReleaseGuard() {
+            if (ea != 0u) {
+                (void)heap.release(ea);
+            }
+        }
+    } release_guard{heap, buf_ea};
+
+    const std::uint32_t page_base = buf_ea & ~4095u;
+    const std::uint64_t buf_end =
+        static_cast<std::uint64_t>(buf_ea) + kBufSize;
+    const std::uint64_t page_end = (buf_end + 4095u) & ~std::uint64_t{4095u};
+    if (page_end > (std::uint64_t{1} << 32) ||
+        thread.process->memory().virtual_alloc(
+            page_base, static_cast<std::uint32_t>(page_end - page_base),
+            MemoryArena::AllocMode::Commit,
+            MemoryProtection::ReadWrite) != page_base) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+
+    static constexpr const char* kLocales[] = {"00000409", "00000411"};
+    for (const char* lcid : kLocales) {
+        if (!write_guest_string(thread, buf_ea, lcid)) {
+            thread.last_error = kErrorInvalidParameter;
+            return 0u;
+        }
+        if (cb(buf_ea) == 0u) {
+            break;
+        }
+    }
+    return 1u;
 }
 
 // ==========================================================================
@@ -4710,16 +4769,21 @@ std::uint32_t RtlUnwind(ThreadCtx& thread, std::uint32_t arg0,
 
 std::uint32_t SetStdHandle(ThreadCtx& thread, std::uint32_t arg0,
                            std::uint32_t arg1) {
-    (void)arg1;
+    if (thread.process == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    std::size_t slot = 3u;
     switch (arg0) {
-        case 0xFFFFFFF6u:  // STD_INPUT_HANDLE
-        case 0xFFFFFFF5u:  // STD_OUTPUT_HANDLE
-        case 0xFFFFFFF4u:  // STD_ERROR_HANDLE
-            return 1u;
+        case 0xFFFFFFF6u: slot = 0u; break;  // STD_INPUT_HANDLE
+        case 0xFFFFFFF5u: slot = 1u; break;  // STD_OUTPUT_HANDLE
+        case 0xFFFFFFF4u: slot = 2u; break;  // STD_ERROR_HANDLE
         default:
             thread.last_error = kErrorInvalidParameter;
             return 0u;
     }
+    thread.process->set_std_handle(slot, arg1);
+    return 1u;
 }
 
 std::uint32_t VirtualLock(ThreadCtx& thread, std::uint32_t arg0,
@@ -4966,7 +5030,7 @@ std::uint32_t GetTempFileNameA(ThreadCtx& thread, std::uint32_t arg0,
     std::string relative;
     std::string display;
     make_candidate(chosen, &relative, &display);
-    if (!vfs.write_file(path_from_text(relative), "")) {
+    if (arg2 == 0u && !vfs.write_file(path_from_text(relative), "")) {
         thread.last_error = kErrorAccessDenied;
         return 0u;
     }

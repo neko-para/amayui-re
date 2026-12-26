@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -223,6 +224,18 @@ public:
     std::uint32_t fls_slot_count() const;
     bool fls_in_use(std::uint32_t index) const;
 
+    // Per-process standard handles (STD_INPUT/OUTPUT/ERROR = slots 0/1/2),
+    // initialized to the fixed pseudo console handles.
+    std::uint32_t std_handle(std::size_t slot) const noexcept {
+        return slot < 3u ? std_handles_[slot].load(std::memory_order_relaxed)
+                         : 0u;
+    }
+    void set_std_handle(std::size_t slot, std::uint32_t handle) noexcept {
+        if (slot < 3u) {
+            std_handles_[slot].store(handle, std::memory_order_relaxed);
+        }
+    }
+
     // Host->guest callback bridge: a process-local function pointer installed
     // by the executable (product boot) or by a test's synthetic resolver.
     // Never owned by ProcessState; null means "bridge not installed" and the
@@ -256,6 +269,8 @@ private:
     SdlHost host_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;
+    std::atomic<std::uint32_t> std_handles_[3] = {0xFFFFF00Cu, 0xFFFFF010u,
+                                                  0xFFFFF014u};
     dynamic_dispatch::GuestFnLookup guest_fn_lookup_ = nullptr;
     std::unique_ptr<AudioEngine> audio_;
 };

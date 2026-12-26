@@ -182,7 +182,7 @@ KERNEL32.dll	GetModuleFileNameW	wide variant of GetModuleFileNameA: UTF-16 "C:\\
 KERNEL32.dll	ExitProcess	flush host stdio and terminate host process with guest exit code; does not return to generated code
 KERNEL32.dll	GetStringTypeW	CT_CTYPE1/2/3 classification (CT_CTYPE3 range approximation); -1 includes NUL; NULL src -> 0 + 87
 KERNEL32.dll	IsValidLocale	en-US(0x0409)/ja-JP(0x0411) TRUE for LCID_INSTALLED/SUPPORTED; invalid locale/flags FALSE
-KERNEL32.dll	EnumSystemLocalesA	validates callback/flags; no guest-callback dispatch -> FALSE + ERROR_CALL_NOT_IMPLEMENTED(120)
+KERNEL32.dll	EnumSystemLocalesA	resolves guest callback via guest_fn_lookup(); emits 00000409 (en-US) and 00000411 (ja-JP), stops on 0, returns TRUE
 KERNEL32.dll	GetLocaleInfoA	en-US/ja-JP determinism; CP932 ANSI encoding; query/truncate(122); LOCALE_RETURN_NUMBER
 KERNEL32.dll	GetLocaleInfoW	wide locale data (en-US 0x0409, ja-JP 0x0411); query/truncate 122; return includes NUL
 KERNEL32.dll	SetUnhandledExceptionFilter	per-process stored filter pointer; returns previous filter (0 initially)
@@ -190,7 +190,7 @@ KERNEL32.dll	UnhandledExceptionFilter	returns EXCEPTION_CONTINUE_SEARCH(0); no g
 KERNEL32.dll	TerminateProcess	current-process pseudo handle only flushes host stdio and exits; other handle FALSE + 6
 KERNEL32.dll	LCMapStringW	LCMAP_LOWERCASE/UPPERCASE simple case mapping; -1 includes NUL; dest sizing -> 122
 KERNEL32.dll	CreateFileW	UTF-16 path -> CP932 temp guest buffer -> CreateFileA (same FileState/handle semantics)
-KERNEL32.dll	SetStdHandle	accepts STD_INPUT/OUTPUT/ERROR selectors -> TRUE; other -> FALSE + 87; GetStdHandle fixed
+KERNEL32.dll	SetStdHandle	updates per-process STD_INPUT/OUTPUT/ERROR handle read by GetStdHandle -> TRUE; other -> FALSE + 87
 KERNEL32.dll	GetCurrentDirectoryA	per-process cwd initial "C:\\"; short buffer returns required size
 KERNEL32.dll	GetVolumeInformationA	C: only, volume "Amayui", NTFS, serial 0x4A4D5941, max component 255, flags 0x6; other drive -> 15
 KERNEL32.dll	GetDriveTypeA	NULL/C: -> DRIVE_FIXED(3); UNC -> DRIVE_REMOTE(4); other -> DRIVE_NO_ROOT_DIR(1)/DRIVE_UNKNOWN(0)

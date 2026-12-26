@@ -1027,6 +1027,38 @@ std::uint32_t PathRemoveFileSpecA(ThreadCtx& thread, std::uint32_t arg0) {
 
 namespace shell32 {
 
+namespace {
+
+constexpr std::uint32_t kSOK = 0x00000000u;
+constexpr std::uint32_t kEFail = 0x80004005u;
+constexpr std::uint32_t kEAccessDenied = 0x80070005u;
+constexpr std::uint32_t kEInvalidArg = 0x80070057u;
+constexpr std::uint32_t kCsidlFlagCreate = 0x00008000u;
+
+bool resolve_special_folder(std::uint32_t csidl, const char** out_guest,
+                            const char** out_subdir) {
+    switch (csidl & 0x00FFu) {
+        case 0x001Au:
+            *out_guest = "C:\\Users\\Amayui\\AppData\\Roaming";
+            *out_subdir = "Roaming";
+            return true;
+        case 0x001Cu:
+            *out_guest = "C:\\Users\\Amayui\\AppData\\Local";
+            *out_subdir = "Local";
+            return true;
+        case 0x0005u:
+            *out_guest = "C:\\Users\\Amayui\\Documents";
+            *out_subdir = "Documents";
+            return true;
+        default:
+            *out_guest = nullptr;
+            *out_subdir = nullptr;
+            return false;
+    }
+}
+
+}  // namespace
+
 std::uint32_t SHGetSpecialFolderPathA(ThreadCtx& thread,
                                       std::uint32_t arg0,
                                       std::uint32_t arg1,
@@ -1037,26 +1069,9 @@ std::uint32_t SHGetSpecialFolderPathA(ThreadCtx& thread,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
-    const std::uint32_t csidl = arg2 & 0x00FFu;
     const char* guest = nullptr;
     const char* subdir = nullptr;
-    switch (csidl) {
-        case 0x001Au:
-            guest = "C:\\Users\\Amayui\\AppData\\Roaming";
-            subdir = "Roaming";
-            break;
-        case 0x001Cu:
-            guest = "C:\\Users\\Amayui\\AppData\\Local";
-            subdir = "Local";
-            break;
-        case 0x0005u:
-            guest = "C:\\Users\\Amayui\\Documents";
-            subdir = "Documents";
-            break;
-        default:
-            break;
-    }
-    if (guest == nullptr) {
+    if (!resolve_special_folder(arg2, &guest, &subdir)) {
         thread.last_error = kErrorAccessDenied;
         return 0u;
     }
@@ -1078,6 +1093,37 @@ std::uint32_t SHGetSpecialFolderPathA(ThreadCtx& thread,
         return 0u;
     }
     return 1u;
+}
+
+std::uint32_t SHGetFolderPathA(ThreadCtx& thread,
+                               std::uint32_t arg0,
+                               std::uint32_t arg1,
+                               std::uint32_t arg2,
+                               std::uint32_t arg3,
+                               std::uint32_t arg4) {
+    (void)arg0;  // hwndOwner
+    (void)arg2;  // hToken
+    (void)arg3;  // dwFlags (SHGFP_TYPE_CURRENT / DEFAULT)
+    const char* guest = nullptr;
+    const char* subdir = nullptr;
+    if (!resolve_special_folder(arg1, &guest, &subdir)) {
+        return kEFail;
+    }
+    if (thread.process == nullptr || !thread.process->vfs().overlay_enabled()) {
+        thread.last_error = kErrorAccessDenied;
+        return kEAccessDenied;
+    }
+    if (arg4 == 0u) {
+        return kEInvalidArg;
+    }
+    if ((arg1 & kCsidlFlagCreate) != 0u &&
+        !ensure_overlay_directory(thread, subdir)) {
+        return kEFail;
+    }
+    if (!write_guest_c_string(thread, arg4, guest)) {
+        return kEInvalidArg;
+    }
+    return kSOK;
 }
 
 }  // namespace shell32

@@ -559,7 +559,7 @@ std::uint32_t message_box_default_result(std::uint32_t type) noexcept {
 }
 
 bool translate_point_virtual_window(ThreadCtx& thread, std::uint32_t hwnd,
-                                    std::uint32_t lpPoint) {
+                                    std::uint32_t lpPoint, bool to_screen) {
     if (hwnd == 0u) {
         thread.last_error = kErrorInvalidWindowHandle;
         return false;
@@ -576,8 +576,15 @@ bool translate_point_virtual_window(ThreadCtx& thread, std::uint32_t hwnd,
         thread.last_error = kErrorInvalidParameter;
         return false;
     }
-    // Virtual primary window: client origin = screen origin (0,0).
-    if (!memory.wr32(lpPoint, *x) || !memory.wr32(lpPoint + 4u, *y)) {
+    std::int32_t origin_x = 0;
+    std::int32_t origin_y = 0;
+    (void)window_origin_for(hwnd, &origin_x, &origin_y);
+    const std::int32_t sx = static_cast<std::int32_t>(*x);
+    const std::int32_t sy = static_cast<std::int32_t>(*y);
+    const std::int32_t out_x = to_screen ? (sx + origin_x) : (sx - origin_x);
+    const std::int32_t out_y = to_screen ? (sy + origin_y) : (sy - origin_y);
+    if (!memory.wr32(lpPoint, static_cast<std::uint32_t>(out_x)) ||
+        !memory.wr32(lpPoint + 4u, static_cast<std::uint32_t>(out_y))) {
         thread.last_error = kErrorInvalidParameter;
         return false;
     }
@@ -1461,12 +1468,14 @@ std::uint32_t SetRectEmpty(ThreadCtx& thread, std::uint32_t lprc) {
 
 std::uint32_t ScreenToClient(ThreadCtx& thread, std::uint32_t hWnd,
                              std::uint32_t lpPoint) {
-    return translate_point_virtual_window(thread, hWnd, lpPoint) ? 1u : 0u;
+    return translate_point_virtual_window(thread, hWnd, lpPoint, false) ? 1u
+                                                                        : 0u;
 }
 
 std::uint32_t ClientToScreen(ThreadCtx& thread, std::uint32_t hWnd,
                              std::uint32_t lpPoint) {
-    return translate_point_virtual_window(thread, hWnd, lpPoint) ? 1u : 0u;
+    return translate_point_virtual_window(thread, hWnd, lpPoint, true) ? 1u
+                                                                       : 0u;
 }
 
 // ===========================================================================

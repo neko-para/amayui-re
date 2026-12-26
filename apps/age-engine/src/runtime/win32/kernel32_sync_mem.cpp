@@ -1193,17 +1193,27 @@ std::uint32_t ExitProcess(ThreadCtx& thread, std::uint32_t arg0) {
 // ==========================================================================
 
 std::uint32_t GetStdHandle(ThreadCtx& thread, std::uint32_t arg0) {
+    std::size_t slot = 3u;
     switch (arg0) {
         case kStdInputArgument:
-            return kStdInputHandle;
+            slot = 0u;
+            break;
         case kStdOutputArgument:
-            return kStdOutputHandle;
+            slot = 1u;
+            break;
         case kStdErrorArgument:
-            return kStdErrorHandle;
+            slot = 2u;
+            break;
         default:
             thread.last_error = kErrorInvalidHandle;
             return 0u;
     }
+    if (thread.process == nullptr) {
+        return slot == 0u   ? kStdInputHandle
+               : slot == 1u ? kStdOutputHandle
+                            : kStdErrorHandle;
+    }
+    return thread.process->std_handle(slot);
 }
 
 std::uint32_t SetHandleCount(ThreadCtx& thread, std::uint32_t arg0) {
