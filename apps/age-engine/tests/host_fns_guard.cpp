@@ -1776,6 +1776,129 @@ void guard_batch2b_semaphore_wait(ProcessState& process, std::uint32_t base) {
     check(k32::CloseHandle(*thread, sem) == 1u, "batch2b: CloseHandle(sem)");
 }
 
+void guard_mmio_open_borrowed_handle(ProcessState& process,
+                                     std::uint32_t base) {
+    namespace k32 = age::runtime::win32::kernel32;
+    namespace wmm = age::runtime::win32::winmm;
+    auto* thread = age::runtime::try_current_thread();
+    check(thread != nullptr, "mmio-borrowed: active thread");
+    if (thread == nullptr) return;
+
+    namespace fs = std::filesystem;
+    const fs::path temp_dir =
+        fs::temp_directory_path() / "age-engine-mmio-borrowed-guard";
+    std::error_code ec;
+    fs::remove_all(temp_dir, ec);
+    fs::create_directories(temp_dir, ec);
+    check(!ec, "mmio-borrowed: create temp overlay dir");
+
+    // 4-byte prefix + RIFF/WAVE(fmt + data) + 4-byte tail.
+    const std::uint8_t file_bytes[] = {
+        'S',  'K',  'I',  'P',
+        'R',  'I',  'F',  'F',  28u, 0u,  0u,  0u,
+        'W',  'A',  'V',  'E',
+        'f',  'm',  't',  ' ',  4u,  0u,  0u,  0u,
+        0x01, 0x00, 0x01, 0x00,
+        'd',  'a',  't',  'a',  4u,  0u,  0u,  0u,
+        0xAA, 0xBB, 0xCC, 0xDD,
+        'T',  'A',  'I',  'L',
+    };
+    const fs::path wav_path = temp_dir / "test.wav";
+    {
+        FILE* fp = std::fopen(wav_path.string().c_str(), "wb");
+        check(fp != nullptr, "mmio-borrowed: create temp wav");
+        if (fp == nullptr) return;
+        const std::size_t put =
+            std::fwrite(file_bytes, 1u, sizeof(file_bytes), fp);
+        std::fclose(fp);
+        check(put == sizeof(file_bytes), "mmio-borrowed: write temp wav");
+    }
+
+    const fs::path prev_appdata = process.vfs().appdata_root();
+    process.vfs().set_appdata_root(temp_dir);
+
+    const std::uint32_t path_ea = base + 0x100u;
+    const std::uint32_t mmioinfo_ea = base + 0x140u;
+    const std::uint32_t ck_riff_ea = base + 0x1A0u;
+    const std::uint32_t ck_data_ea = base + 0x1C0u;
+    const std::uint32_t buf_ea = base + 0x1E0u;
+    const std::uint32_t read_ea = base + 0x1F0u;
+
+    const char name[] = "test.wav";
+    write_bytes(process, path_ea, name, sizeof(name));
+
+    const std::uint32_t h_file = k32::CreateFileA(
+        *thread, path_ea, 0x80000000u /*GENERIC_READ*/, 1u /*FILE_SHARE_READ*/,
+        0u, 3u /*OPEN_EXISTING*/, 0u, 0u);
+    check(h_file != 0xFFFFFFFFu && h_file != 0u,
+          "mmio-borrowed: CreateFileA succeeds");
+
+    const std::uint32_t seeked =
+        k32::SetFilePointer(*thread, h_file, 4u, 0u, 0u /*FILE_BEGIN*/);
+    check(seeked == 4u, "mmio-borrowed: SetFilePointer to offset 4");
+
+    fill_bytes(process, mmioinfo_ea, 72u, 0u);
+    write_u32(process, mmioinfo_ea + 48u /*adwInfo[0]*/, h_file);
+
+    const std::uint32_t hmmio = wmm::mmioOpenA(*thread, 0u, mmioinfo_ea, 0u);
+    check(hmmio != 0u, "mmio-borrowed: mmioOpenA(NULL, adwInfo[0]=hFile) succeeds");
+    check(process.memory().rd32(mmioinfo_ea + 12u).value_or(99u) == 0u,
+          "mmio-borrowed: wErrorRet == 0");
+    check(process.memory().rd32(mmioinfo_ea + 68u).value_or(0u) == hmmio,
+          "mmio-borrowed: mmioinfo.hmmio == hmmio");
+
+    // MMIO_FINDRIFF (0x20) for 'WAVE'
+    fill_bytes(process, ck_riff_ea, 20u, 0u);
+    write_u32(process, ck_riff_ea + 8u, 0x45564157u /*'WAVE'*/);
+    check(wmm::mmioDescend(*thread, hmmio, ck_riff_ea, 0u, 0x20u) == 0u,
+          "mmio-borrowed: mmioDescend(RIFF/WAVE) succeeds");
+    check(process.memory().rd32(ck_riff_ea + 0u).value_or(0u) ==
+              0x46464952u /*'RIFF'*/,
+          "mmio-borrowed: RIFF ckid");
+    check(process.memory().rd32(ck_riff_ea + 4u).value_or(0u) == 24u,
+          "mmio-borrowed: RIFF data size == 24");
+
+    // MMIO_FINDCHUNK (0x10) for 'data'
+    fill_bytes(process, ck_data_ea, 20u, 0u);
+    write_u32(process, ck_data_ea + 0u, 0x61746164u /*'data'*/);
+    check(wmm::mmioDescend(*thread, hmmio, ck_data_ea, ck_riff_ea, 0x10u) == 0u,
+          "mmio-borrowed: mmioDescend(data) succeeds");
+    check(process.memory().rd32(ck_data_ea + 4u).value_or(0u) == 4u,
+          "mmio-borrowed: data size == 4");
+
+    fill_bytes(process, buf_ea, 4u, 0u);
+    check(wmm::mmioRead(*thread, hmmio, buf_ea, 4u) == 4u,
+          "mmio-borrowed: mmioRead returns 4");
+    check(read_byte(process, buf_ea + 0u) == 0xAAu &&
+              read_byte(process, buf_ea + 1u) == 0xBBu &&
+              read_byte(process, buf_ea + 2u) == 0xCCu &&
+              read_byte(process, buf_ea + 3u) == 0xDDu,
+          "mmio-borrowed: mmioRead payload matches");
+
+    check(wmm::mmioClose(*thread, hmmio, 0u) == 0u,
+          "mmio-borrowed: mmioClose succeeds");
+
+    // Handle must still be open and positioned right before "TAIL".
+    fill_bytes(process, buf_ea, 4u, 0u);
+    write_u32(process, read_ea, 0u);
+    check(k32::ReadFile(*thread, h_file, buf_ea, 4u, read_ea, 0u) == 1u &&
+              process.memory().rd32(read_ea).value_or(0u) == 4u &&
+              bytes_are(process, buf_ea, "TAIL", 4u),
+          "mmio-borrowed: ReadFile after mmioClose still succeeds at TAIL");
+    check(k32::CloseHandle(*thread, h_file) == 1u,
+          "mmio-borrowed: CloseHandle succeeds");
+
+    // Invalid handle returns NULL and MMIOERR_INVALIDFILE (272).
+    fill_bytes(process, mmioinfo_ea, 72u, 0u);
+    write_u32(process, mmioinfo_ea + 48u, 0xDEADBEEFu);
+    check(wmm::mmioOpenA(*thread, 0u, mmioinfo_ea, 0u) == 0u &&
+              process.memory().rd32(mmioinfo_ea + 12u).value_or(0u) == 272u,
+          "mmio-borrowed: invalid handle returns MMIOERR_INVALIDFILE");
+
+    process.vfs().set_appdata_root(prev_appdata);
+    fs::remove_all(temp_dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1793,6 +1916,7 @@ int main() {
     guard_enum_font_families();
     guard_batch2a_win32_shims();
     guard_batch2b_semaphore_wait(process, base);
+    guard_mmio_open_borrowed_handle(process, base);
     guard_quartz_dshow_com();
     guard_memset(process, base);
     guard_strlen(process, base);

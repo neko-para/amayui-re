@@ -71,6 +71,7 @@
 #endif
 
 #include "kernel32_cp932.h"
+#include "kernel32_fs_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -444,6 +445,7 @@ std::uint32_t open_errno_win32(bool existed) {
 // ---- file state and share registry ---------------------------------------
 
 struct FileState {
+    std::mutex io_mutex;
     std::FILE* fp = nullptr;
     std::string host_path;
     std::string relative_key;
@@ -1171,6 +1173,7 @@ std::uint32_t read_file(ThreadCtx& thread, std::uint32_t hFile,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    std::lock_guard<std::mutex> io_lock(state->io_mutex);
     if (seek_file(state->fp, 0, SEEK_CUR) != 0) {
         thread.last_error = kErrorReadFault;
         return 0u;
@@ -1245,6 +1248,7 @@ std::uint32_t write_file(ThreadCtx& thread, std::uint32_t hFile,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    std::lock_guard<std::mutex> io_lock(state->io_mutex);
     if (state->append) {
         if (seek_file(state->fp, 0, SEEK_END) != 0) {
             thread.last_error = kErrorWriteFault;
@@ -1299,6 +1303,7 @@ std::uint32_t flush_file_buffers(ThreadCtx& thread, std::uint32_t hFile) {
         thread.last_error = kErrorInvalidHandle;
         return 0u;
     }
+    std::lock_guard<std::mutex> io_lock(state->io_mutex);
     if (state->fp != nullptr && std::fflush(state->fp) != 0) {
         thread.last_error = kErrorWriteFault;
         return 0u;
@@ -1357,13 +1362,17 @@ std::uint32_t set_file_pointer(ThreadCtx& thread, std::uint32_t hFile,
     }
     std::int64_t target = 0;
     std::uint32_t error = kErrorInvalidParameter;
-    if (!compute_seek_target(*state, distance, dwMoveMethod, &target, &error)) {
-        thread.last_error = error;
-        return kInvalidSetFilePointer;
-    }
-    if (seek_file(state->fp, target, SEEK_SET) != 0) {
-        thread.last_error = kErrorInvalidParameter;
-        return kInvalidSetFilePointer;
+    {
+        std::lock_guard<std::mutex> io_lock(state->io_mutex);
+        if (!compute_seek_target(*state, distance, dwMoveMethod, &target,
+                                 &error)) {
+            thread.last_error = error;
+            return kInvalidSetFilePointer;
+        }
+        if (seek_file(state->fp, target, SEEK_SET) != 0) {
+            thread.last_error = kErrorInvalidParameter;
+            return kInvalidSetFilePointer;
+        }
     }
     if (lpDistanceToMoveHigh != 0u) {
         const std::uint32_t high =
@@ -1410,13 +1419,17 @@ std::uint32_t set_file_pointer_ex(ThreadCtx& thread, std::uint32_t hFile,
     const std::int64_t distance = static_cast<std::int64_t>(combined);
     std::int64_t target = 0;
     std::uint32_t error = kErrorInvalidParameter;
-    if (!compute_seek_target(*state, distance, dwMoveMethod, &target, &error)) {
-        thread.last_error = error;
-        return 0u;
-    }
-    if (seek_file(state->fp, target, SEEK_SET) != 0) {
-        thread.last_error = kErrorInvalidParameter;
-        return 0u;
+    {
+        std::lock_guard<std::mutex> io_lock(state->io_mutex);
+        if (!compute_seek_target(*state, distance, dwMoveMethod, &target,
+                                 &error)) {
+            thread.last_error = error;
+            return 0u;
+        }
+        if (seek_file(state->fp, target, SEEK_SET) != 0) {
+            thread.last_error = kErrorInvalidParameter;
+            return 0u;
+        }
     }
     if (lpNewFilePointer != 0u) {
         const std::uint64_t value = static_cast<std::uint64_t>(target);
@@ -1448,9 +1461,12 @@ std::uint32_t get_file_size(ThreadCtx& thread, std::uint32_t hFile,
         return kInvalidFileSize;
     }
     std::uint64_t size = 0u;
-    if (!stream_size(*state, &size)) {
-        thread.last_error = kErrorAccessDenied;
-        return kInvalidFileSize;
+    {
+        std::lock_guard<std::mutex> io_lock(state->io_mutex);
+        if (!stream_size(*state, &size)) {
+            thread.last_error = kErrorAccessDenied;
+            return kInvalidFileSize;
+        }
     }
     if (size > 0xFFFFFFFFull && lpFileSizeHigh == 0u) {
         thread.last_error = kErrorInvalidParameter;
@@ -2124,6 +2140,67 @@ std::uint32_t MulDiv(ThreadCtx& thread, std::uint32_t arg0,
         return 0xFFFFFFFFu; // -1
     }
     return static_cast<std::uint32_t>(static_cast<std::int32_t>(result));
+}
+
+bool query_file_handle(ThreadCtx& thread, std::uint32_t handle,
+                       BorrowedFileInfo* out) {
+    if (out == nullptr || thread.process == nullptr) {
+        return false;
+    }
+    const std::shared_ptr<FileState> state =
+        thread.process->handles().lookup<FileState>(handle, HandleTag::File);
+    if (!state || state->fp == nullptr) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(state->io_mutex);
+    const std::int64_t current = tell_file(state->fp);
+    if (current < 0) {
+        return false;
+    }
+    std::uint64_t size = 0u;
+    if (!stream_size(*state, &size)) {
+        return false;
+    }
+    out->current_offset = static_cast<std::uint64_t>(current);
+    out->file_size = size;
+    out->readable = state->readable;
+    return true;
+}
+
+bool read_file_handle_at(ThreadCtx& thread, std::uint32_t handle,
+                         std::uint64_t offset, std::uint8_t* out,
+                         std::size_t size, std::size_t* bytes_read) {
+    if (bytes_read != nullptr) {
+        *bytes_read = 0u;
+    }
+    if (thread.process == nullptr || (size > 0u && out == nullptr)) {
+        return false;
+    }
+    const std::shared_ptr<FileState> state =
+        thread.process->handles().lookup<FileState>(handle, HandleTag::File);
+    if (!state || state->fp == nullptr || !state->readable) {
+        return false;
+    }
+    if (offset > static_cast<std::uint64_t>(
+                     std::numeric_limits<std::int64_t>::max())) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(state->io_mutex);
+    if (seek_file(state->fp, static_cast<std::int64_t>(offset), SEEK_SET) !=
+        0) {
+        return false;
+    }
+    if (size == 0u) {
+        return true;
+    }
+    const std::size_t got = std::fread(out, 1u, size, state->fp);
+    if (got < size && std::ferror(state->fp) != 0) {
+        return false;
+    }
+    if (bytes_read != nullptr) {
+        *bytes_read = got;
+    }
+    return true;
 }
 
 } // namespace age::runtime::win32::kernel32

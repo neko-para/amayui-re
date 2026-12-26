@@ -20,13 +20,15 @@
 //     MCIERR_UNSUPPORTED_FUNCTION (274); mciSendStringA clears the caller's
 //     return buffer; mciGetErrorStringA returns FALSE (0) and clears the
 //     caller's text buffer.
-//   * mmio*: real RIFF chunk reading over two stream kinds: (a) a file name
+//   * mmio*: real RIFF chunk reading over three stream kinds: (a) a file name
 //     opened through the process Vfs (read-only, the file is copied into a
-//     host buffer), and (b) a WinMM FOURCC_MEM memory stream over a guest
-//     buffer (pchBuffer / pchNext / pchEndRead / cchBuffer in MMIOINFO).
-//     A NULL file name whose MMIOINFO is not a FOURCC_MEM stream (including
-//     emulator-lift's guest FILE* in adwInfo[0], for which age-engine has no
-//     file-handle object yet) fails with NULL / MMIOERR_INVALIDFILE (272).
+//     host buffer), (b) a borrowed CreateFileA HANDLE supplied in
+//     MMIOINFO.adwInfo[0] with pszFileName == NULL and fccIOProc == pIOProc
+//     == 0 (read-only, mmioClose never closes the Win32 HANDLE), and (c) a
+//     WinMM FOURCC_MEM memory stream over a guest buffer (pchBuffer / pchNext
+//     / pchEndRead / cchBuffer in MMIOINFO).
+//     A NULL file name matching neither (b) nor (c), or an invalid/unreadable
+//     HANDLE, fails with NULL / MMIOERR_INVALIDFILE (272).
 //     Writes are not implemented (no mmioWrite slot is imported): open flags
 //     that request create/write are refused with MMIOERR_ACCESSDENIED (268).
 //     mmioClose releases the shim's buffer; it never closes a host file.
@@ -58,6 +60,7 @@
 #include <vector>
 
 #include "kernel32_cp932.h"
+#include "kernel32_fs_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32 {
@@ -81,12 +84,14 @@ constexpr std::uint32_t kMmioerrInvalidFile = kMmioerrBase + 16u;
 
 // MMIOINFO field offsets (x86, 72 bytes).
 constexpr std::uint32_t kMmioInfoFccIOProc = 4u;
+constexpr std::uint32_t kMmioInfoPIOProc = 8u;
 constexpr std::uint32_t kMmioInfoWErrorRet = 12u;
 constexpr std::uint32_t kMmioInfoCchBuffer = 20u;
 constexpr std::uint32_t kMmioInfoPchBuffer = 24u;
 constexpr std::uint32_t kMmioInfoPchNext = 28u;
 constexpr std::uint32_t kMmioInfoPchEndRead = 32u;
 constexpr std::uint32_t kMmioInfoLDiskOffset = 44u;
+constexpr std::uint32_t kMmioInfoAdwInfo0 = 48u;
 constexpr std::uint32_t kMmioInfoHmmio = 68u;
 constexpr std::uint32_t kMmioInfoSize = 72u;
 
@@ -248,6 +253,8 @@ struct MmioStream {
     std::vector<std::uint8_t> data;  // file stream bytes
     bool memory_stream = false;
     std::uint32_t guest_buffer = 0u;
+    std::uint32_t borrowed_file_handle = 0u;  // CreateFileA HANDLE (not owned)
+    std::uint64_t borrowed_base_offset = 0u;
     std::size_t pos = 0u;
     std::size_t end_read = 0u;
     std::uint32_t mmioinfo_ea = 0u;
@@ -303,6 +310,13 @@ bool mmio_stream_read(ThreadCtx& thread, const MmioStream& stream,
         }
         return true;
     }
+    if (stream.borrowed_file_handle != 0u) {
+        std::size_t got = 0u;
+        return kernel32::read_file_handle_at(
+                   thread, stream.borrowed_file_handle,
+                   stream.borrowed_base_offset + offset, out, size, &got) &&
+               got == size;
+    }
     if (offset > stream.data.size() ||
         stream.data.size() - offset < size) {
         return false;
@@ -313,7 +327,7 @@ bool mmio_stream_read(ThreadCtx& thread, const MmioStream& stream,
 
 std::size_t mmio_stream_readable_end(ThreadCtx& thread,
                                      const MmioStream& stream) {
-    if (stream.memory_stream) {
+    if (stream.memory_stream || stream.borrowed_file_handle != 0u) {
         (void)thread;
         return stream.end_read;
     }
@@ -598,11 +612,14 @@ std::uint32_t mmioOpenA(ThreadCtx& thread, std::uint32_t pszFileName,
             return 0u;
         }
         std::uint32_t fcc = 0u;
+        std::uint32_t p_io_proc = 0u;
         std::uint32_t cch_buffer = 0u;
         std::uint32_t pch_buffer = 0u;
         std::uint32_t pch_next = 0u;
         std::uint32_t pch_end_read = 0u;
+        std::uint32_t adw_info_0 = 0u;
         if (!read_guest_u32(thread, pmmioinfo + kMmioInfoFccIOProc, &fcc) ||
+            !read_guest_u32(thread, pmmioinfo + kMmioInfoPIOProc, &p_io_proc) ||
             !read_guest_u32(thread, pmmioinfo + kMmioInfoCchBuffer,
                             &cch_buffer) ||
             !read_guest_u32(thread, pmmioinfo + kMmioInfoPchBuffer,
@@ -610,38 +627,60 @@ std::uint32_t mmioOpenA(ThreadCtx& thread, std::uint32_t pszFileName,
             !read_guest_u32(thread, pmmioinfo + kMmioInfoPchNext,
                             &pch_next) ||
             !read_guest_u32(thread, pmmioinfo + kMmioInfoPchEndRead,
-                            &pch_end_read)) {
+                            &pch_end_read) ||
+            !read_guest_u32(thread, pmmioinfo + kMmioInfoAdwInfo0,
+                            &adw_info_0)) {
             set_error(kMmioerrInvalidFile);
             return 0u;
         }
-        if (fcc != kFourccMem || pch_buffer == 0u) {
-            // Includes emulator-lift's guest FILE* in adwInfo[0]: age-engine
-            // has no file-handle object to bridge yet -> real failure.
+        if (fcc == 0u && p_io_proc == 0u && adw_info_0 != 0u) {
+            // Borrowed Win32 CreateFileA HANDLE in MMIOINFO.adwInfo[0]
+            // (matches emulator-lift winmm_audio.cpp): mmioClose never
+            // closes the underlying Win32 HANDLE.
+            kernel32::BorrowedFileInfo info{};
+            if (!kernel32::query_file_handle(thread, adw_info_0, &info) ||
+                !info.readable || info.current_offset > info.file_size) {
+                set_error(kMmioerrInvalidFile);
+                return 0u;
+            }
+            const std::uint64_t remaining =
+                info.file_size - info.current_offset;
+            stream.borrowed_file_handle = adw_info_0;
+            stream.borrowed_base_offset = info.current_offset;
+            stream.pos = 0u;
+            stream.end_read = static_cast<std::size_t>(
+                std::min<std::uint64_t>(
+                    remaining, static_cast<std::uint64_t>(SIZE_MAX)));
+            stream.mmioinfo_ea = pmmioinfo;
+        } else if (fcc == kFourccMem && pch_buffer != 0u) {
+            const std::uint64_t buffer_end =
+                static_cast<std::uint64_t>(pch_buffer) + cch_buffer;
+            // pchNext == 0 means "start at pchBuffer" (the caller need not have
+            // primed the read cursor); pchEndRead == 0 means the whole buffer.
+            const std::uint64_t start =
+                pch_next == 0u
+                    ? 0u
+                    : pch_next - static_cast<std::uint64_t>(pch_buffer);
+            const std::uint64_t end =
+                pch_end_read == 0u
+                    ? cch_buffer
+                    : pch_end_read - static_cast<std::uint64_t>(pch_buffer);
+            if (cch_buffer == 0u ||
+                (pch_next != 0u && pch_next < pch_buffer) ||
+                (pch_end_read != 0u && pch_end_read < pch_buffer) ||
+                pch_end_read > buffer_end || start > end) {
+                set_error(kMmioerrInvalidFile);
+                return 0u;
+            }
+            stream.memory_stream = true;
+            stream.guest_buffer = pch_buffer;
+            stream.pos = static_cast<std::size_t>(start);
+            stream.end_read = static_cast<std::size_t>(end);
+            stream.mmioinfo_ea = pmmioinfo;
+        } else {
             set_error(kMmioerrInvalidFile);
             return 0u;
         }
-        const std::uint64_t buffer_end =
-            static_cast<std::uint64_t>(pch_buffer) + cch_buffer;
-        // pchNext == 0 means "start at pchBuffer" (the caller need not have
-        // primed the read cursor); pchEndRead == 0 means the whole buffer.
-        const std::uint64_t start =
-            pch_next == 0u ? 0u : pch_next - static_cast<std::uint64_t>(pch_buffer);
-        const std::uint64_t end =
-            pch_end_read == 0u
-                ? cch_buffer
-                : pch_end_read - static_cast<std::uint64_t>(pch_buffer);
-        if (cch_buffer == 0u ||
-            (pch_next != 0u && pch_next < pch_buffer) ||
-            (pch_end_read != 0u && pch_end_read < pch_buffer) ||
-            pch_end_read > buffer_end || start > end) {
-            set_error(kMmioerrInvalidFile);
-            return 0u;
-        }
-        stream.memory_stream = true;
-        stream.guest_buffer = pch_buffer;
-        stream.pos = static_cast<std::size_t>(start);
-        stream.end_read = static_cast<std::size_t>(end);
-        stream.mmioinfo_ea = pmmioinfo;
     }
 
     MmioRegistry& registry = mmio_registry();
