@@ -15426,7 +15426,7 @@ void guard_varargs_min_fixed_arity() {
               "varargs min fixed: no incompatible row");
         remember("varargs min fixed: pending == min fixed", r.definition);
     }
-    // 2) Exact arity still passes the real trailing argument unchanged.
+    // 2) Exact arity packs the trailing variadic arg into va_args_0[1].
     {
         BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
         std::vector<u8> code;
@@ -15437,11 +15437,63 @@ void guard_varargs_min_fixed_arity() {
         const EmitResult r =
             emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
         require_no_manual(r, "varargs min fixed: exact arity");
-        check(r.definition.find("eax = guest_fn_00401100(p1, p0);") !=
+        check(r.definition.find(
+                  "alignas(16) std::uint32_t va_args_0[1] = { p0 };") !=
                   std::string::npos,
-              "varargs min fixed: exact arity keeps the supplied trailing arg");
+              "varargs min fixed: exact arity packs trailing arg");
+        check(r.definition.find(
+                  "eax = guest_fn_00401100(p1, rt::addr32(va_args_0));") !=
+                  std::string::npos,
+              "varargs min fixed: exact arity passes rt::addr32(va_args_0)");
         check(r.incompatible.empty(),
               "varargs min fixed: exact arity has no incompatible row");
+    }
+    // 2b) 3 variadic args (4 total pushes, min_fixed=1): packs all 3 in x86
+    // stack order (first variadic pushed last -> index 0) and passes
+    // rt::addr32(va_args_0).
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x33);  // extra_2 (pushed first, highest addr)
+        push_imm(code, 0x22);  // extra_1
+        push_imm(code, 0x11);  // extra_0 (pushed last of varargs, lowest addr)
+        push_imm(code, 0x44);  // fixed arg0
+        call_direct(code, kCalleeA);
+        // add esp, 0x10 (caller cleanup)
+        code.push_back(0x83);
+        code.push_back(0xC4);
+        code.push_back(0x10);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        require_no_manual(r, "varargs min fixed: 3 variadic args");
+        check(r.definition.find(
+                  "alignas(16) std::uint32_t va_args_0[3] = { p2, p1, p0 };") !=
+                  std::string::npos,
+              "varargs min fixed: 3 variadic args packed in x86 stack order");
+        check(r.definition.find(
+                  "eax = guest_fn_00401100(p3, rt::addr32(va_args_0));") !=
+                  std::string::npos,
+              "varargs min fixed: 3 variadic args passes rt::addr32(va_args_0)");
+        check(r.incompatible.empty(),
+              "varargs min fixed: 3 variadic args has no incompatible row");
+    }
+    // 2c) Callee side: lea eax, [ebp+0Ch] for arg<min_fixed> emits arg1
+    // directly instead of rt::addr32(&arg1).
+    {
+        const BodyAbiFacts ebp_facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution var_callee =
+            make_callee(2, 1, CleanupOwner::Caller, 0);
+        // push ebp; mov ebp, esp; lea eax, [ebp+0x0C]; pop ebp; ret
+        const std::vector<u8> code = {
+            0x55, 0x89, 0xE5, 0x8D, 0x45, 0x0C, 0x5D, 0xC3,
+        };
+        const EmitResult r = emit_bytes(code, ebp_facts, var_callee, nullptr);
+        require_no_manual(r, "varargs callee lea arg1");
+        check(r.definition.find("eax = arg1;") != std::string::npos,
+              "varargs callee lea emits arg1 directly");
+        check(r.definition.find("rt::addr32(&arg1)") == std::string::npos,
+              "varargs callee lea does not take address of arg1");
     }
     // 3) pending < min_fixed: still gated.
     {

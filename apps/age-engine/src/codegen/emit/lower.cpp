@@ -2760,7 +2760,8 @@ private:
         std::size_t index, const CallGate& gate,
         std::size_t pending_count) const;
     std::vector<std::string> live_typed_arguments(
-        const abi::BodyAbiResolution& abi) const;
+        const abi::BodyAbiResolution& abi,
+        std::string* va_setup = nullptr);
     void record_gate_diagnostics(const TargetInfo& target, guest_ea site_ea,
                                  u8 site_length, const std::string& mnemonic,
                                  std::string& code);
@@ -2880,6 +2881,7 @@ private:
     std::vector<guest_ea> inline_active_;
     std::size_t push_counter_ = 0;
     std::size_t temp_counter_ = 0;
+    std::size_t va_args_counter_ = 0;
     bool emit_active_ = false;
     // Function-level frame plan (computed once after frame_check()).
     std::vector<PromotedLocalSlot> promoted_locals_;
@@ -15572,7 +15574,11 @@ void Lowerer::compute_push_usage() {
                         }
                     } else if (gate.kind == CallGate::Kind::LiveTyped) {
                         const std::size_t take =
-                            std::min<std::size_t>(gate.slots, pending.size());
+                            (gate.target.abi != nullptr &&
+                             gate.target.abi->varargs_min_fixed_slots != 0)
+                                ? pending.size()
+                                : std::min<std::size_t>(gate.slots,
+                                                        pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             mark_needed(pending[pending.size() - 1 - k]);
                         }
@@ -15653,7 +15659,11 @@ void Lowerer::compute_push_usage() {
                         }
                     } else if (gate.kind == CallGate::Kind::LiveTyped) {
                         const std::size_t take =
-                            std::min<std::size_t>(gate.slots, pending.size());
+                            (gate.target.abi != nullptr &&
+                             gate.target.abi->varargs_min_fixed_slots != 0)
+                                ? pending.size()
+                                : std::min<std::size_t>(gate.slots,
+                                                        pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             mark_needed(pending[pending.size() - 1 - k]);
                         }
@@ -18895,7 +18905,7 @@ void Lowerer::clear_pending_with_spots(guest_ea at_ea,
 }
 
 std::vector<std::string> Lowerer::live_typed_arguments(
-    const abi::BodyAbiResolution& abi) const {
+    const abi::BodyAbiResolution& abi, std::string* va_setup) {
     std::vector<std::string> args;
     const auto add_reg = [&](bool present, const char* name) {
         if (present) args.push_back(name);
@@ -18944,6 +18954,38 @@ std::vector<std::string> Lowerer::live_typed_arguments(
                 args.push_back("0x0000000000000000ull");
             } else {
                 args.push_back(std::string());
+            }
+            continue;
+        }
+        if (min_fixed != 0 && k == min_fixed) {
+            if (n > min_fixed) {
+                std::string elems;
+                bool all_present = true;
+                for (std::size_t vi = min_fixed; vi < n; ++vi) {
+                    const std::string expr =
+                        pending_entry_value_expr(pending_[n - 1 - vi]);
+                    if (expr.empty()) {
+                        all_present = false;
+                        break;
+                    }
+                    if (!elems.empty()) elems += ", ";
+                    elems += expr;
+                }
+                if (!all_present) {
+                    args.push_back(std::string());
+                    continue;
+                }
+                const std::string va_name =
+                    "va_args_" + std::to_string(va_args_counter_++);
+                if (va_setup != nullptr) {
+                    *va_setup += kIndent + "alignas(16) std::uint32_t " +
+                                 va_name + "[" +
+                                 std::to_string(n - min_fixed) + "] = { " +
+                                 elems + " };\n";
+                }
+                args.push_back("rt::addr32(" + va_name + ")");
+            } else {
+                args.push_back("0x00000000u");
             }
             continue;
         }
@@ -19448,8 +19490,9 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         return;
     }
     if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
+        std::string va_setup;
         const std::vector<std::string> args =
-            live_typed_arguments(*gate.target.abi);
+            live_typed_arguments(*gate.target.abi, &va_setup);
         const u8 st0_in = resolution_st0_inputs(*gate.target.abi);
         bool ready = true;
         for (const std::string& arg : args) {
@@ -19489,6 +19532,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     hex8(static_cast<u32>(gate.target.target_ea));
             const abi::ReturnKind kind =
                 effective_return_kind(gate.target.abi->return_kind);
+            if (!va_setup.empty()) code += va_setup;
             if (kind == abi::ReturnKind::U64) {
                 const std::string temp = new_temp();
                 code += kIndent + "const std::uint64_t " + temp + " = " +
@@ -19992,6 +20036,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
             return;
         }
         std::vector<std::string> args;
+        std::string va_setup;
         if (entry_fill) {
             const abi::BodyAbiResolution& callee = *gate.target.abi;
             if (callee.ecx) args.push_back("ecx");
@@ -20004,7 +20049,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                 args.push_back("arg" + std::to_string(k));
             }
         } else {
-            args = live_typed_arguments(*gate.target.abi);
+            args = live_typed_arguments(*gate.target.abi, &va_setup);
         }
         bool ready = true;
         for (const std::string& arg : args) {
@@ -20016,6 +20061,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                 if (!arg_text.empty()) arg_text += ", ";
                 arg_text += arg;
             }
+            if (!va_setup.empty()) code += va_setup;
             code += kIndent + "return guest_fn_" +
                     hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
                     arg_text + ");\n";
@@ -21087,7 +21133,14 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 } else {
                     const std::string name =
                         "arg" + std::to_string(plan.stack_off / 4u);
-                    address = "rt::addr32(&" + name + ")";
+                    if (abi_ != nullptr &&
+                        abi_->varargs_min_fixed_slots != 0 &&
+                        (plan.stack_off / 4u) ==
+                            abi_->varargs_min_fixed_slots) {
+                        address = name;
+                    } else {
+                        address = "rt::addr32(&" + name + ")";
+                    }
                     if (plan.byte_offset != 0) {
                         address = "(" + address + " + " +
                                   hex_u32(plan.byte_offset) + ")";

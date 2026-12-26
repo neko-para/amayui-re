@@ -1328,10 +1328,10 @@ void guard_get_proc_address_and_pointer_codec() {
         }
     }
     // 7 kernel32 exports (FlsAlloc/FlsGetValue/FlsSetValue/FlsFree,
-    // EncodePointer/DecodePointer, GetProcAddress) plus the 4 AGERC exports and
-    // DirectSoundCreate.
-    check(dd::kDynamicShimEntryCount == 12u,
-          "dynamic table: exactly the twelve registered exports");
+    // EncodePointer/DecodePointer, GetProcAddress) plus the 4 AGERC exports,
+    // DirectSoundCreate, and SHGetFolderPathA (Batch 2a).
+    check(dd::kDynamicShimEntryCount == 13u,
+          "dynamic table: exactly the thirteen registered exports");
     check(dd::find_dynamic_export("kernel32", "flsalloc") ==
               dd::kNoDynamicExport,
           "dynamic table: export names are case-sensitive");
