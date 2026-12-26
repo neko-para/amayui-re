@@ -633,7 +633,6 @@ REGS	manual_019	esi
 MEMBER	manual_019	0x004D2680
 GROUP	manual_020	0	0	0	Caller	0	true	manual signature group
 REGS	manual_020	esi
-MEMBER	manual_020	0x004D78C0
 MEMBER	manual_020	0x004D8BD0
 GROUP	manual_021	0	0	0	Callee	4	true	manual signature group
 REGS	manual_021	esi,edi
@@ -1337,3 +1336,8 @@ RETEA	0x004CF190	double	verified_lst_x87_double_return
 GROUP	manual_101	1	0	0,4,8,12	Caller	0	false	__cftof2_l: EAX+ECX usercall inputs + 4 stack args
 REGS	manual_101	eax
 MEMBER	manual_101	0x004F21A6
+# libogg _packetout (0x004D78C0): usercall taking os @ EAX, op @ ESI, adv @ stack[0];
+# split from manual_020 (leaving 0x004D8BD0 with REGS esi).
+GROUP	libogg_packetout_004D78C0	0	0	0	Caller	0	true	libogg _packetout(os @ eax, op @ esi, adv @ arg0)
+REGS	libogg_packetout_004D78C0	eax,esi
+MEMBER	libogg_packetout_004D78C0	0x004D78C0
