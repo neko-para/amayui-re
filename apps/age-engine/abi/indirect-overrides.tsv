@@ -88,6 +88,7 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x004320DE	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004320ED	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00455D5C	1	0	0	0	0	0	1	FontVWindow::vt+0x00 sub_476010 __thiscall retn 4
+0x00489BB5	1	0	0	0	0	0	1	sub_489B80 vtable [ecx]->vt+0x14 __thiscall retn 4 (arg=edi pushed @0x00489B91)
 0x0048E62C	0	0	0	0	0	0	0	AGERC.DLL!_GetInstance@0 stdcall u32() via [ecx+8]
 0x00490713	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00492FEE	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
