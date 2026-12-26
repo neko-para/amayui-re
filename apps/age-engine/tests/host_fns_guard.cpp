@@ -24,6 +24,7 @@
 #include "runtime/os_state.h"
 #include "runtime/vfs.h"
 #include "runtime/win32/kernel32_cp932.h"
+#include "win32_com_thunks.hpp"
 #include "win32_dynamic_exports.hpp"
 #include "win32_shims.hpp"
 
@@ -1544,6 +1545,180 @@ void guard_batch2a_win32_shims() {
     fs::remove_all(temp_root, ec);
 }
 
+void guard_quartz_dshow_com() {
+    ProcessState process(age::runtime::layout::kGuestHeapBase,
+                         age::runtime::layout::kGuestHeapSize);
+    const std::uint32_t heap_reserved = process.memory().virtual_alloc(
+        age::runtime::layout::kGuestHeapBase,
+        age::runtime::layout::kGuestHeapSize,
+        MemoryArena::AllocMode::Reserve,
+        age::runtime::MemoryProtection::ReadWrite);
+    check(heap_reserved == age::runtime::layout::kGuestHeapBase,
+          "quartz: guest heap region reserved");
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    auto& mem = process.memory();
+    const std::uint32_t buf = mem.virtual_alloc(0x1000u);
+    check(buf != 0u, "quartz: scratch page allocated");
+    if (buf == 0u) return;
+
+    auto put_guid = [&](std::uint32_t ea, const std::uint8_t g[16]) {
+        for (std::uint32_t i = 0u; i < 16u; ++i) {
+            write_byte(process, ea + i, g[i]);
+        }
+    };
+    auto read_u32 = [&](std::uint32_t ea) {
+        return mem.rd32(ea).value_or(0u);
+    };
+    auto call_qi = [&](std::uint32_t obj, const std::uint8_t iid[16],
+                       std::uint32_t* out_obj) -> std::uint32_t {
+        const std::uint32_t iid_ea = buf + 0x100u;
+        const std::uint32_t ppv_ea = buf + 0x200u;
+        put_guid(iid_ea, iid);
+        write_u32(process, ppv_ea, 0xDEADBEEFu);
+        const std::uint32_t vt = read_u32(obj);
+        const auto fn =
+            age::runtime::dynamic_dispatch::resolve_fn<std::uint32_t(
+                std::uint32_t, std::uint32_t, std::uint32_t)>(read_u32(vt + 0x00u));
+        const std::uint32_t hr = fn(obj, iid_ea, ppv_ea);
+        if (out_obj != nullptr) *out_obj = read_u32(ppv_ea);
+        return hr;
+    };
+    auto call_release = [&](std::uint32_t obj) -> std::uint32_t {
+        const std::uint32_t vt = read_u32(obj);
+        const auto fn =
+            age::runtime::dynamic_dispatch::resolve_fn<std::uint32_t(std::uint32_t)>(
+                read_u32(vt + 0x08u));
+        return fn(obj);
+    };
+
+    static constexpr std::uint8_t kClsidFilterGraph[16] = {
+        0xB3, 0xEB, 0x36, 0xE4, 0x4F, 0x52, 0xCE, 0x11,
+        0x9F, 0x53, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kClsidAmMultiMediaStream[16] = {
+        0xE5, 0x7C, 0xC4, 0x49, 0xA4, 0x9B, 0xD0, 0x11,
+        0x82, 0x12, 0x00, 0xC0, 0x4F, 0xC3, 0x2C, 0x45};
+    static constexpr std::uint8_t kClsidMemoryAllocator[16] = {
+        0xC0, 0x1C, 0x65, 0x1E, 0x99, 0xB1, 0xD0, 0x11,
+        0x82, 0x12, 0x00, 0xC0, 0x4F, 0xC3, 0x2C, 0x45};
+
+    static constexpr std::uint8_t kIidGraphBuilder[16] = {
+        0xA9, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidMediaControl[16] = {
+        0xB1, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidMediaEvent[16] = {
+        0xB6, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidMediaSeeking[16] = {
+        0x80, 0x38, 0xB7, 0x36, 0xC8, 0xC2, 0xCF, 0x11,
+        0x8B, 0x46, 0x00, 0x80, 0x5F, 0x6C, 0xEF, 0x60};
+    static constexpr std::uint8_t kIidMediaPosition[16] = {
+        0xB2, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidVideoWindow[16] = {
+        0xB4, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidBasicAudio[16] = {
+        0xB3, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidBasicVideo[16] = {
+        0xB5, 0x68, 0xA8, 0x56, 0xD4, 0x0A, 0xCE, 0x11,
+        0xB0, 0x3A, 0x00, 0x20, 0xAF, 0x0B, 0xA7, 0x70};
+    static constexpr std::uint8_t kIidAmMultiMediaStream[16] = {
+        0x5C, 0x59, 0xBE, 0xBE, 0x6F, 0x9A, 0xD0, 0x11,
+        0x8F, 0xDE, 0x00, 0xC0, 0x4F, 0xD9, 0x18, 0x9D};
+    static constexpr std::uint8_t kIidUnknownEngine[16] = {
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01};
+
+    const std::uint32_t clsid_ea = buf + 0x00u;
+    const std::uint32_t iid_ea = buf + 0x20u;
+    const std::uint32_t ppv_ea = buf + 0x40u;
+    const std::uint32_t out_ea = buf + 0x60u;
+
+    // 1. CLSID_FilterGraph + IID_IGraphBuilder -> QI all 7 sibling interfaces.
+    put_guid(clsid_ea, kClsidFilterGraph);
+    put_guid(iid_ea, kIidGraphBuilder);
+    write_u32(process, ppv_ea, 0u);
+    check(age::runtime::win32::ole32::CoCreateInstance(
+              *thread, clsid_ea, 0u, 1u, iid_ea, ppv_ea) == 0u,
+          "quartz: CoCreateInstance(CLSID_FilterGraph, IID_IGraphBuilder) == S_OK");
+    const std::uint32_t graph = read_u32(ppv_ea);
+    check(graph != 0u, "quartz: IGraphBuilder non-null");
+
+    std::uint32_t mc = 0u, me = 0u, ms = 0u, mp = 0u, vw = 0u, ba = 0u, bv = 0u;
+    check(call_qi(graph, kIidMediaControl, &mc) == 0u && mc != 0u,
+          "quartz: QI IMediaControl");
+    check(call_qi(graph, kIidMediaEvent, &me) == 0u && me != 0u,
+          "quartz: QI IMediaEvent");
+    check(call_qi(graph, kIidMediaSeeking, &ms) == 0u && ms != 0u,
+          "quartz: QI IMediaSeeking");
+    check(call_qi(graph, kIidMediaPosition, &mp) == 0u && mp != 0u,
+          "quartz: QI IMediaPosition");
+    check(call_qi(graph, kIidVideoWindow, &vw) == 0u && vw != 0u,
+          "quartz: QI IVideoWindow");
+    check(call_qi(graph, kIidBasicAudio, &ba) == 0u && ba != 0u,
+          "quartz: QI IBasicAudio");
+    check(call_qi(graph, kIidBasicVideo, &bv) == 0u && bv != 0u,
+          "quartz: QI IBasicVideo");
+
+    // Run / GetState / WaitForCompletion (EC_COMPLETE=1).
+    const std::uint32_t mc_vt = read_u32(mc);
+    const auto mc_run =
+        age::runtime::dynamic_dispatch::resolve_fn<std::uint32_t(std::uint32_t)>(
+            read_u32(mc_vt + 0x1Cu));
+    const auto mc_get_state =
+        age::runtime::dynamic_dispatch::resolve_fn<std::uint32_t(
+            std::uint32_t, std::uint32_t, std::uint32_t)>(read_u32(mc_vt + 0x28u));
+    check(mc_run(mc) == 0u, "quartz: IMediaControl::Run == S_OK");
+    write_u32(process, out_ea, 99u);
+    check(mc_get_state(mc, 0u, out_ea) == 0u && read_u32(out_ea) == 2u,
+          "quartz: IMediaControl::GetState reports running (2)");
+
+    const std::uint32_t me_vt = read_u32(me);
+    const auto me_wait =
+        age::runtime::dynamic_dispatch::resolve_fn<std::uint32_t(
+            std::uint32_t, std::uint32_t, std::uint32_t)>(read_u32(me_vt + 0x24u));
+    write_u32(process, out_ea, 0u);
+    check(me_wait(me, 0xFFFFFFFFu, out_ea) == 0u && read_u32(out_ea) == 1u,
+          "quartz: IMediaEvent::WaitForCompletion returns EC_COMPLETE (1)");
+
+    check(call_release(bv) == 0u, "quartz: release IBasicVideo");
+    check(call_release(ba) == 0u, "quartz: release IBasicAudio");
+    check(call_release(vw) == 0u, "quartz: release IVideoWindow");
+    check(call_release(mp) == 0u, "quartz: release IMediaPosition");
+    check(call_release(ms) == 0u, "quartz: release IMediaSeeking");
+    check(call_release(me) == 0u, "quartz: release IMediaEvent");
+    check(call_release(mc) == 0u, "quartz: release IMediaControl");
+    check(call_release(graph) == 0u, "quartz: release IGraphBuilder");
+
+    // 2. CLSID_AMMultiMediaStream + IID_IAMMultiMediaStream; unknown IID -> E_NOINTERFACE.
+    put_guid(clsid_ea, kClsidAmMultiMediaStream);
+    put_guid(iid_ea, kIidAmMultiMediaStream);
+    write_u32(process, ppv_ea, 0u);
+    check(age::runtime::win32::ole32::CoCreateInstance(
+              *thread, clsid_ea, 0u, 1u, iid_ea, ppv_ea) == 0u,
+          "quartz: CoCreateInstance(CLSID_AMMultiMediaStream) == S_OK");
+    const std::uint32_t ams = read_u32(ppv_ea);
+    check(ams != 0u, "quartz: IAMMultiMediaStream non-null");
+    std::uint32_t bad_obj = 0xDEADBEEFu;
+    check(call_qi(ams, kIidUnknownEngine, &bad_obj) == 0x80004002u &&
+              bad_obj == 0u,
+          "quartz: IAMMultiMediaStream unknown IID returns E_NOINTERFACE");
+    check(call_release(ams) == 0u, "quartz: release IAMMultiMediaStream");
+
+    // 3. CLSID_MemoryAllocator -> CLASS_E_CLASSNOTAVAILABLE.
+    put_guid(clsid_ea, kClsidMemoryAllocator);
+    put_guid(iid_ea, kIidGraphBuilder);
+    write_u32(process, ppv_ea, 0xDEADBEEFu);
+    check(age::runtime::win32::ole32::CoCreateInstance(
+              *thread, clsid_ea, 0u, 1u, iid_ea, ppv_ea) == 0x80040111u &&
+              read_u32(ppv_ea) == 0u,
+          "quartz: CLSID_MemoryAllocator returns CLASS_E_CLASSNOTAVAILABLE");
+}
+
 }  // namespace
 
 int main() {
@@ -1560,6 +1735,7 @@ int main() {
     guard_vfs_cp932_paths(process, base);
     guard_enum_font_families();
     guard_batch2a_win32_shims();
+    guard_quartz_dshow_com();
     guard_memset(process, base);
     guard_strlen(process, base);
     guard_initterm_e(process, base);

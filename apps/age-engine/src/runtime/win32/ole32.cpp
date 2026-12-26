@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "quartz_dshow.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::ole32 {
@@ -161,9 +162,20 @@ std::uint32_t CoCreateInstance(ThreadCtx& thread, std::uint32_t rclsid,
         !readable_guest_range(thread, riid, 16u)) {
         return kEInvalidArg;
     }
-    // No COM class table / DirectShow shape-object layer exists in
-    // age-engine yet.  Unknown classes take emulator-lift's fallback and
-    // never receive a fake COM object.
+    std::uint8_t clsid[16] = {};
+    std::uint8_t iid[16] = {};
+    for (std::uint32_t i = 0u; i < 16u; ++i) {
+        clsid[i] = memory.rd8(rclsid + i).value_or(0u);
+        iid[i] = memory.rd8(riid + i).value_or(0u);
+    }
+    std::uint32_t obj = 0u;
+    std::uint32_t hr = kClassEClassNotAvailable;
+    if (quartz::co_create_instance(thread, clsid, iid, &obj, &hr)) {
+        if (hr == kSOk && obj != 0u) {
+            (void)memory.wr32(ppv, obj);
+        }
+        return hr;
+    }
     return kClassEClassNotAvailable;
 }
 

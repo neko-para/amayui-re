@@ -54,7 +54,7 @@ ole32.dll	CoReleaseServerProcess	lift policy: same constant 1 as CoAddRefServerP
 ole32.dll	CoInitialize	S_OK no-op (single-threaded apartment; no host COM initialization); pvReserved ignored
 ole32.dll	PropVariantClear	zero the 16-byte x86 PROPVARIANT; complex payloads not freed; returns S_OK
 ole32.dll	CoUninitialize	void no-op (no host COM teardown)
-ole32.dll	CoCreateInstance	validate ppv/outer/rclsid/riid; *ppv=0; E_POINTER / E_INVALIDARG / CLASS_E_NOAGGREGATION / CLASS_E_CLASSNOTAVAILABLE (no COM class table yet)
+ole32.dll	CoCreateInstance	validate ppv/outer/rclsid/riid; *ppv=0; delegate DirectShow/AMMultiMediaStream CLSIDs to quartz shape layer; reject CLSID_MemoryAllocator/unknown with CLASS_E_CLASSNOTAVAILABLE
 ole32.dll	CoTaskMemAlloc	guest heap + committed MemoryArena pages; cb 0 -> 1 byte; failure 0 + last_error 8
 ole32.dll	CoFreeUnusedLibraries	void no-op
 ole32.dll	CoTaskMemFree	releases guest heap block (NULL no-op); invalid/double free aborts loudly

@@ -240,3 +240,221 @@ IDirectSoundNotify	0x00	QueryInterface	2	u32	dsound::com_QueryInterface	IUnknown
 IDirectSoundNotify	0x04	AddRef	0	u32	dsound::com_AddRef	IUnknown AddRef
 IDirectSoundNotify	0x08	Release	0	u32	dsound::com_Release	IUnknown Release; frees notify state block
 IDirectSoundNotify	0x0C	SetNotificationPositions	2	u32	dsound::com_IDirectSoundNotify_SetNotificationPositions	records 4 notification offsets and arms AudioEngine setNotify
+IGraphBuilder	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IGraphBuilder	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IGraphBuilder	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IGraphBuilder	0x0C	AddFilter	2	u32	quartz::com_IGraphBuilder_AddFilter	guest ABI argc=2; shape S_OK
+IGraphBuilder	0x10	RemoveFilter	1	u32	quartz::com_shape_ok_1	shape S_OK
+IGraphBuilder	0x14	EnumFilters	1	u32	quartz::com_IGraphBuilder_EnumFilters	zero out param; E_NOTIMPL
+IGraphBuilder	0x18	FindFilterByName	2	u32	quartz::com_IGraphBuilder_FindFilterByName	zero out param; E_NOTIMPL
+IGraphBuilder	0x1C	ConnectDirect	3	u32	quartz::com_shape_ok_3	shape S_OK
+IGraphBuilder	0x20	Reconnect	1	u32	quartz::com_shape_ok_1	shape S_OK
+IGraphBuilder	0x24	Disconnect	1	u32	quartz::com_shape_ok_1	shape S_OK
+IGraphBuilder	0x28	SetDefaultSyncSource	0	u32	quartz::com_shape_ok_0	shape S_OK
+IGraphBuilder	0x2C	Connect	2	u32	quartz::com_shape_ok_2	shape S_OK
+IGraphBuilder	0x30	Render	1	u32	quartz::com_IGraphBuilder_Render	shape S_OK
+IGraphBuilder	0x34	RenderFile	2	u32	quartz::com_IGraphBuilder_RenderFile	shape S_OK
+IGraphBuilder	0x38	AddSourceFilter	3	u32	quartz::com_IGraphBuilder_AddSourceFilter	zero out param; E_NOTIMPL
+IGraphBuilder	0x3C	SetLogFile	1	u32	quartz::com_shape_ok_1	shape S_OK
+IGraphBuilder	0x40	Abort	0	u32	quartz::com_shape_ok_0	shape S_OK
+IGraphBuilder	0x44	ShouldOperationContinue	0	u32	quartz::com_shape_ok_0	shape S_OK
+IMediaControl	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IMediaControl	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IMediaControl	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IMediaControl	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IMediaControl	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IMediaControl	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IMediaControl	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IMediaControl	0x1C	Run	0	u32	quartz::com_IMediaControl_Run	set run state running; S_OK
+IMediaControl	0x20	Pause	0	u32	quartz::com_IMediaControl_Pause	set run state paused; S_OK
+IMediaControl	0x24	Stop	0	u32	quartz::com_IMediaControl_Stop	set run state stopped; S_OK
+IMediaControl	0x28	GetState	2	u32	quartz::com_IMediaControl_GetState	guest ABI argc=2; write current run state
+IMediaControl	0x2C	RenderFile	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaControl	0x30	AddSourceFilter	2	u32	quartz::com_IMediaControl_AddSourceFilter	zero out param; S_OK
+IMediaControl	0x34	SetFilterGraph	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaControl	0x38	GetFilterGraph	1	u32	quartz::com_get_filter_graph	return cached IGraphBuilder with AddRef
+IMediaEvent	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IMediaEvent	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IMediaEvent	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IMediaEvent	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IMediaEvent	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IMediaEvent	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IMediaEvent	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IMediaEvent	0x1C	GetEventHandle	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IMediaEvent	0x20	GetEvent	4	u32	quartz::com_IMediaEvent_GetEvent	immediate EC_COMPLETE and zero params
+IMediaEvent	0x24	WaitForCompletion	2	u32	quartz::com_IMediaEvent_WaitForCompletion	immediate EC_COMPLETE (1); S_OK
+IMediaEvent	0x28	CancelDefaultHandling	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaEvent	0x2C	RestoreDefaultHandling	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaEvent	0x30	FreeEventParams	3	u32	quartz::com_shape_ok_3	shape S_OK
+IMediaEvent	0x34	SetNotifyWindow	3	u32	quartz::com_shape_ok_3	shape S_OK
+IMediaEvent	0x38	SetNotifyFlags	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaEvent	0x3C	GetNotifyFlags	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IMediaSeeking	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IMediaSeeking	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IMediaSeeking	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IMediaSeeking	0x0C	GetCapabilities	1	u32	quartz::com_zero_out1_ok	zero capabilities; S_OK
+IMediaSeeking	0x10	CheckCapabilities	1	u32	quartz::com_zero_out1_ok	zero capabilities; S_OK
+IMediaSeeking	0x14	IsFormatSupported	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaSeeking	0x18	QueryPreferredFormat	1	u32	quartz::com_zero_guid1_ok	zero GUID; S_OK
+IMediaSeeking	0x1C	GetTimeFormat	1	u32	quartz::com_zero_guid1_ok	zero GUID; S_OK
+IMediaSeeking	0x20	IsUsingTimeFormat	1	u32	quartz::com_zero_guid1_ok	zero GUID; S_OK
+IMediaSeeking	0x24	SetTimeFormat	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMediaSeeking	0x28	GetDuration	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMediaSeeking	0x2C	GetStopPosition	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMediaSeeking	0x30	GetCurrentPosition	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMediaSeeking	0x34	ConvertTimeFormat	5	u32	quartz::com_IMediaSeeking_ConvertTimeFormat	write 0 (64-bit) to pTarget; S_OK
+IMediaSeeking	0x38	SetPositions	4	u32	quartz::com_shape_ok_4	shape S_OK
+IMediaSeeking	0x3C	GetPositions	2	u32	quartz::com_zero_u64_2_ok	write 0 (64-bit) to both outs; S_OK
+IMediaSeeking	0x40	GetAvailable	2	u32	quartz::com_zero_u64_2_ok	write 0 (64-bit) to both outs; S_OK
+IMediaSeeking	0x44	SetRate	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMediaSeeking	0x48	GetRate	1	u32	quartz::com_double_one_1_ok	write 1.0 (double); S_OK
+IMediaSeeking	0x4C	GetPreroll	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMediaPosition	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IMediaPosition	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IMediaPosition	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IMediaPosition	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IMediaPosition	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IMediaPosition	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IMediaPosition	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IMediaPosition	0x1C	get_Duration	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x20	put_CurrentPosition	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMediaPosition	0x24	get_CurrentPosition	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x28	get_StopTime	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x2C	put_StopTime	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMediaPosition	0x30	get_PrerollTime	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x34	put_PrerollTime	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMediaPosition	0x38	put_Rate	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMediaPosition	0x3C	get_Rate	1	u32	quartz::com_double_one_1_ok	write 1.0 (double); S_OK
+IMediaPosition	0x40	CanSeekForward	1	u32	quartz::com_zero_out1_ok	write 0; S_OK
+IMediaPosition	0x44	CanSeekBackward	1	u32	quartz::com_zero_out1_ok	write 0; S_OK
+IVideoWindow	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IVideoWindow	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IVideoWindow	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IVideoWindow	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IVideoWindow	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IVideoWindow	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IVideoWindow	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IVideoWindow	0x1C	put_Caption	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x20	get_Caption	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x24	put_WindowStyle	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x28	get_WindowStyle	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x2C	put_WindowStyleEx	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x30	get_WindowStyleEx	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x34	put_AutoShow	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x38	get_AutoShow	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x3C	put_WindowState	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x40	get_WindowState	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x44	put_BackgroundPalette	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x48	get_BackgroundPalette	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x4C	put_Visible	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x50	get_Visible	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x54	put_Left	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x58	get_Left	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x5C	put_Width	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x60	get_Width	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x64	put_Top	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x68	get_Top	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x6C	put_Height	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x70	get_Height	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x74	put_Owner	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x78	get_Owner	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x7C	put_MessageDrain	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x80	get_MessageDrain	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x84	get_BorderColor	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x88	put_BorderColor	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x8C	get_FullScreenMode	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IVideoWindow	0x90	put_FullScreenMode	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x94	SetWindowForeground	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0x98	NotifyOwnerMessage	4	u32	quartz::com_shape_ok_4	shape S_OK
+IVideoWindow	0x9C	SetWindowPosition	4	u32	quartz::com_shape_ok_4	shape S_OK
+IVideoWindow	0xA0	GetWindowPosition	4	u32	quartz::com_zero_out4_ok	zero four out params; S_OK
+IVideoWindow	0xA4	GetMinIdealImageSize	2	u32	quartz::com_zero_out2_ok	zero two out params; S_OK
+IVideoWindow	0xA8	GetMaxIdealImageSize	2	u32	quartz::com_zero_out2_ok	zero two out params; S_OK
+IVideoWindow	0xAC	GetRestorePosition	4	u32	quartz::com_zero_out4_ok	zero four out params; S_OK
+IVideoWindow	0xB0	HideCursor	1	u32	quartz::com_shape_ok_1	shape S_OK
+IVideoWindow	0xB4	IsCursorHidden	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicAudio	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IBasicAudio	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IBasicAudio	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IBasicAudio	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IBasicAudio	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IBasicAudio	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IBasicAudio	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IBasicAudio	0x1C	put_Volume	1	u32	quartz::com_shape_ok_1	record volume ignored in shape layer; S_OK
+IBasicAudio	0x20	get_Volume	1	u32	quartz::com_zero_out1_ok	write 0; S_OK
+IBasicAudio	0x24	put_Balance	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicAudio	0x28	get_Balance	1	u32	quartz::com_zero_out1_ok	write 0; S_OK
+IBasicVideo	0x00	QueryInterface	2	u32	quartz::com_QueryInterface	DirectShow QI across filter graph interfaces
+IBasicVideo	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IBasicVideo	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IBasicVideo	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	zero pctinfo; S_OK
+IBasicVideo	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
+IBasicVideo	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
+IBasicVideo	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
+IBasicVideo	0x1C	get_AvgTimePerFrame	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IBasicVideo	0x20	get_BitRate	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x24	get_BitErrorRate	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x28	get_VideoWidth	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x2C	get_VideoHeight	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x30	put_SourceLeft	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x34	get_SourceLeft	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x38	put_SourceWidth	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x3C	get_SourceWidth	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x40	put_SourceTop	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x44	get_SourceTop	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x48	put_SourceHeight	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x4C	get_SourceHeight	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x50	put_DestinationLeft	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x54	get_DestinationLeft	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x58	put_DestinationWidth	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x5C	get_DestinationWidth	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x60	put_DestinationTop	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x64	get_DestinationTop	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x68	put_DestinationHeight	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x6C	get_DestinationHeight	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x70	SetSourcePosition	4	u32	quartz::com_shape_ok_4	shape S_OK
+IBasicVideo	0x74	GetSourcePosition	4	u32	quartz::com_zero_out4_ok	zero four out params; S_OK
+IBasicVideo	0x78	SetDestinationPosition	4	u32	quartz::com_shape_ok_4	shape S_OK
+IBasicVideo	0x7C	GetDestinationPosition	4	u32	quartz::com_zero_out4_ok	zero four out params; S_OK
+IBasicVideo	0x80	put_Width	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x84	get_Width	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x88	put_Height	1	u32	quartz::com_shape_ok_1	shape S_OK
+IBasicVideo	0x8C	get_Height	1	u32	quartz::com_zero_out1_ok	zero out param; S_OK
+IBasicVideo	0x90	SetDefaultSourcePosition	0	u32	quartz::com_shape_ok_0	shape S_OK
+IBasicVideo	0x94	SetDefaultDestinationPosition	0	u32	quartz::com_shape_ok_0	shape S_OK
+IBasicVideo	0x98	GetVideoSize	2	u32	quartz::com_zero_out2_ok	write (0, 0); S_OK
+IBasicVideo	0x9C	GetVideoPaletteEntries	4	u32	quartz::com_shape_ok_4	shape S_OK
+IBasicVideo	0xA0	GetCurrentImage	2	u32	quartz::com_zero_out2_ok	zero two out params; S_OK
+IBasicVideo	0xA4	IsUsingDefaultSource	0	u32	quartz::com_shape_ok_0	shape S_OK
+IBasicVideo	0xA8	IsUsingDefaultDestination	0	u32	quartz::com_shape_ok_0	shape S_OK
+IAMMultiMediaStream	0x00	QueryInterface	2	u32	quartz::com_stream_QueryInterface	accepts IUnknown/IAMMultiMediaStream/IMultiMediaStream; rejects unknown IIDs
+IAMMultiMediaStream	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IAMMultiMediaStream	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IAMMultiMediaStream	0x0C	GetInformation	2	u32	quartz::com_zero_out2_ok	zero two out params; S_OK
+IAMMultiMediaStream	0x10	GetMediaStream	2	u32	quartz::com_IAMMultiMediaStream_GetMediaStream	return cached IMultiMediaStream with AddRef
+IAMMultiMediaStream	0x14	EnumMediaStreams	2	u32	quartz::com_stream_EnumMediaStreams	zero out param; S_FALSE (1)
+IAMMultiMediaStream	0x18	GetState	1	u32	quartz::com_zero_out1_ok	zero state; S_OK
+IAMMultiMediaStream	0x1C	SetState	1	u32	quartz::com_shape_ok_1	shape S_OK
+IAMMultiMediaStream	0x20	GetTime	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IAMMultiMediaStream	0x24	GetDuration	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IAMMultiMediaStream	0x28	Seek	2	u32	quartz::com_shape_ok_2	shape S_OK
+IAMMultiMediaStream	0x2C	GetEndOfStreamEventHandle	1	u32	quartz::com_zero_out1_ok	write NULL; S_OK
+IAMMultiMediaStream	0x30	Initialize	3	u32	quartz::com_shape_ok_3	shape S_OK
+IAMMultiMediaStream	0x34	GetFilterGraph	1	u32	quartz::com_get_filter_graph	return cached IGraphBuilder with AddRef
+IAMMultiMediaStream	0x38	GetFilter	1	u32	quartz::com_zero_out1_ok	zero filter out param; S_OK
+IAMMultiMediaStream	0x3C	AddMediaStream	4	u32	quartz::com_IAMMultiMediaStream_AddMediaStream	zero optional ppNewStream; S_OK
+IAMMultiMediaStream	0x40	OpenFile	2	u32	quartz::com_shape_ok_2	shape S_OK
+IAMMultiMediaStream	0x44	OpenMoniker	3	u32	quartz::com_shape_ok_3	shape S_OK
+IAMMultiMediaStream	0x48	Render	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMultiMediaStream	0x00	QueryInterface	2	u32	quartz::com_stream_child_QueryInterface	accepts IUnknown/IMultiMediaStream/IGraphBuilder
+IMultiMediaStream	0x04	AddRef	0	u32	quartz::com_AddRef	IUnknown AddRef
+IMultiMediaStream	0x08	Release	0	u32	quartz::com_Release	IUnknown Release
+IMultiMediaStream	0x0C	GetInformation	2	u32	quartz::com_zero_out2_ok	zero two out params; S_OK
+IMultiMediaStream	0x10	GetMediaStream	2	u32	quartz::com_IMultiMediaStream_GetMediaStream	return self with AddRef
+IMultiMediaStream	0x14	EnumMediaStreams	2	u32	quartz::com_stream_EnumMediaStreams	zero out param; S_FALSE (1)
+IMultiMediaStream	0x18	GetState	1	u32	quartz::com_zero_out1_ok	zero state; S_OK
+IMultiMediaStream	0x1C	SetState	1	u32	quartz::com_shape_ok_1	shape S_OK
+IMultiMediaStream	0x20	GetTime	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMultiMediaStream	0x24	GetDuration	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
+IMultiMediaStream	0x28	Seek	2	u32	quartz::com_shape_ok_2	shape S_OK
+IMultiMediaStream	0x2C	GetEndOfStreamEventHandle	1	u32	quartz::com_zero_out1_ok	write NULL; S_OK

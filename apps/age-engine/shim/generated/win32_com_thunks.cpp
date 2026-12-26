@@ -15,6 +15,298 @@
 namespace age::generated::com {
 namespace {
 
+std::uint32_t com_method_IAMMultiMediaStream_AddMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_IAMMultiMediaStream_AddMediaStream(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_EnumMediaStreams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_stream_EnumMediaStreams(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetEndOfStreamEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetFilter(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_get_filter_graph(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetInformation(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IAMMultiMediaStream_GetMediaStream(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_GetTime(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_Initialize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_OpenFile(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_OpenMoniker(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_stream_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_Render(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_Seek(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IAMMultiMediaStream_SetState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicAudio_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicAudio_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IBasicAudio_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IBasicAudio_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicAudio_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IBasicAudio_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IBasicAudio_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicAudio_get_Balance(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicAudio_get_Volume(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicAudio_put_Balance(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicAudio_put_Volume(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_GetCurrentImage(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IBasicVideo_GetDestinationPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IBasicVideo_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IBasicVideo_GetSourcePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IBasicVideo_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IBasicVideo_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_GetVideoPaletteEntries(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IBasicVideo_GetVideoSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IBasicVideo_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IBasicVideo_IsUsingDefaultDestination(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_IsUsingDefaultSource(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IBasicVideo_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_SetDefaultDestinationPosition(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_SetDefaultSourcePosition(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IBasicVideo_SetDestinationPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IBasicVideo_SetSourcePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IBasicVideo_get_AvgTimePerFrame(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_BitErrorRate(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_BitRate(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_DestinationHeight(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_DestinationLeft(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_DestinationTop(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_DestinationWidth(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_Height(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_SourceHeight(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_SourceLeft(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_SourceTop(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_SourceWidth(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_VideoHeight(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_VideoWidth(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_get_Width(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_DestinationHeight(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_DestinationLeft(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_DestinationTop(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_DestinationWidth(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_Height(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_SourceHeight(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_SourceLeft(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_SourceTop(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_SourceWidth(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IBasicVideo_put_Width(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
 std::uint32_t com_method_ID3DXEffect_AddRef(std::uint32_t self) {
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
@@ -2024,6 +2316,402 @@ std::uint32_t com_method_IDirectSoundNotify_SetNotificationPositions(std::uint32
     return ::age::runtime::win32::dsound::com_IDirectSoundNotify_SetNotificationPositions(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
+std::uint32_t com_method_IGraphBuilder_Abort(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IGraphBuilder_AddFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_AddFilter(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IGraphBuilder_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IGraphBuilder_AddSourceFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_AddSourceFilter(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IGraphBuilder_Connect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IGraphBuilder_ConnectDirect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IGraphBuilder_Disconnect(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_EnumFilters(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_EnumFilters(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_FindFilterByName(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_FindFilterByName(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IGraphBuilder_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IGraphBuilder_Reconnect(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IGraphBuilder_RemoveFilter(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_Render(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_Render(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_RenderFile(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IGraphBuilder_RenderFile(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IGraphBuilder_SetDefaultSyncSource(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IGraphBuilder_SetLogFile(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IGraphBuilder_ShouldOperationContinue(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaControl_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaControl_AddSourceFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IMediaControl_AddSourceFilter(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaControl_GetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_get_filter_graph(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaControl_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IMediaControl_GetState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IMediaControl_GetState(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaControl_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IMediaControl_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaControl_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IMediaControl_Pause(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_IMediaControl_Pause(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaControl_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaControl_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaControl_RenderFile(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaControl_Run(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_IMediaControl_Run(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaControl_SetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaControl_Stop(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_IMediaControl_Stop(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaEvent_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaEvent_CancelDefaultHandling(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_FreeEventParams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IMediaEvent_GetEvent(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_IMediaEvent_GetEvent(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IMediaEvent_GetEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IMediaEvent_GetNotifyFlags(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IMediaEvent_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IMediaEvent_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaEvent_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaEvent_RestoreDefaultHandling(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_SetNotifyFlags(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaEvent_SetNotifyWindow(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IMediaEvent_WaitForCompletion(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IMediaEvent_WaitForCompletion(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaPosition_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaPosition_CanSeekBackward(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_CanSeekForward(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IMediaPosition_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IMediaPosition_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IMediaPosition_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaPosition_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaPosition_get_CurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_get_Duration(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_get_PrerollTime(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_get_Rate(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_double_one_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_get_StopTime(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaPosition_put_CurrentPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaPosition_put_PrerollTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaPosition_put_Rate(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaPosition_put_StopTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSeeking_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSeeking_CheckCapabilities(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_ConvertTimeFormat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IMediaSeeking_ConvertTimeFormat(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetAvailable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_u64_2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetCapabilities(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetCurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_u64_2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetPreroll(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetRate(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_double_one_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetStopPosition(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_GetTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_IsFormatSupported(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_IsUsingTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSeeking_QueryPreferredFormat(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSeeking_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSeeking_SetPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IMediaSeeking_SetRate(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSeeking_SetTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMultiMediaStream_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMultiMediaStream_EnumMediaStreams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_stream_EnumMediaStreams(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetEndOfStreamEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetInformation(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_IMultiMediaStream_GetMediaStream(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMultiMediaStream_GetTime(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMultiMediaStream_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_stream_child_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMultiMediaStream_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMultiMediaStream_Seek(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMultiMediaStream_SetState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
 std::uint32_t com_method_IUnknown_AddRef(std::uint32_t self) {
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
@@ -2036,6 +2724,190 @@ std::uint32_t com_method_IUnknown_Release(std::uint32_t self) {
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
+std::uint32_t com_method_IVideoWindow_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IVideoWindow_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IVideoWindow_GetMaxIdealImageSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IVideoWindow_GetMinIdealImageSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IVideoWindow_GetRestorePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IVideoWindow_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IVideoWindow_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_GetWindowPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IVideoWindow_HideCursor(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
+}
+
+std::uint32_t com_method_IVideoWindow_IsCursorHidden(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_NotifyOwnerMessage(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IVideoWindow_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IVideoWindow_Release(std::uint32_t self) {
+    return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IVideoWindow_SetWindowForeground(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_SetWindowPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IVideoWindow_get_AutoShow(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_BackgroundPalette(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_BorderColor(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Caption(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_FullScreenMode(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Height(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Left(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_MessageDrain(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Owner(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Top(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Visible(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_Width(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_WindowState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_WindowStyle(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_get_WindowStyleEx(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_AutoShow(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_BackgroundPalette(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_BorderColor(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Caption(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_FullScreenMode(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Height(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Left(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_MessageDrain(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Owner(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Top(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Visible(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_Width(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_WindowState(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_WindowStyle(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IVideoWindow_put_WindowStyleEx(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
 }  // namespace
 
 }  // namespace age::generated::com
@@ -2043,6 +2915,79 @@ std::uint32_t com_method_IUnknown_Release(std::uint32_t self) {
 namespace age::runtime::dynamic_dispatch {
 
 const DynamicShimEntry kComShimEntries[] = {
+    {"IAMMultiMediaStream", "AddMediaStream", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_AddMediaStream), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IAMMultiMediaStream", "EnumMediaStreams", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_EnumMediaStreams), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetDuration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetDuration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetEndOfStreamEventHandle", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetEndOfStreamEventHandle), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetFilter", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetFilter), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetFilterGraph", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetFilterGraph), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetInformation", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetInformation), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetMediaStream", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetMediaStream), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "GetTime", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_GetTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "Initialize", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_Initialize), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "OpenFile", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_OpenFile), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "OpenMoniker", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_OpenMoniker), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IAMMultiMediaStream", "Render", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_Render), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "Seek", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_Seek), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IAMMultiMediaStream", "SetState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IAMMultiMediaStream_SetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicAudio", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicAudio", "get_Balance", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_get_Balance), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "get_Volume", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_get_Volume), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "put_Balance", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_put_Balance), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicAudio", "put_Volume", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicAudio_put_Volume), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "GetCurrentImage", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetCurrentImage), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetDestinationPosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetDestinationPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetSourcePosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetSourcePosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetVideoPaletteEntries", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetVideoPaletteEntries), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "GetVideoSize", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_GetVideoSize), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "IsUsingDefaultDestination", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_IsUsingDefaultDestination), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "IsUsingDefaultSource", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_IsUsingDefaultSource), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "SetDefaultDestinationPosition", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_SetDefaultDestinationPosition), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "SetDefaultSourcePosition", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_SetDefaultSourcePosition), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IBasicVideo", "SetDestinationPosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_SetDestinationPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "SetSourcePosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_SetSourcePosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_AvgTimePerFrame", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_AvgTimePerFrame), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_BitErrorRate", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_BitErrorRate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_BitRate", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_BitRate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_DestinationHeight", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_DestinationHeight), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_DestinationLeft", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_DestinationLeft), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_DestinationTop", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_DestinationTop), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_DestinationWidth", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_DestinationWidth), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_Height", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_Height), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_SourceHeight", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_SourceHeight), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_SourceLeft", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_SourceLeft), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_SourceTop", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_SourceTop), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_SourceWidth", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_SourceWidth), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_VideoHeight", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_VideoHeight), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_VideoWidth", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_VideoWidth), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "get_Width", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_get_Width), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_DestinationHeight", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_DestinationHeight), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_DestinationLeft", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_DestinationLeft), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_DestinationTop", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_DestinationTop), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_DestinationWidth", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_DestinationWidth), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_Height", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_Height), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_SourceHeight", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_SourceHeight), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_SourceLeft", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_SourceLeft), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_SourceTop", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_SourceTop), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_SourceWidth", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_SourceWidth), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IBasicVideo", "put_Width", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IBasicVideo_put_Width), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXEffect", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXEffect", "Begin", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_Begin), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"ID3DXEffect", "BeginPass", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_BeginPass), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
@@ -2429,9 +3374,154 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IDirectSoundNotify", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IDirectSoundNotify", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IDirectSoundNotify", "SetNotificationPositions", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSoundNotify_SetNotificationPositions), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Abort", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Abort), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IGraphBuilder", "AddFilter", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_AddFilter), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IGraphBuilder", "AddSourceFilter", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_AddSourceFilter), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Connect", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Connect), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "ConnectDirect", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_ConnectDirect), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Disconnect", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Disconnect), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "EnumFilters", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_EnumFilters), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "FindFilterByName", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_FindFilterByName), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Reconnect", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Reconnect), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IGraphBuilder", "RemoveFilter", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_RemoveFilter), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "Render", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_Render), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "RenderFile", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_RenderFile), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "SetDefaultSyncSource", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_SetDefaultSyncSource), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IGraphBuilder", "SetLogFile", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_SetLogFile), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IGraphBuilder", "ShouldOperationContinue", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IGraphBuilder_ShouldOperationContinue), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaControl", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaControl", "AddSourceFilter", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_AddSourceFilter), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "GetFilterGraph", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_GetFilterGraph), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "GetState", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_GetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "Pause", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_Pause), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaControl", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaControl", "RenderFile", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_RenderFile), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "Run", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_Run), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaControl", "SetFilterGraph", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_SetFilterGraph), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaControl", "Stop", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaControl_Stop), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaEvent", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaEvent", "CancelDefaultHandling", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_CancelDefaultHandling), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "FreeEventParams", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_FreeEventParams), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetEvent", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetEvent), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetEventHandle", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetEventHandle), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetNotifyFlags", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetNotifyFlags), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaEvent", "RestoreDefaultHandling", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_RestoreDefaultHandling), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "SetNotifyFlags", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_SetNotifyFlags), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "SetNotifyWindow", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_SetNotifyWindow), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaEvent", "WaitForCompletion", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaEvent_WaitForCompletion), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaPosition", "CanSeekBackward", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_CanSeekBackward), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "CanSeekForward", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_CanSeekForward), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaPosition", "get_CurrentPosition", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_get_CurrentPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "get_Duration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_get_Duration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "get_PrerollTime", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_get_PrerollTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "get_Rate", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_get_Rate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "get_StopTime", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_get_StopTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "put_CurrentPosition", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_CurrentPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "put_PrerollTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_PrerollTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "put_Rate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_Rate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaPosition", "put_StopTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_StopTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSeeking", "CheckCapabilities", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_CheckCapabilities), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "ConvertTimeFormat", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_ConvertTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetAvailable", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetAvailable), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetCapabilities", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetCapabilities), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetCurrentPosition", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetCurrentPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetDuration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetDuration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetPositions", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetPositions), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetPreroll", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetPreroll), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetRate", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetRate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetStopPosition", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetStopPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "GetTimeFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_GetTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "IsFormatSupported", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_IsFormatSupported), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "IsUsingTimeFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_IsUsingTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "QueryPreferredFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_QueryPreferredFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSeeking", "SetPositions", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetPositions), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "SetRate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetRate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSeeking", "SetTimeFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMultiMediaStream", "EnumMediaStreams", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_EnumMediaStreams), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetDuration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetDuration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetEndOfStreamEventHandle", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetEndOfStreamEventHandle), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetInformation", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetInformation), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetMediaStream", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetMediaStream), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "GetTime", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMultiMediaStream", "Seek", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_Seek), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMultiMediaStream", "SetState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_SetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IUnknown", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IVideoWindow", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IVideoWindow", "GetIDsOfNames", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetIDsOfNames), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetMaxIdealImageSize", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetMaxIdealImageSize), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetMinIdealImageSize", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetMinIdealImageSize), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetRestorePosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetRestorePosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetTypeInfo", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetTypeInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetTypeInfoCount", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetTypeInfoCount), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "GetWindowPosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_GetWindowPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "HideCursor", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_HideCursor), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "Invoke", 9u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_Invoke), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "IsCursorHidden", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_IsCursorHidden), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "NotifyOwnerMessage", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_NotifyOwnerMessage), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IVideoWindow", "SetWindowForeground", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_SetWindowForeground), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "SetWindowPosition", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_SetWindowPosition), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_AutoShow", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_AutoShow), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_BackgroundPalette", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_BackgroundPalette), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_BorderColor", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_BorderColor), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Caption", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Caption), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_FullScreenMode", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_FullScreenMode), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Height", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Height), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Left", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Left), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_MessageDrain", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_MessageDrain), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Owner", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Owner), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Top", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Top), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Visible", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Visible), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_Width", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_Width), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_WindowState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_WindowState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_WindowStyle", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_WindowStyle), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "get_WindowStyleEx", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_get_WindowStyleEx), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_AutoShow", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_AutoShow), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_BackgroundPalette", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_BackgroundPalette), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_BorderColor", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_BorderColor), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Caption", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Caption), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_FullScreenMode", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_FullScreenMode), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Height", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Height), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Left", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Left), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_MessageDrain", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_MessageDrain), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Owner", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Owner), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Top", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Top), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Visible", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Visible), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_Width", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_Width), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_WindowState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_WindowState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_WindowStyle", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_WindowStyle), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IVideoWindow", "put_WindowStyleEx", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IVideoWindow_put_WindowStyleEx), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
 };
 const std::size_t kComShimEntryCount = sizeof(kComShimEntries) / sizeof(kComShimEntries[0]);
 
@@ -2439,443 +3529,694 @@ const std::size_t kComShimEntryCount = sizeof(kComShimEntries) / sizeof(kComShim
 
 namespace age::generated::com {
 
-const ::age::runtime::ComVtableSlot kComVtable_ID3DXEffect[] = {
+const ::age::runtime::ComVtableSlot kComVtable_IAMMultiMediaStream[] = {
     {0x00u, 0x7E9000E0u},
-    {0x04u, 0x7E900000u},
+    {0x04u, 0x7E900010u},
     {0x08u, 0x7E9000F0u},
     {0x0Cu, 0x7E900070u},
-    {0x10u, 0x7E900190u},
-    {0x14u, 0x7E900220u},
-    {0x18u, 0x7E900230u},
-    {0x1Cu, 0x7E900240u},
-    {0x20u, 0x7E900250u},
-    {0x24u, 0x7E900090u},
-    {0x28u, 0x7E900260u},
-    {0x2Cu, 0x7E900270u},
-    {0x30u, 0x7E900280u},
-    {0x34u, 0x7E9000A0u},
-    {0x38u, 0x7E900290u},
-    {0x3Cu, 0x7E9002A0u},
-    {0x40u, 0x7E9002B0u},
-    {0x44u, 0x7E9002C0u},
-    {0x48u, 0x7E9002D0u},
-    {0x4Cu, 0x7E9002E0u},
-    {0x50u, 0x7E900160u},
-    {0x54u, 0x7E9000B0u},
-    {0x58u, 0x7E900100u},
-    {0x5Cu, 0x7E9002F0u},
-    {0x60u, 0x7E900300u},
-    {0x64u, 0x7E900310u},
-    {0x68u, 0x7E900120u},
-    {0x6Cu, 0x7E900320u},
-    {0x70u, 0x7E900330u},
-    {0x74u, 0x7E900340u},
-    {0x78u, 0x7E900110u},
-    {0x7Cu, 0x7E900350u},
-    {0x80u, 0x7E900360u},
-    {0x84u, 0x7E900370u},
-    {0x88u, 0x7E900170u},
-    {0x8Cu, 0x7E900380u},
-    {0x90u, 0x7E900390u},
-    {0x94u, 0x7E9003A0u},
-    {0x98u, 0x7E900130u},
-    {0x9Cu, 0x7E9003B0u},
-    {0xA0u, 0x7E9003C0u},
-    {0xA4u, 0x7E9003D0u},
-    {0xA8u, 0x7E9003E0u},
-    {0xACu, 0x7E9003F0u},
-    {0xB0u, 0x7E900400u},
-    {0xB4u, 0x7E900410u},
-    {0xB8u, 0x7E900420u},
-    {0xBCu, 0x7E900430u},
-    {0xC0u, 0x7E900440u},
-    {0xC4u, 0x7E900450u},
-    {0xC8u, 0x7E900460u},
-    {0xCCu, 0x7E900470u},
-    {0xD0u, 0x7E900150u},
-    {0xD4u, 0x7E900480u},
-    {0xD8u, 0x7E900490u},
-    {0xDCu, 0x7E9004A0u},
-    {0xE0u, 0x7E9004B0u},
-    {0xE4u, 0x7E9004C0u},
-    {0xE8u, 0x7E900140u},
-    {0xECu, 0x7E900060u},
-    {0xF0u, 0x7E900180u},
-    {0xF4u, 0x7E9004D0u},
-    {0xF8u, 0x7E9004E0u},
-    {0xFCu, 0x7E900010u},
-    {0x100u, 0x7E900020u},
-    {0x104u, 0x7E900030u},
-    {0x108u, 0x7E900050u},
-    {0x10Cu, 0x7E900040u},
-    {0x110u, 0x7E900080u},
-    {0x114u, 0x7E9000C0u},
-    {0x118u, 0x7E9000D0u},
-    {0x11Cu, 0x7E9001A0u},
-    {0x120u, 0x7E9001B0u},
-    {0x124u, 0x7E9001C0u},
-    {0x128u, 0x7E9001D0u},
-    {0x12Cu, 0x7E9001E0u},
-    {0x130u, 0x7E9001F0u},
-    {0x134u, 0x7E900200u},
-    {0x138u, 0x7E900210u},
+    {0x10u, 0x7E900080u},
+    {0x14u, 0x7E900020u},
+    {0x18u, 0x7E900090u},
+    {0x1Cu, 0x7E900120u},
+    {0x20u, 0x7E9000A0u},
+    {0x24u, 0x7E900030u},
+    {0x28u, 0x7E900110u},
+    {0x2Cu, 0x7E900040u},
+    {0x30u, 0x7E9000B0u},
+    {0x34u, 0x7E900060u},
+    {0x38u, 0x7E900050u},
+    {0x3Cu, 0x7E900000u},
+    {0x40u, 0x7E9000C0u},
+    {0x44u, 0x7E9000D0u},
+    {0x48u, 0x7E900100u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IBasicAudio[] = {
+    {0x00u, 0x7E900180u},
+    {0x04u, 0x7E900130u},
+    {0x08u, 0x7E900190u},
+    {0x0Cu, 0x7E900160u},
+    {0x10u, 0x7E900150u},
+    {0x14u, 0x7E900140u},
+    {0x18u, 0x7E900170u},
+    {0x1Cu, 0x7E9001D0u},
+    {0x20u, 0x7E9001B0u},
+    {0x24u, 0x7E9001C0u},
+    {0x28u, 0x7E9001A0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IBasicVideo[] = {
+    {0x00u, 0x7E9002A0u},
+    {0x04u, 0x7E9001E0u},
+    {0x08u, 0x7E9002B0u},
+    {0x0Cu, 0x7E900240u},
+    {0x10u, 0x7E900230u},
+    {0x14u, 0x7E900210u},
+    {0x18u, 0x7E900270u},
+    {0x1Cu, 0x7E900300u},
+    {0x20u, 0x7E900320u},
+    {0x24u, 0x7E900310u},
+    {0x28u, 0x7E9003D0u},
+    {0x2Cu, 0x7E9003C0u},
+    {0x30u, 0x7E900450u},
+    {0x34u, 0x7E900390u},
+    {0x38u, 0x7E900470u},
+    {0x3Cu, 0x7E9003B0u},
+    {0x40u, 0x7E900460u},
+    {0x44u, 0x7E9003A0u},
+    {0x48u, 0x7E900440u},
+    {0x4Cu, 0x7E900380u},
+    {0x50u, 0x7E900400u},
+    {0x54u, 0x7E900340u},
+    {0x58u, 0x7E900420u},
+    {0x5Cu, 0x7E900360u},
+    {0x60u, 0x7E900410u},
+    {0x64u, 0x7E900350u},
+    {0x68u, 0x7E9003F0u},
+    {0x6Cu, 0x7E900330u},
+    {0x70u, 0x7E9002F0u},
+    {0x74u, 0x7E900220u},
+    {0x78u, 0x7E9002E0u},
+    {0x7Cu, 0x7E900200u},
+    {0x80u, 0x7E900480u},
+    {0x84u, 0x7E9003E0u},
+    {0x88u, 0x7E900430u},
+    {0x8Cu, 0x7E900370u},
+    {0x90u, 0x7E9002D0u},
+    {0x94u, 0x7E9002C0u},
+    {0x98u, 0x7E900260u},
+    {0x9Cu, 0x7E900250u},
+    {0xA0u, 0x7E9001F0u},
+    {0xA4u, 0x7E900290u},
+    {0xA8u, 0x7E900280u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_ID3DXEffect[] = {
+    {0x00u, 0x7E900570u},
+    {0x04u, 0x7E900490u},
+    {0x08u, 0x7E900580u},
+    {0x0Cu, 0x7E900500u},
+    {0x10u, 0x7E900620u},
+    {0x14u, 0x7E9006B0u},
+    {0x18u, 0x7E9006C0u},
+    {0x1Cu, 0x7E9006D0u},
+    {0x20u, 0x7E9006E0u},
+    {0x24u, 0x7E900520u},
+    {0x28u, 0x7E9006F0u},
+    {0x2Cu, 0x7E900700u},
+    {0x30u, 0x7E900710u},
+    {0x34u, 0x7E900530u},
+    {0x38u, 0x7E900720u},
+    {0x3Cu, 0x7E900730u},
+    {0x40u, 0x7E900740u},
+    {0x44u, 0x7E900750u},
+    {0x48u, 0x7E900760u},
+    {0x4Cu, 0x7E900770u},
+    {0x50u, 0x7E9005F0u},
+    {0x54u, 0x7E900540u},
+    {0x58u, 0x7E900590u},
+    {0x5Cu, 0x7E900780u},
+    {0x60u, 0x7E900790u},
+    {0x64u, 0x7E9007A0u},
+    {0x68u, 0x7E9005B0u},
+    {0x6Cu, 0x7E9007B0u},
+    {0x70u, 0x7E9007C0u},
+    {0x74u, 0x7E9007D0u},
+    {0x78u, 0x7E9005A0u},
+    {0x7Cu, 0x7E9007E0u},
+    {0x80u, 0x7E9007F0u},
+    {0x84u, 0x7E900800u},
+    {0x88u, 0x7E900600u},
+    {0x8Cu, 0x7E900810u},
+    {0x90u, 0x7E900820u},
+    {0x94u, 0x7E900830u},
+    {0x98u, 0x7E9005C0u},
+    {0x9Cu, 0x7E900840u},
+    {0xA0u, 0x7E900850u},
+    {0xA4u, 0x7E900860u},
+    {0xA8u, 0x7E900870u},
+    {0xACu, 0x7E900880u},
+    {0xB0u, 0x7E900890u},
+    {0xB4u, 0x7E9008A0u},
+    {0xB8u, 0x7E9008B0u},
+    {0xBCu, 0x7E9008C0u},
+    {0xC0u, 0x7E9008D0u},
+    {0xC4u, 0x7E9008E0u},
+    {0xC8u, 0x7E9008F0u},
+    {0xCCu, 0x7E900900u},
+    {0xD0u, 0x7E9005E0u},
+    {0xD4u, 0x7E900910u},
+    {0xD8u, 0x7E900920u},
+    {0xDCu, 0x7E900930u},
+    {0xE0u, 0x7E900940u},
+    {0xE4u, 0x7E900950u},
+    {0xE8u, 0x7E9005D0u},
+    {0xECu, 0x7E9004F0u},
+    {0xF0u, 0x7E900610u},
+    {0xF4u, 0x7E900960u},
+    {0xF8u, 0x7E900970u},
+    {0xFCu, 0x7E9004A0u},
+    {0x100u, 0x7E9004B0u},
+    {0x104u, 0x7E9004C0u},
+    {0x108u, 0x7E9004E0u},
+    {0x10Cu, 0x7E9004D0u},
+    {0x110u, 0x7E900510u},
+    {0x114u, 0x7E900550u},
+    {0x118u, 0x7E900560u},
+    {0x11Cu, 0x7E900630u},
+    {0x120u, 0x7E900640u},
+    {0x124u, 0x7E900650u},
+    {0x128u, 0x7E900660u},
+    {0x12Cu, 0x7E900670u},
+    {0x130u, 0x7E900680u},
+    {0x134u, 0x7E900690u},
+    {0x138u, 0x7E9006A0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXMesh[] = {
-    {0x00u, 0x7E9005E0u},
-    {0x04u, 0x7E9004F0u},
-    {0x08u, 0x7E9005F0u},
-    {0x0Cu, 0x7E900640u},
-    {0x10u, 0x7E900570u},
-    {0x14u, 0x7E900580u},
-    {0x18u, 0x7E900540u},
-    {0x1Cu, 0x7E900520u},
-    {0x20u, 0x7E900560u},
-    {0x24u, 0x7E900590u},
-    {0x28u, 0x7E900530u},
-    {0x2Cu, 0x7E900500u},
-    {0x30u, 0x7E900650u},
-    {0x34u, 0x7E9005A0u},
-    {0x38u, 0x7E900550u},
-    {0x3Cu, 0x7E9005D0u},
-    {0x40u, 0x7E900630u},
-    {0x44u, 0x7E9005C0u},
-    {0x48u, 0x7E900620u},
-    {0x4Cu, 0x7E900510u},
-    {0x50u, 0x7E900660u},
-    {0x54u, 0x7E900670u},
-    {0x58u, 0x7E900680u},
-    {0x5Cu, 0x7E900690u},
-    {0x60u, 0x7E9005B0u},
-    {0x64u, 0x7E900610u},
-    {0x68u, 0x7E9006A0u},
-    {0x6Cu, 0x7E9006B0u},
-    {0x70u, 0x7E900600u},
+    {0x00u, 0x7E900A70u},
+    {0x04u, 0x7E900980u},
+    {0x08u, 0x7E900A80u},
+    {0x0Cu, 0x7E900AD0u},
+    {0x10u, 0x7E900A00u},
+    {0x14u, 0x7E900A10u},
+    {0x18u, 0x7E9009D0u},
+    {0x1Cu, 0x7E9009B0u},
+    {0x20u, 0x7E9009F0u},
+    {0x24u, 0x7E900A20u},
+    {0x28u, 0x7E9009C0u},
+    {0x2Cu, 0x7E900990u},
+    {0x30u, 0x7E900AE0u},
+    {0x34u, 0x7E900A30u},
+    {0x38u, 0x7E9009E0u},
+    {0x3Cu, 0x7E900A60u},
+    {0x40u, 0x7E900AC0u},
+    {0x44u, 0x7E900A50u},
+    {0x48u, 0x7E900AB0u},
+    {0x4Cu, 0x7E9009A0u},
+    {0x50u, 0x7E900AF0u},
+    {0x54u, 0x7E900B00u},
+    {0x58u, 0x7E900B10u},
+    {0x5Cu, 0x7E900B20u},
+    {0x60u, 0x7E900A40u},
+    {0x64u, 0x7E900AA0u},
+    {0x68u, 0x7E900B30u},
+    {0x6Cu, 0x7E900B40u},
+    {0x70u, 0x7E900A90u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXSprite[] = {
-    {0x00u, 0x7E900750u},
-    {0x04u, 0x7E9006C0u},
-    {0x08u, 0x7E900760u},
-    {0x0Cu, 0x7E900710u},
-    {0x10u, 0x7E900720u},
-    {0x14u, 0x7E900770u},
-    {0x18u, 0x7E900780u},
-    {0x1Cu, 0x7E900790u},
-    {0x20u, 0x7E9006D0u},
-    {0x24u, 0x7E9006E0u},
-    {0x28u, 0x7E900700u},
-    {0x2Cu, 0x7E9006F0u},
-    {0x30u, 0x7E900730u},
-    {0x34u, 0x7E900740u},
+    {0x00u, 0x7E900BE0u},
+    {0x04u, 0x7E900B50u},
+    {0x08u, 0x7E900BF0u},
+    {0x0Cu, 0x7E900BA0u},
+    {0x10u, 0x7E900BB0u},
+    {0x14u, 0x7E900C00u},
+    {0x18u, 0x7E900C10u},
+    {0x1Cu, 0x7E900C20u},
+    {0x20u, 0x7E900B60u},
+    {0x24u, 0x7E900B70u},
+    {0x28u, 0x7E900B90u},
+    {0x2Cu, 0x7E900B80u},
+    {0x30u, 0x7E900BC0u},
+    {0x34u, 0x7E900BD0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3D9[] = {
-    {0x00u, 0x7E900880u},
-    {0x04u, 0x7E9007A0u},
-    {0x08u, 0x7E900890u},
-    {0x0Cu, 0x7E9008A0u},
-    {0x10u, 0x7E900820u},
-    {0x14u, 0x7E900840u},
-    {0x18u, 0x7E900850u},
-    {0x1Cu, 0x7E900810u},
-    {0x20u, 0x7E900830u},
-    {0x24u, 0x7E9007F0u},
-    {0x28u, 0x7E9007C0u},
-    {0x2Cu, 0x7E9007E0u},
-    {0x30u, 0x7E9007B0u},
-    {0x34u, 0x7E9007D0u},
-    {0x38u, 0x7E900870u},
-    {0x3Cu, 0x7E900860u},
-    {0x40u, 0x7E900800u},
+    {0x00u, 0x7E900D10u},
+    {0x04u, 0x7E900C30u},
+    {0x08u, 0x7E900D20u},
+    {0x0Cu, 0x7E900D30u},
+    {0x10u, 0x7E900CB0u},
+    {0x14u, 0x7E900CD0u},
+    {0x18u, 0x7E900CE0u},
+    {0x1Cu, 0x7E900CA0u},
+    {0x20u, 0x7E900CC0u},
+    {0x24u, 0x7E900C80u},
+    {0x28u, 0x7E900C50u},
+    {0x2Cu, 0x7E900C70u},
+    {0x30u, 0x7E900C40u},
+    {0x34u, 0x7E900C60u},
+    {0x38u, 0x7E900D00u},
+    {0x3Cu, 0x7E900CF0u},
+    {0x40u, 0x7E900C90u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DDevice9[] = {
-    {0x00u, 0x7E900B80u},
-    {0x04u, 0x7E9008B0u},
-    {0x08u, 0x7E900B90u},
-    {0x0Cu, 0x7E900CD0u},
-    {0x10u, 0x7E9009C0u},
-    {0x14u, 0x7E900D60u},
-    {0x18u, 0x7E900A10u},
-    {0x1Cu, 0x7E900A00u},
-    {0x20u, 0x7E900A20u},
-    {0x24u, 0x7E9009E0u},
-    {0x28u, 0x7E900F10u},
-    {0x2Cu, 0x7E900F20u},
-    {0x30u, 0x7E900F30u},
-    {0x34u, 0x7E900F40u},
-    {0x38u, 0x7E900AF0u},
-    {0x3Cu, 0x7E900F50u},
-    {0x40u, 0x7E900BA0u},
-    {0x44u, 0x7E900B70u},
-    {0x48u, 0x7E9009D0u},
-    {0x4Cu, 0x7E900F60u},
-    {0x50u, 0x7E900BC0u},
-    {0x54u, 0x7E900F70u},
-    {0x58u, 0x7E900F80u},
-    {0x5Cu, 0x7E900940u},
-    {0x60u, 0x7E900F90u},
-    {0x64u, 0x7E900FA0u},
-    {0x68u, 0x7E900950u},
-    {0x6Cu, 0x7E900900u},
-    {0x70u, 0x7E900920u},
-    {0x74u, 0x7E9008F0u},
-    {0x78u, 0x7E900CE0u},
-    {0x7Cu, 0x7E900CF0u},
-    {0x80u, 0x7E900AA0u},
-    {0x84u, 0x7E900FB0u},
-    {0x88u, 0x7E900CC0u},
-    {0x8Cu, 0x7E9008E0u},
-    {0x90u, 0x7E900910u},
-    {0x94u, 0x7E900C20u},
-    {0x98u, 0x7E900A90u},
-    {0x9Cu, 0x7E900BB0u},
-    {0xA0u, 0x7E9009F0u},
-    {0xA4u, 0x7E9008C0u},
-    {0xA8u, 0x7E9009B0u},
-    {0xACu, 0x7E9008D0u},
-    {0xB0u, 0x7E900C90u},
-    {0xB4u, 0x7E900B20u},
-    {0xB8u, 0x7E900B60u},
-    {0xBCu, 0x7E900CB0u},
-    {0xC0u, 0x7E900B40u},
-    {0xC4u, 0x7E900C00u},
-    {0xC8u, 0x7E900A70u},
-    {0xCCu, 0x7E900BF0u},
-    {0xD0u, 0x7E900A50u},
-    {0xD4u, 0x7E900B50u},
-    {0xD8u, 0x7E900A60u},
-    {0xDCu, 0x7E900FC0u},
-    {0xE0u, 0x7E900FD0u},
-    {0xE4u, 0x7E900C10u},
-    {0xE8u, 0x7E900A80u},
-    {0xECu, 0x7E900930u},
-    {0xF0u, 0x7E900FE0u},
-    {0xF4u, 0x7E900FF0u},
-    {0xF8u, 0x7E901000u},
-    {0xFCu, 0x7E901010u},
-    {0x100u, 0x7E900B00u},
-    {0x104u, 0x7E900C70u},
-    {0x108u, 0x7E900B10u},
-    {0x10Cu, 0x7E900C80u},
-    {0x110u, 0x7E900AB0u},
-    {0x114u, 0x7E900C30u},
-    {0x118u, 0x7E900D00u},
-    {0x11Cu, 0x7E900D10u},
-    {0x120u, 0x7E900D20u},
-    {0x124u, 0x7E900D30u},
-    {0x128u, 0x7E900D40u},
-    {0x12Cu, 0x7E900C40u},
-    {0x130u, 0x7E900AC0u},
-    {0x134u, 0x7E900C50u},
-    {0x138u, 0x7E900AD0u},
-    {0x13Cu, 0x7E900D50u},
-    {0x140u, 0x7E900D70u},
-    {0x144u, 0x7E900990u},
-    {0x148u, 0x7E900970u},
-    {0x14Cu, 0x7E9009A0u},
-    {0x150u, 0x7E900980u},
-    {0x154u, 0x7E900D80u},
-    {0x158u, 0x7E900960u},
-    {0x15Cu, 0x7E900CA0u},
-    {0x160u, 0x7E900B30u},
-    {0x164u, 0x7E900BD0u},
-    {0x168u, 0x7E900A30u},
-    {0x16Cu, 0x7E900D90u},
-    {0x170u, 0x7E900DA0u},
-    {0x174u, 0x7E900DB0u},
-    {0x178u, 0x7E900DC0u},
-    {0x17Cu, 0x7E900DD0u},
-    {0x180u, 0x7E900DE0u},
-    {0x184u, 0x7E900DF0u},
-    {0x188u, 0x7E900E00u},
-    {0x18Cu, 0x7E900E10u},
-    {0x190u, 0x7E900C60u},
-    {0x194u, 0x7E900AE0u},
-    {0x198u, 0x7E900E20u},
-    {0x19Cu, 0x7E900E30u},
-    {0x1A0u, 0x7E900BE0u},
-    {0x1A4u, 0x7E900A40u},
-    {0x1A8u, 0x7E900E40u},
-    {0x1ACu, 0x7E900E50u},
-    {0x1B0u, 0x7E900E60u},
-    {0x1B4u, 0x7E900E70u},
-    {0x1B8u, 0x7E900E80u},
-    {0x1BCu, 0x7E900E90u},
-    {0x1C0u, 0x7E900EA0u},
-    {0x1C4u, 0x7E900EB0u},
-    {0x1C8u, 0x7E900EC0u},
-    {0x1CCu, 0x7E900ED0u},
-    {0x1D0u, 0x7E900EE0u},
-    {0x1D4u, 0x7E900EF0u},
-    {0x1D8u, 0x7E900F00u},
+    {0x00u, 0x7E901010u},
+    {0x04u, 0x7E900D40u},
+    {0x08u, 0x7E901020u},
+    {0x0Cu, 0x7E901160u},
+    {0x10u, 0x7E900E50u},
+    {0x14u, 0x7E9011F0u},
+    {0x18u, 0x7E900EA0u},
+    {0x1Cu, 0x7E900E90u},
+    {0x20u, 0x7E900EB0u},
+    {0x24u, 0x7E900E70u},
+    {0x28u, 0x7E9013A0u},
+    {0x2Cu, 0x7E9013B0u},
+    {0x30u, 0x7E9013C0u},
+    {0x34u, 0x7E9013D0u},
+    {0x38u, 0x7E900F80u},
+    {0x3Cu, 0x7E9013E0u},
+    {0x40u, 0x7E901030u},
+    {0x44u, 0x7E901000u},
+    {0x48u, 0x7E900E60u},
+    {0x4Cu, 0x7E9013F0u},
+    {0x50u, 0x7E901050u},
+    {0x54u, 0x7E901400u},
+    {0x58u, 0x7E901410u},
+    {0x5Cu, 0x7E900DD0u},
+    {0x60u, 0x7E901420u},
+    {0x64u, 0x7E901430u},
+    {0x68u, 0x7E900DE0u},
+    {0x6Cu, 0x7E900D90u},
+    {0x70u, 0x7E900DB0u},
+    {0x74u, 0x7E900D80u},
+    {0x78u, 0x7E901170u},
+    {0x7Cu, 0x7E901180u},
+    {0x80u, 0x7E900F30u},
+    {0x84u, 0x7E901440u},
+    {0x88u, 0x7E901150u},
+    {0x8Cu, 0x7E900D70u},
+    {0x90u, 0x7E900DA0u},
+    {0x94u, 0x7E9010B0u},
+    {0x98u, 0x7E900F20u},
+    {0x9Cu, 0x7E901040u},
+    {0xA0u, 0x7E900E80u},
+    {0xA4u, 0x7E900D50u},
+    {0xA8u, 0x7E900E40u},
+    {0xACu, 0x7E900D60u},
+    {0xB0u, 0x7E901120u},
+    {0xB4u, 0x7E900FB0u},
+    {0xB8u, 0x7E900FF0u},
+    {0xBCu, 0x7E901140u},
+    {0xC0u, 0x7E900FD0u},
+    {0xC4u, 0x7E901090u},
+    {0xC8u, 0x7E900F00u},
+    {0xCCu, 0x7E901080u},
+    {0xD0u, 0x7E900EE0u},
+    {0xD4u, 0x7E900FE0u},
+    {0xD8u, 0x7E900EF0u},
+    {0xDCu, 0x7E901450u},
+    {0xE0u, 0x7E901460u},
+    {0xE4u, 0x7E9010A0u},
+    {0xE8u, 0x7E900F10u},
+    {0xECu, 0x7E900DC0u},
+    {0xF0u, 0x7E901470u},
+    {0xF4u, 0x7E901480u},
+    {0xF8u, 0x7E901490u},
+    {0xFCu, 0x7E9014A0u},
+    {0x100u, 0x7E900F90u},
+    {0x104u, 0x7E901100u},
+    {0x108u, 0x7E900FA0u},
+    {0x10Cu, 0x7E901110u},
+    {0x110u, 0x7E900F40u},
+    {0x114u, 0x7E9010C0u},
+    {0x118u, 0x7E901190u},
+    {0x11Cu, 0x7E9011A0u},
+    {0x120u, 0x7E9011B0u},
+    {0x124u, 0x7E9011C0u},
+    {0x128u, 0x7E9011D0u},
+    {0x12Cu, 0x7E9010D0u},
+    {0x130u, 0x7E900F50u},
+    {0x134u, 0x7E9010E0u},
+    {0x138u, 0x7E900F60u},
+    {0x13Cu, 0x7E9011E0u},
+    {0x140u, 0x7E901200u},
+    {0x144u, 0x7E900E20u},
+    {0x148u, 0x7E900E00u},
+    {0x14Cu, 0x7E900E30u},
+    {0x150u, 0x7E900E10u},
+    {0x154u, 0x7E901210u},
+    {0x158u, 0x7E900DF0u},
+    {0x15Cu, 0x7E901130u},
+    {0x160u, 0x7E900FC0u},
+    {0x164u, 0x7E901060u},
+    {0x168u, 0x7E900EC0u},
+    {0x16Cu, 0x7E901220u},
+    {0x170u, 0x7E901230u},
+    {0x174u, 0x7E901240u},
+    {0x178u, 0x7E901250u},
+    {0x17Cu, 0x7E901260u},
+    {0x180u, 0x7E901270u},
+    {0x184u, 0x7E901280u},
+    {0x188u, 0x7E901290u},
+    {0x18Cu, 0x7E9012A0u},
+    {0x190u, 0x7E9010F0u},
+    {0x194u, 0x7E900F70u},
+    {0x198u, 0x7E9012B0u},
+    {0x19Cu, 0x7E9012C0u},
+    {0x1A0u, 0x7E901070u},
+    {0x1A4u, 0x7E900ED0u},
+    {0x1A8u, 0x7E9012D0u},
+    {0x1ACu, 0x7E9012E0u},
+    {0x1B0u, 0x7E9012F0u},
+    {0x1B4u, 0x7E901300u},
+    {0x1B8u, 0x7E901310u},
+    {0x1BCu, 0x7E901320u},
+    {0x1C0u, 0x7E901330u},
+    {0x1C4u, 0x7E901340u},
+    {0x1C8u, 0x7E901350u},
+    {0x1CCu, 0x7E901360u},
+    {0x1D0u, 0x7E901370u},
+    {0x1D4u, 0x7E901380u},
+    {0x1D8u, 0x7E901390u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DIndexBuffer9[] = {
-    {0x00u, 0x7E901070u},
-    {0x04u, 0x7E901020u},
-    {0x08u, 0x7E901080u},
-    {0x0Cu, 0x7E901040u},
-    {0x10u, 0x7E9010A0u},
-    {0x14u, 0x7E9010B0u},
-    {0x18u, 0x7E9010C0u},
-    {0x1Cu, 0x7E9010D0u},
-    {0x20u, 0x7E9010E0u},
-    {0x24u, 0x7E9010F0u},
-    {0x28u, 0x7E901050u},
-    {0x2Cu, 0x7E901060u},
-    {0x30u, 0x7E901090u},
-    {0x34u, 0x7E901030u},
+    {0x00u, 0x7E901500u},
+    {0x04u, 0x7E9014B0u},
+    {0x08u, 0x7E901510u},
+    {0x0Cu, 0x7E9014D0u},
+    {0x10u, 0x7E901530u},
+    {0x14u, 0x7E901540u},
+    {0x18u, 0x7E901550u},
+    {0x1Cu, 0x7E901560u},
+    {0x20u, 0x7E901570u},
+    {0x24u, 0x7E901580u},
+    {0x28u, 0x7E9014E0u},
+    {0x2Cu, 0x7E9014F0u},
+    {0x30u, 0x7E901520u},
+    {0x34u, 0x7E9014C0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DStateBlock9[] = {
-    {0x00u, 0x7E901140u},
-    {0x04u, 0x7E901100u},
-    {0x08u, 0x7E901150u},
-    {0x0Cu, 0x7E901130u},
-    {0x10u, 0x7E901120u},
-    {0x14u, 0x7E901110u},
-    {0x18u, 0x7E901160u},
+    {0x00u, 0x7E9015D0u},
+    {0x04u, 0x7E901590u},
+    {0x08u, 0x7E9015E0u},
+    {0x0Cu, 0x7E9015C0u},
+    {0x10u, 0x7E9015B0u},
+    {0x14u, 0x7E9015A0u},
+    {0x18u, 0x7E9015F0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DSurface9[] = {
-    {0x00u, 0x7E9011C0u},
-    {0x04u, 0x7E901170u},
-    {0x08u, 0x7E9011D0u},
-    {0x0Cu, 0x7E901190u},
-    {0x10u, 0x7E9011F0u},
-    {0x14u, 0x7E901200u},
-    {0x18u, 0x7E901210u},
-    {0x1Cu, 0x7E901220u},
-    {0x20u, 0x7E901230u},
-    {0x24u, 0x7E901240u},
-    {0x28u, 0x7E9011A0u},
-    {0x2Cu, 0x7E901250u},
-    {0x30u, 0x7E901180u},
-    {0x34u, 0x7E9011B0u},
-    {0x38u, 0x7E9011E0u},
-    {0x3Cu, 0x7E901260u},
-    {0x40u, 0x7E901270u},
+    {0x00u, 0x7E901650u},
+    {0x04u, 0x7E901600u},
+    {0x08u, 0x7E901660u},
+    {0x0Cu, 0x7E901620u},
+    {0x10u, 0x7E901680u},
+    {0x14u, 0x7E901690u},
+    {0x18u, 0x7E9016A0u},
+    {0x1Cu, 0x7E9016B0u},
+    {0x20u, 0x7E9016C0u},
+    {0x24u, 0x7E9016D0u},
+    {0x28u, 0x7E901630u},
+    {0x2Cu, 0x7E9016E0u},
+    {0x30u, 0x7E901610u},
+    {0x34u, 0x7E901640u},
+    {0x38u, 0x7E901670u},
+    {0x3Cu, 0x7E9016F0u},
+    {0x40u, 0x7E901700u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DSwapChain9[] = {
-    {0x00u, 0x7E9012E0u},
-    {0x04u, 0x7E901280u},
-    {0x08u, 0x7E9012F0u},
-    {0x0Cu, 0x7E9012D0u},
-    {0x10u, 0x7E901300u},
-    {0x14u, 0x7E901290u},
-    {0x18u, 0x7E901310u},
-    {0x1Cu, 0x7E9012B0u},
-    {0x20u, 0x7E9012A0u},
-    {0x24u, 0x7E9012C0u},
+    {0x00u, 0x7E901770u},
+    {0x04u, 0x7E901710u},
+    {0x08u, 0x7E901780u},
+    {0x0Cu, 0x7E901760u},
+    {0x10u, 0x7E901790u},
+    {0x14u, 0x7E901720u},
+    {0x18u, 0x7E9017A0u},
+    {0x1Cu, 0x7E901740u},
+    {0x20u, 0x7E901730u},
+    {0x24u, 0x7E901750u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DTexture9[] = {
-    {0x00u, 0x7E9013A0u},
-    {0x04u, 0x7E901330u},
-    {0x08u, 0x7E9013B0u},
-    {0x0Cu, 0x7E901340u},
-    {0x10u, 0x7E9013D0u},
-    {0x14u, 0x7E9013E0u},
-    {0x18u, 0x7E9013F0u},
-    {0x1Cu, 0x7E901400u},
-    {0x20u, 0x7E901410u},
-    {0x24u, 0x7E901420u},
-    {0x28u, 0x7E901380u},
-    {0x2Cu, 0x7E901430u},
-    {0x30u, 0x7E901440u},
-    {0x34u, 0x7E901350u},
-    {0x38u, 0x7E901450u},
-    {0x3Cu, 0x7E901460u},
-    {0x40u, 0x7E901470u},
-    {0x44u, 0x7E901360u},
-    {0x48u, 0x7E901370u},
-    {0x4Cu, 0x7E901390u},
-    {0x50u, 0x7E9013C0u},
-    {0x54u, 0x7E901320u},
+    {0x00u, 0x7E901830u},
+    {0x04u, 0x7E9017C0u},
+    {0x08u, 0x7E901840u},
+    {0x0Cu, 0x7E9017D0u},
+    {0x10u, 0x7E901860u},
+    {0x14u, 0x7E901870u},
+    {0x18u, 0x7E901880u},
+    {0x1Cu, 0x7E901890u},
+    {0x20u, 0x7E9018A0u},
+    {0x24u, 0x7E9018B0u},
+    {0x28u, 0x7E901810u},
+    {0x2Cu, 0x7E9018C0u},
+    {0x30u, 0x7E9018D0u},
+    {0x34u, 0x7E9017E0u},
+    {0x38u, 0x7E9018E0u},
+    {0x3Cu, 0x7E9018F0u},
+    {0x40u, 0x7E901900u},
+    {0x44u, 0x7E9017F0u},
+    {0x48u, 0x7E901800u},
+    {0x4Cu, 0x7E901820u},
+    {0x50u, 0x7E901850u},
+    {0x54u, 0x7E9017B0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DVertexBuffer9[] = {
-    {0x00u, 0x7E9014D0u},
-    {0x04u, 0x7E901480u},
-    {0x08u, 0x7E9014E0u},
-    {0x0Cu, 0x7E9014A0u},
-    {0x10u, 0x7E901500u},
-    {0x14u, 0x7E901510u},
-    {0x18u, 0x7E901520u},
-    {0x1Cu, 0x7E901530u},
-    {0x20u, 0x7E901540u},
-    {0x24u, 0x7E901550u},
-    {0x28u, 0x7E9014B0u},
-    {0x2Cu, 0x7E9014C0u},
-    {0x30u, 0x7E9014F0u},
-    {0x34u, 0x7E901490u},
+    {0x00u, 0x7E901960u},
+    {0x04u, 0x7E901910u},
+    {0x08u, 0x7E901970u},
+    {0x0Cu, 0x7E901930u},
+    {0x10u, 0x7E901990u},
+    {0x14u, 0x7E9019A0u},
+    {0x18u, 0x7E9019B0u},
+    {0x1Cu, 0x7E9019C0u},
+    {0x20u, 0x7E9019D0u},
+    {0x24u, 0x7E9019E0u},
+    {0x28u, 0x7E901940u},
+    {0x2Cu, 0x7E901950u},
+    {0x30u, 0x7E901980u},
+    {0x34u, 0x7E901920u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DVertexDeclaration9[] = {
-    {0x00u, 0x7E901590u},
-    {0x04u, 0x7E901560u},
-    {0x08u, 0x7E9015A0u},
-    {0x0Cu, 0x7E901580u},
-    {0x10u, 0x7E901570u},
+    {0x00u, 0x7E901A20u},
+    {0x04u, 0x7E9019F0u},
+    {0x08u, 0x7E901A30u},
+    {0x0Cu, 0x7E901A10u},
+    {0x10u, 0x7E901A00u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirectSound8[] = {
-    {0x00u, 0x7E901600u},
-    {0x04u, 0x7E9015B0u},
-    {0x08u, 0x7E901610u},
-    {0x0Cu, 0x7E9015C0u},
-    {0x10u, 0x7E9015E0u},
-    {0x14u, 0x7E9015D0u},
-    {0x18u, 0x7E901620u},
-    {0x1Cu, 0x7E9015F0u},
-    {0x20u, 0x7E901630u},
-    {0x24u, 0x7E901640u},
-    {0x28u, 0x7E901650u},
+    {0x00u, 0x7E901A90u},
+    {0x04u, 0x7E901A40u},
+    {0x08u, 0x7E901AA0u},
+    {0x0Cu, 0x7E901A50u},
+    {0x10u, 0x7E901A70u},
+    {0x14u, 0x7E901A60u},
+    {0x18u, 0x7E901AB0u},
+    {0x1Cu, 0x7E901A80u},
+    {0x20u, 0x7E901AC0u},
+    {0x24u, 0x7E901AD0u},
+    {0x28u, 0x7E901AE0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundBuffer8[] = {
-    {0x00u, 0x7E901700u},
-    {0x04u, 0x7E901660u},
-    {0x08u, 0x7E901710u},
-    {0x0Cu, 0x7E901670u},
-    {0x10u, 0x7E901680u},
-    {0x14u, 0x7E901690u},
-    {0x18u, 0x7E9016D0u},
-    {0x1Cu, 0x7E9016B0u},
-    {0x20u, 0x7E9016A0u},
-    {0x24u, 0x7E9016C0u},
-    {0x28u, 0x7E9017A0u},
-    {0x2Cu, 0x7E9016E0u},
-    {0x30u, 0x7E9016F0u},
-    {0x34u, 0x7E901730u},
-    {0x38u, 0x7E901740u},
-    {0x3Cu, 0x7E901770u},
-    {0x40u, 0x7E901760u},
-    {0x44u, 0x7E901750u},
-    {0x48u, 0x7E901780u},
-    {0x4Cu, 0x7E901790u},
-    {0x50u, 0x7E901720u},
-    {0x54u, 0x7E9017B0u},
-    {0x58u, 0x7E9017C0u},
-    {0x5Cu, 0x7E9017D0u},
+    {0x00u, 0x7E901B90u},
+    {0x04u, 0x7E901AF0u},
+    {0x08u, 0x7E901BA0u},
+    {0x0Cu, 0x7E901B00u},
+    {0x10u, 0x7E901B10u},
+    {0x14u, 0x7E901B20u},
+    {0x18u, 0x7E901B60u},
+    {0x1Cu, 0x7E901B40u},
+    {0x20u, 0x7E901B30u},
+    {0x24u, 0x7E901B50u},
+    {0x28u, 0x7E901C30u},
+    {0x2Cu, 0x7E901B70u},
+    {0x30u, 0x7E901B80u},
+    {0x34u, 0x7E901BC0u},
+    {0x38u, 0x7E901BD0u},
+    {0x3Cu, 0x7E901C00u},
+    {0x40u, 0x7E901BF0u},
+    {0x44u, 0x7E901BE0u},
+    {0x48u, 0x7E901C10u},
+    {0x4Cu, 0x7E901C20u},
+    {0x50u, 0x7E901BB0u},
+    {0x54u, 0x7E901C40u},
+    {0x58u, 0x7E901C50u},
+    {0x5Cu, 0x7E901C60u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundNotify[] = {
-    {0x00u, 0x7E9017F0u},
-    {0x04u, 0x7E9017E0u},
-    {0x08u, 0x7E901800u},
-    {0x0Cu, 0x7E901810u},
+    {0x00u, 0x7E901C80u},
+    {0x04u, 0x7E901C70u},
+    {0x08u, 0x7E901C90u},
+    {0x0Cu, 0x7E901CA0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IGraphBuilder[] = {
+    {0x00u, 0x7E901D40u},
+    {0x04u, 0x7E901CD0u},
+    {0x08u, 0x7E901D60u},
+    {0x0Cu, 0x7E901CC0u},
+    {0x10u, 0x7E901D70u},
+    {0x14u, 0x7E901D20u},
+    {0x18u, 0x7E901D30u},
+    {0x1Cu, 0x7E901D00u},
+    {0x20u, 0x7E901D50u},
+    {0x24u, 0x7E901D10u},
+    {0x28u, 0x7E901DA0u},
+    {0x2Cu, 0x7E901CF0u},
+    {0x30u, 0x7E901D80u},
+    {0x34u, 0x7E901D90u},
+    {0x38u, 0x7E901CE0u},
+    {0x3Cu, 0x7E901DB0u},
+    {0x40u, 0x7E901CB0u},
+    {0x44u, 0x7E901DC0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaControl[] = {
+    {0x00u, 0x7E901E60u},
+    {0x04u, 0x7E901DD0u},
+    {0x08u, 0x7E901E70u},
+    {0x0Cu, 0x7E901E30u},
+    {0x10u, 0x7E901E20u},
+    {0x14u, 0x7E901E00u},
+    {0x18u, 0x7E901E40u},
+    {0x1Cu, 0x7E901E90u},
+    {0x20u, 0x7E901E50u},
+    {0x24u, 0x7E901EB0u},
+    {0x28u, 0x7E901E10u},
+    {0x2Cu, 0x7E901E80u},
+    {0x30u, 0x7E901DE0u},
+    {0x34u, 0x7E901EA0u},
+    {0x38u, 0x7E901DF0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaEvent[] = {
+    {0x00u, 0x7E901F60u},
+    {0x04u, 0x7E901EC0u},
+    {0x08u, 0x7E901F70u},
+    {0x0Cu, 0x7E901F40u},
+    {0x10u, 0x7E901F30u},
+    {0x14u, 0x7E901F10u},
+    {0x18u, 0x7E901F50u},
+    {0x1Cu, 0x7E901F00u},
+    {0x20u, 0x7E901EF0u},
+    {0x24u, 0x7E901FB0u},
+    {0x28u, 0x7E901ED0u},
+    {0x2Cu, 0x7E901F80u},
+    {0x30u, 0x7E901EE0u},
+    {0x34u, 0x7E901FA0u},
+    {0x38u, 0x7E901F90u},
+    {0x3Cu, 0x7E901F20u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaPosition[] = {
+    {0x00u, 0x7E902030u},
+    {0x04u, 0x7E901FC0u},
+    {0x08u, 0x7E902040u},
+    {0x0Cu, 0x7E902010u},
+    {0x10u, 0x7E902000u},
+    {0x14u, 0x7E901FF0u},
+    {0x18u, 0x7E902020u},
+    {0x1Cu, 0x7E902060u},
+    {0x20u, 0x7E9020A0u},
+    {0x24u, 0x7E902050u},
+    {0x28u, 0x7E902090u},
+    {0x2Cu, 0x7E9020D0u},
+    {0x30u, 0x7E902070u},
+    {0x34u, 0x7E9020B0u},
+    {0x38u, 0x7E9020C0u},
+    {0x3Cu, 0x7E902080u},
+    {0x40u, 0x7E901FE0u},
+    {0x44u, 0x7E901FD0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaSeeking[] = {
+    {0x00u, 0x7E9021C0u},
+    {0x04u, 0x7E9020E0u},
+    {0x08u, 0x7E9021E0u},
+    {0x0Cu, 0x7E902120u},
+    {0x10u, 0x7E9020F0u},
+    {0x14u, 0x7E9021A0u},
+    {0x18u, 0x7E9021D0u},
+    {0x1Cu, 0x7E902190u},
+    {0x20u, 0x7E9021B0u},
+    {0x24u, 0x7E902210u},
+    {0x28u, 0x7E902140u},
+    {0x2Cu, 0x7E902180u},
+    {0x30u, 0x7E902130u},
+    {0x34u, 0x7E902100u},
+    {0x38u, 0x7E9021F0u},
+    {0x3Cu, 0x7E902150u},
+    {0x40u, 0x7E902110u},
+    {0x44u, 0x7E902200u},
+    {0x48u, 0x7E902170u},
+    {0x4Cu, 0x7E902160u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMultiMediaStream[] = {
+    {0x00u, 0x7E9022A0u},
+    {0x04u, 0x7E902220u},
+    {0x08u, 0x7E9022B0u},
+    {0x0Cu, 0x7E902260u},
+    {0x10u, 0x7E902270u},
+    {0x14u, 0x7E902230u},
+    {0x18u, 0x7E902280u},
+    {0x1Cu, 0x7E9022D0u},
+    {0x20u, 0x7E902290u},
+    {0x24u, 0x7E902240u},
+    {0x28u, 0x7E9022C0u},
+    {0x2Cu, 0x7E902250u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
-    {0x00u, 0x7E901830u},
-    {0x04u, 0x7E901820u},
-    {0x08u, 0x7E901840u},
+    {0x00u, 0x7E9022F0u},
+    {0x04u, 0x7E9022E0u},
+    {0x08u, 0x7E902300u},
 };
 
+const ::age::runtime::ComVtableSlot kComVtable_IVideoWindow[] = {
+    {0x00u, 0x7E9023D0u},
+    {0x04u, 0x7E902310u},
+    {0x08u, 0x7E9023E0u},
+    {0x0Cu, 0x7E902370u},
+    {0x10u, 0x7E902360u},
+    {0x14u, 0x7E902320u},
+    {0x18u, 0x7E9023A0u},
+    {0x1Cu, 0x7E902530u},
+    {0x20u, 0x7E902440u},
+    {0x24u, 0x7E9025D0u},
+    {0x28u, 0x7E9024E0u},
+    {0x2Cu, 0x7E9025E0u},
+    {0x30u, 0x7E9024F0u},
+    {0x34u, 0x7E902500u},
+    {0x38u, 0x7E902410u},
+    {0x3Cu, 0x7E9025C0u},
+    {0x40u, 0x7E9024D0u},
+    {0x44u, 0x7E902510u},
+    {0x48u, 0x7E902420u},
+    {0x4Cu, 0x7E9025A0u},
+    {0x50u, 0x7E9024B0u},
+    {0x54u, 0x7E902560u},
+    {0x58u, 0x7E902470u},
+    {0x5Cu, 0x7E9025B0u},
+    {0x60u, 0x7E9024C0u},
+    {0x64u, 0x7E902590u},
+    {0x68u, 0x7E9024A0u},
+    {0x6Cu, 0x7E902550u},
+    {0x70u, 0x7E902460u},
+    {0x74u, 0x7E902580u},
+    {0x78u, 0x7E902490u},
+    {0x7Cu, 0x7E902570u},
+    {0x80u, 0x7E902480u},
+    {0x84u, 0x7E902430u},
+    {0x88u, 0x7E902520u},
+    {0x8Cu, 0x7E902450u},
+    {0x90u, 0x7E902540u},
+    {0x94u, 0x7E9023F0u},
+    {0x98u, 0x7E9023C0u},
+    {0x9Cu, 0x7E902400u},
+    {0xA0u, 0x7E902380u},
+    {0xA4u, 0x7E902340u},
+    {0xA8u, 0x7E902330u},
+    {0xACu, 0x7E902350u},
+    {0xB0u, 0x7E902390u},
+    {0xB4u, 0x7E9023B0u},
+};
+
+const ::age::runtime::ComVtableSpec kComVtableSpec_IAMMultiMediaStream = {"IAMMultiMediaStream", kComVtable_IAMMultiMediaStream, 19u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IBasicAudio = {"IBasicAudio", kComVtable_IBasicAudio, 11u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IBasicVideo = {"IBasicVideo", kComVtable_IBasicVideo, 43u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXEffect = {"ID3DXEffect", kComVtable_ID3DXEffect, 79u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXMesh = {"ID3DXMesh", kComVtable_ID3DXMesh, 29u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXSprite = {"ID3DXSprite", kComVtable_ID3DXSprite, 14u};
@@ -2891,11 +4232,21 @@ const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DVertexDeclaration9 =
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSound8 = {"IDirectSound8", kComVtable_IDirectSound8, 11u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundBuffer8 = {"IDirectSoundBuffer8", kComVtable_IDirectSoundBuffer8, 24u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundNotify = {"IDirectSoundNotify", kComVtable_IDirectSoundNotify, 4u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IGraphBuilder = {"IGraphBuilder", kComVtable_IGraphBuilder, 18u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaControl = {"IMediaControl", kComVtable_IMediaControl, 15u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaEvent = {"IMediaEvent", kComVtable_IMediaEvent, 16u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaPosition = {"IMediaPosition", kComVtable_IMediaPosition, 18u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaSeeking = {"IMediaSeeking", kComVtable_IMediaSeeking, 20u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMultiMediaStream = {"IMultiMediaStream", kComVtable_IMultiMediaStream, 12u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IUnknown = {"IUnknown", kComVtable_IUnknown, 3u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IVideoWindow = {"IVideoWindow", kComVtable_IVideoWindow, 46u};
 
 const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept {
     if (iface == nullptr) return nullptr;
     static const ::age::runtime::ComVtableSpec* const kSpecs[] = {
+        &kComVtableSpec_IAMMultiMediaStream,
+        &kComVtableSpec_IBasicAudio,
+        &kComVtableSpec_IBasicVideo,
         &kComVtableSpec_ID3DXEffect,
         &kComVtableSpec_ID3DXMesh,
         &kComVtableSpec_ID3DXSprite,
@@ -2911,7 +4262,14 @@ const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept
         &kComVtableSpec_IDirectSound8,
         &kComVtableSpec_IDirectSoundBuffer8,
         &kComVtableSpec_IDirectSoundNotify,
+        &kComVtableSpec_IGraphBuilder,
+        &kComVtableSpec_IMediaControl,
+        &kComVtableSpec_IMediaEvent,
+        &kComVtableSpec_IMediaPosition,
+        &kComVtableSpec_IMediaSeeking,
+        &kComVtableSpec_IMultiMediaStream,
         &kComVtableSpec_IUnknown,
+        &kComVtableSpec_IVideoWindow,
     };
     for (const ::age::runtime::ComVtableSpec* spec : kSpecs) {
         if (std::strcmp(spec->iface, iface) == 0) return spec;

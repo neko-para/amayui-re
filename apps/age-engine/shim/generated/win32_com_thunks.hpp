@@ -241,6 +241,51 @@ std::uint32_t com_Release(ThreadCtx& thread, std::uint32_t self);
 
 }  // namespace age::runtime::win32::dsound
 
+namespace age::runtime::win32::quartz {
+
+std::uint32_t com_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IAMMultiMediaStream_AddMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IAMMultiMediaStream_GetMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDispatch_GetIDsOfNames(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t com_IDispatch_GetTypeInfo(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDispatch_GetTypeInfoCount(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDispatch_Invoke(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7);
+std::uint32_t com_IGraphBuilder_AddFilter(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IGraphBuilder_AddSourceFilter(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IGraphBuilder_EnumFilters(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IGraphBuilder_FindFilterByName(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IGraphBuilder_Render(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IGraphBuilder_RenderFile(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaControl_AddSourceFilter(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaControl_GetState(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaControl_Pause(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaControl_Run(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaControl_Stop(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaEvent_GetEvent(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IMediaEvent_WaitForCompletion(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSeeking_ConvertTimeFormat(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t com_IMultiMediaStream_GetMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_Release(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_double_one_1_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_get_filter_graph(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_shape_ok_0(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_shape_ok_1(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_shape_ok_2(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_shape_ok_3(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_shape_ok_4(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_stream_EnumMediaStreams(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_stream_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_stream_child_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_zero_guid1_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_zero_out1_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_zero_out2_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_zero_out4_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_zero_u64_1_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_zero_u64_2_ok(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+
+}  // namespace age::runtime::win32::quartz
+
 // ---- COM vtable specs ----
 
 namespace age::generated::com {
