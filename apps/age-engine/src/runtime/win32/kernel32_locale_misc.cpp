@@ -87,6 +87,16 @@
 #include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
+#ifdef _WIN32
+extern "C" {
+__declspec(dllimport) void* __stdcall GetModuleHandleW(
+    const wchar_t* lpModuleName);
+__declspec(dllimport) unsigned short __stdcall RtlCaptureStackBackTrace(
+    unsigned long FramesToSkip, unsigned long FramesToCapture,
+    void** BackTrace, unsigned long* BackTraceHash);
+}
+#endif
+
 namespace age::runtime::win32::kernel32 {
 namespace {
 
@@ -4611,6 +4621,7 @@ std::uint32_t RaiseException(ThreadCtx& thread, std::uint32_t arg0,
         std::abort();
     }
     if (arg2 != 0u && arg3 != 0u) {
+        std::uint32_t args[15]{};
         for (std::uint32_t index = 0u; index < arg2; ++index) {
             std::uint32_t value = 0u;
             if (!read_guest_u32(thread, arg3 + index * 4u, &value)) {
@@ -4622,11 +4633,58 @@ std::uint32_t RaiseException(ThreadCtx& thread, std::uint32_t arg0,
                 std::fflush(stderr);
                 std::abort();
             }
+            args[index] = value;
             std::fprintf(stderr, "  argument[%u] = 0x%08X\n",
                          static_cast<unsigned>(index),
                          static_cast<unsigned>(value));
         }
+        if (arg0 == 0xE06D7363u && arg2 >= 3u && args[2] == 0x00544098u) {
+            std::uint32_t msg_ptr = 0u;
+            std::uint32_t err_code = 0u;
+            if (read_guest_u32(thread, args[1] + 0u, &msg_ptr) &&
+                read_guest_u32(thread, args[1] + 4u, &err_code)) {
+                std::string msg_cp932;
+                const bool got_msg =
+                    read_guest_ansi(thread, msg_ptr, &msg_cp932);
+                const std::string msg_utf8 =
+                    got_msg ? cp932_text_to_utf8(msg_cp932)
+                            : std::string("<unreadable>");
+                std::fprintf(stderr,
+                             "  Command_ShowMessage_Exception: code=0x%08X "
+                             "message=%s\n",
+                             static_cast<unsigned>(err_code),
+                             msg_utf8.c_str());
+            } else {
+                std::fprintf(stderr,
+                             "  Command_ShowMessage_Exception: unreadable "
+                             "exception object at 0x%08X\n",
+                             static_cast<unsigned>(args[1]));
+            }
+        }
     }
+#ifdef _WIN32
+    {
+        void* frames[32]{};
+        const unsigned short count =
+            ::RtlCaptureStackBackTrace(0u, 32u, frames, nullptr);
+        const auto base = reinterpret_cast<std::uintptr_t>(
+            ::GetModuleHandleW(nullptr));
+        std::fprintf(stderr, "  host stack RVAs (base=0x%llX):\n",
+                     static_cast<unsigned long long>(base));
+        for (unsigned short i = 0u; i < count; ++i) {
+            const auto addr = reinterpret_cast<std::uintptr_t>(frames[i]);
+            if (addr >= base) {
+                std::fprintf(stderr, "    [%u] 0x%llX\n",
+                             static_cast<unsigned>(i),
+                             static_cast<unsigned long long>(addr - base));
+            } else {
+                std::fprintf(stderr, "    [%u] abs=0x%llX\n",
+                             static_cast<unsigned>(i),
+                             static_cast<unsigned long long>(addr));
+            }
+        }
+    }
+#endif
     std::fflush(stderr);
     std::abort();
 }
