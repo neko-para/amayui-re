@@ -18537,6 +18537,61 @@ void guard_shrink_wrapped_callee_save_all_paths_agree() {
           "shrink_wrapped_callee_save_all_paths_agree: no push_cross_block");
 }
 
+void guard_shrink_wrapped_callee_save_with_indirect_override() {
+    // Shrink-wrapped push ebx; push esi ... call [edx] (explicit override
+    // with 0 stack args) ... pop esi; pop ebx; ret, with an early return
+    // skipping both push and pop and a branch bypassing the call.
+    // 0x00: push ebp; mov ebp, esp (55 89 E5)
+    // 0x03: test eax, eax (85 C0)
+    // 0x05: jz +0x0C (74 0C -> 0x13, early return)
+    // 0x07: push ebx (53)
+    // 0x08: push esi (56)
+    // 0x09: test ecx, ecx (85 C9)
+    // 0x0B: jz +0x04 (74 04 -> 0x11, skip call)
+    // 0x0D: mov edx, [ecx] (8B 11)
+    // 0x0F: call dword ptr [edx] (FF 12)
+    // 0x11: pop esi (5E)
+    // 0x12: pop ebx (5B)
+    // 0x13: xor eax, eax (31 C0)
+    // 0x15: pop ebp (5D)
+    // 0x16: ret (C3)
+    std::vector<std::uint8_t> bytes;
+    bytes.insert(bytes.end(), {0x55, 0x89, 0xE5});
+    bytes.insert(bytes.end(), {0x85, 0xC0});
+    bytes.insert(bytes.end(), {0x74, 0x0C});
+    bytes.push_back(0x53);
+    bytes.push_back(0x56);
+    bytes.insert(bytes.end(), {0x85, 0xC9});
+    bytes.insert(bytes.end(), {0x74, 0x04});
+    bytes.insert(bytes.end(), {0x8B, 0x11});
+    bytes.insert(bytes.end(), {0xFF, 0x12});
+    bytes.push_back(0x5E);
+    bytes.push_back(0x5B);
+    bytes.insert(bytes.end(), {0x31, 0xC0});
+    bytes.push_back(0x5D);
+    bytes.push_back(0xC3);
+
+    IndirectOverride ov;
+    ov.call_ea = kEntry + 0x0Fu;
+    ov.ecx = true;
+    ov.stack_args = 0;
+    ov.note = "shrink-wrap indirect override";
+
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult res =
+        emit_bytes(bytes, facts, abi, nullptr, false, true,
+                   std::span<const IndirectOverride>(&ov, 1));
+    check(res.status == EmitStatus::EmittedAuto,
+          "shrink_wrapped_callee_save_with_indirect_override -> emitted_auto");
+    check(res.definition.find("pop_without_push") == std::string::npos,
+          "shrink_wrapped_callee_save_with_indirect_override: no pop_without_push");
+    check(res.definition.find("push_cross_block") == std::string::npos,
+          "shrink_wrapped_callee_save_with_indirect_override: no push_cross_block");
+    check(res.definition.find("manual_trap") == std::string::npos,
+          "shrink_wrapped_callee_save_with_indirect_override: no manual_trap");
+}
+
 void guard_esp_slot_mov_to_ebp_local() {
     auto append_call = [](std::vector<u8>& bytes, guest_ea target) {
         bytes.push_back(0xE8);
@@ -19444,6 +19499,7 @@ int main() {
     guard_esp_slot_diamond_join_mov_esp();
     guard_esp_slot_unaligned_sub_esp();
     guard_shrink_wrapped_callee_save_all_paths_agree();
+    guard_shrink_wrapped_callee_save_with_indirect_override();
     guard_esp_slot_mov_to_ebp_local();
     guard_fuzzy_sp_frame_lowering();
     guard_l1_self_loop_pending();

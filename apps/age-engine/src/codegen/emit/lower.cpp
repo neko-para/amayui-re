@@ -6372,10 +6372,15 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                             result_.override_errors.resize(
                                 saved_override_errors);
                             if (has_saved_plan) indirect_plans_[i] = saved_plan;
-                            if (plan.live && !plan.has_override &&
+                            const bool auto_inferred =
+                                !plan.has_override &&
                                 plan.status == IndirectStatus::AutoInferred &&
                                 plan.abi_source ==
-                                    TargetAbiSource::CallSiteInfer &&
+                                    TargetAbiSource::CallSiteInfer;
+                            const bool auto_override =
+                                plan.has_override &&
+                                plan.status == IndirectStatus::AutoOverride;
+                            if (plan.live && (auto_inferred || auto_override) &&
                                 plan.stack_args <= unconsumed_pushes) {
                                 s.resize(s.size() - plan.stack_args);
                                 tentative_top_words += plan.stack_args;
