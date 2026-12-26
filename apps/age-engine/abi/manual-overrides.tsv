@@ -1272,6 +1272,14 @@ GROUP	crt_math_004F3601	0	0	-	Caller	0	true	_isintTOS dead helper
 MEMBER	crt_math_004F3601	0x004F3601
 GROUP	crt_math_004F5BE3	0	0	-	Caller	0	true	cintrinexit dead helper
 MEMBER	crt_math_004F5BE3	0x004F5BE3
+GROUP	crt_math_00505755	0	0	-	Caller	0	true	__handle_exc dead helper
+MEMBER	crt_math_00505755	0x00505755
+GROUP	crt_math_00505CE0	0	0	-	Caller	0	true	__set_statfp dead helper
+MEMBER	crt_math_00505CE0	0x00505CE0
+GROUP	crt_math_00510D62	0	0	-	Caller	0	true	__control87 dead helper
+MEMBER	crt_math_00510D62	0x00510D62
+GROUP	crt_math_00505D38	0	0	-	Caller	0	true	___set_fpsr_sse2 dead helper
+MEMBER	crt_math_00505D38	0x00505D38
 # Verified variadic minimum fixed stack arity (VARARGS ea min_fixed_slots).
 # The body signature keeps its trailing address-taken variadic home slot; these
 # records only let a Caller-cleanup call omit the trailing variadic slots while

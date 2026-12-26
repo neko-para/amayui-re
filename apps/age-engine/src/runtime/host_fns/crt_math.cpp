@@ -385,5 +385,9 @@ std::uint32_t guest_fn_004F35B1() { dead_helper("_rtforexpinf"); }
 std::uint32_t guest_fn_004F35BE() { dead_helper("__ffexpm1"); }
 std::uint32_t guest_fn_004F3601() { dead_helper("_isintTOS"); }
 std::uint32_t guest_fn_004F5BE3() { dead_helper("cintrinexit"); }
+std::uint32_t guest_fn_00505755() { dead_helper("__handle_exc"); }
+std::uint32_t guest_fn_00505CE0() { dead_helper("__set_statfp"); }
+std::uint32_t guest_fn_00510D62() { dead_helper("__control87"); }
+std::uint32_t guest_fn_00505D38() { dead_helper("___set_fpsr_sse2"); }
 
 }  // namespace age::generated

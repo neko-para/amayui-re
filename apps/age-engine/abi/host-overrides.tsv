@@ -76,6 +76,10 @@ HOST	0x004F35B1	crt_math_dead	_rtforexpinf helper superseded by host math bodies
 HOST	0x004F35BE	crt_math_dead	__ffexpm1 helper superseded by host math bodies
 HOST	0x004F3601	crt_math_dead	_isintTOS helper superseded by host math bodies
 HOST	0x004F5BE3	crt_math_dead	cintrinexit helper superseded by host math bodies
+HOST	0x00505755	crt_math_dead	__handle_exc helper superseded by host math bodies
+HOST	0x00505CE0	crt_math_dead	__set_statfp helper superseded by host math bodies
+HOST	0x00510D62	crt_math_dead	__control87 helper superseded by host math bodies
+HOST	0x00505D38	crt_math_dead	___set_fpsr_sse2 helper superseded by host math bodies
 HOST	0x004F27AC	crt_math_dead	__convertTOStoQNaN helper superseded by host math bodies
 HOST	0x004F27C5	crt_math_dead	__fload_withFB helper superseded by host math bodies
 HOST	0x004F2808	crt_math_dead	__checkTOS_withFB helper superseded by host math bodies
