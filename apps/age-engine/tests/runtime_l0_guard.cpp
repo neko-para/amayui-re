@@ -1553,10 +1553,11 @@ void guard_resolve_fn_guest_table() {
         0x004E7F70u);
     check(fn_double_arg == &age::generated::guest_fn_004E7F70,
           "resolve_fn: double(double) guest target matches its prototype tag");
-    auto fn_u64_ret = age::generated::rt::resolve_fn<std::uint64_t()>(
-        0x004EE9D0u);
+    auto fn_u64_ret = age::generated::rt::resolve_fn<
+        std::uint64_t(std::uint32_t, std::uint32_t, std::uint32_t,
+                      std::uint32_t)>(0x004EE9D0u);
     check(fn_u64_ret == &age::generated::guest_fn_004EE9D0,
-          "resolve_fn: u64() guest target matches its prototype tag");
+          "resolve_fn: u64(u32,u32,u32,u32) guest target matches its prototype tag");
     auto fn_u64_arg = age::generated::rt::resolve_fn<
         std::uint32_t(std::uint64_t)>(0x004C01B0u);
     check(fn_u64_arg == &age::generated::guest_fn_004C01B0,
