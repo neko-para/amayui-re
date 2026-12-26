@@ -2518,6 +2518,7 @@ private:
                            const X87Desc& desc) const;
     void analyze_x87_heights();
     bool is_noreturn_direct_call(std::size_t index) const;
+    bool is_noreturn_block_end(std::size_t block) const;
     bool x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
                         int depth) const;
     std::string x87_stack_read(const X87MemPlan& plan, u8 width) const;
@@ -10077,6 +10078,15 @@ bool Lowerer::is_noreturn_direct_call(std::size_t index) const {
            is_known_noreturn_symbol(abi_it->symbol);
 }
 
+bool Lowerer::is_noreturn_block_end(std::size_t block) const {
+    if (block >= blocks_.size()) return false;
+    const Block& b = blocks_[block];
+    if (b.end <= b.begin) return false;
+    const std::size_t last = b.end - 1;
+    return is_noreturn_direct_call(last) && !states_[last].primary_manual &&
+           !states_[last].manual_pre;
+}
+
 void Lowerer::analyze_x87_heights() {
     x87_has_lowered_ = false;
     x87_uses_sw_ = false;
@@ -13936,7 +13946,9 @@ void Lowerer::compute_pending_lost_taint(const std::vector<bool>& conflict,
         bool in_lost = b < conflict.size() && conflict[b];
         if (!in_lost && b != entry_block_) {
             for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable) continue;
+                if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                    continue;
+                }
                 if (out_lost[p]) {
                     in_lost = true;
                     break;
@@ -13953,7 +13965,7 @@ void Lowerer::compute_pending_lost_taint(const std::vector<bool>& conflict,
             out_lost[b] = out;
             changed = true;
         }
-        if (!changed) continue;
+        if (!changed || is_noreturn_block_end(b)) continue;
         for (const std::size_t s : blocks_[b].succ) {
             if (!blocks_[s].reachable) continue;
             if (queued[s]) continue;
@@ -14041,7 +14053,9 @@ void Lowerer::compute_pending_flow() {
                 bool same = true;
                 std::vector<PendingRef> first;
                 for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
+                    if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                        continue;
+                    }
                     if (!any) {
                         first = pending_out_[p];
                         any = true;
@@ -14065,7 +14079,9 @@ void Lowerer::compute_pending_flow() {
                 bool r_same_size = true;
                 std::size_t r_size = 0;
                 for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
+                    if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                        continue;
+                    }
                     if (!r_any) {
                         r_size = retired_out_[p].size();
                         r_any = true;
@@ -14081,7 +14097,10 @@ void Lowerer::compute_pending_flow() {
                         bool r_first = true;
                         PendingRef r_ref;
                         for (const std::size_t p : block_preds_[b]) {
-                            if (!blocks_[p].reachable) continue;
+                            if (!blocks_[p].reachable ||
+                                is_noreturn_block_end(p)) {
+                                continue;
+                            }
                             const PendingRef& cand = retired_out_[p][k];
                             if (cand.kind != PendingRef::Kind::Push ||
                                 cand.width_bits != 32 ||
@@ -14140,7 +14159,9 @@ void Lowerer::compute_pending_flow() {
             bool has_prefix = false;
             bool ok = true;
             for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable) continue;
+                if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                    continue;
+                }
                 if (pending_out_[p].empty()) continue;
                 std::vector<PendingRef> p_prefix;
                 for (const PendingRef& ref : pending_out_[p]) {
@@ -14189,7 +14210,10 @@ void Lowerer::compute_pending_flow() {
                         bool same = true;
                         std::vector<PendingRef> first;
                         for (const std::size_t p : block_preds_[b]) {
-                            if (!blocks_[p].reachable) continue;
+                            if (!blocks_[p].reachable ||
+                                is_noreturn_block_end(p)) {
+                                continue;
+                            }
                             if (!any) {
                                 first = trial_out[p];
                                 any = true;
@@ -14222,7 +14246,9 @@ void Lowerer::compute_pending_flow() {
                 if (!seeded[b]) continue;
                 bool preds_agree = true;
                 for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
+                    if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                        continue;
+                    }
                     if (!pending_ref_stack_same_identity(trial_out[p],
                                                          seed_val[b])) {
                         preds_agree = false;
@@ -14266,7 +14292,9 @@ void Lowerer::compute_pending_flow() {
                 std::size_t other_preds = 0;
                 std::size_t entry_pred = kNpos;
                 for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
+                    if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                        continue;
+                    }
                     if (p == b) {
                         ++self_preds;
                     } else {
@@ -14369,7 +14397,10 @@ void Lowerer::compute_pending_flow() {
                             bool same = true;
                             std::vector<PendingRef> first;
                             for (const std::size_t p : block_preds_[b]) {
-                                if (!blocks_[p].reachable) continue;
+                                if (!blocks_[p].reachable ||
+                                    is_noreturn_block_end(p)) {
+                                    continue;
+                                }
                                 if (!any) {
                                     first = trial_out[p];
                                     any = true;
@@ -14404,7 +14435,9 @@ void Lowerer::compute_pending_flow() {
                     if (!l1_seeded[b]) continue;
                     bool preds_agree = true;
                     for (const std::size_t p : block_preds_[b]) {
-                        if (!blocks_[p].reachable) continue;
+                        if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                            continue;
+                        }
                         if (!pending_ref_stack_same_identity(trial_out[p],
                                                              l1_seed_val[b])) {
                             preds_agree = false;
@@ -14452,7 +14485,9 @@ void Lowerer::compute_pending_flow() {
             bool same = true;
             std::vector<PendingRef> first;
             for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable) continue;
+                if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                    continue;
+                }
                 if (!any) {
                     first = pending_out_[p];
                     any = true;
@@ -14483,13 +14518,15 @@ void Lowerer::compute_pending_flow() {
             index[v] = low[v] = next_index++;
             stack.push_back(v);
             on_stack[v] = true;
-            for (const std::size_t s : blocks_[v].succ) {
-                if (s >= count || !blocks_[s].reachable) continue;
-                if (index[s] == -1) {
-                    strong(s);
-                    low[v] = std::min(low[v], low[s]);
-                } else if (on_stack[s]) {
-                    low[v] = std::min(low[v], index[s]);
+            if (!is_noreturn_block_end(v)) {
+                for (const std::size_t s : blocks_[v].succ) {
+                    if (s >= count || !blocks_[s].reachable) continue;
+                    if (index[s] == -1) {
+                        strong(s);
+                        low[v] = std::min(low[v], low[s]);
+                    } else if (on_stack[s]) {
+                        low[v] = std::min(low[v], index[s]);
+                    }
                 }
             }
             if (low[v] != index[v]) return;
@@ -14502,7 +14539,7 @@ void Lowerer::compute_pending_flow() {
                 if (w == v) break;
             }
             bool loop = members.size() > 1;
-            if (!loop) {
+            if (!loop && !is_noreturn_block_end(v)) {
                 for (const std::size_t s : blocks_[v].succ) {
                     if (s == v) loop = true;
                 }
@@ -14541,7 +14578,9 @@ void Lowerer::compute_pending_flow() {
                 std::vector<PendingRef> first;
                 std::vector<std::size_t> preds;
                 for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
+                    if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                        continue;
+                    }
                     preds.push_back(p);
                     if (!any) {
                         first = pending_out_[p];
@@ -14626,7 +14665,9 @@ void Lowerer::compute_pending_flow() {
             if (!pending_merge_join_[b]) continue;
             if (pending_lost_[b]) merge_ok = false;
             for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable) continue;
+                if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                    continue;
+                }
                 if (pending_lost_[p]) merge_ok = false;
             }
         }
@@ -18717,7 +18758,10 @@ void Lowerer::emit_pending_merge_edge(std::size_t from, std::size_t to,
     if (to >= pending_merge_join_.size() || !pending_merge_join_[to]) return;
     // An unreachable block's emitted goto is dead code, not a real CFG edge:
     // it must not turn a live merge join into a manual spot.
-    if (from < blocks_.size() && !blocks_[from].reachable) return;
+    if (from < blocks_.size() &&
+        (!blocks_[from].reachable || is_noreturn_block_end(from))) {
+        return;
+    }
     const std::size_t n = pending_merge_arity_[to];
     bool ready = pending_.size() == n;
     if (ready) {
@@ -22198,11 +22242,7 @@ void Lowerer::emit_body(std::string* body) {
         const bool trap_terminal =
             block.end > block.begin &&
             insns_[block.end - 1].flow == FlowClass::Trap;
-        const bool noreturn_call_terminal =
-            block.end > block.begin &&
-            is_noreturn_direct_call(block.end - 1) &&
-            !states_[block.end - 1].primary_manual &&
-            !states_[block.end - 1].manual_pre;
+        const bool noreturn_call_terminal = is_noreturn_block_end(b);
         if (trap_terminal || noreturn_call_terminal) {
             // The block ends in a noreturn rt::trap or a known-noreturn direct
             // call that was actually emitted. Pending argument pushes left on

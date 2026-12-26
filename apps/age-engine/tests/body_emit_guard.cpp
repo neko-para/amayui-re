@@ -15261,6 +15261,76 @@ void guard_noreturn_direct_call_tail_pending() {
     }
 }
 
+// 33b-quinquies) A dead fallthrough edge from a known-noreturn direct call
+// (such as __CxxThrowException@8) must not pollute the join block's pending
+// stack in pending-stack dataflow.
+void guard_noreturn_dead_fallthrough_pending_join() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    BodyAbiResolution callee = make_stack_abi({0});
+    callee.ecx = true;
+    callee.cleanup = CleanupOwner::Callee;
+    callee.ret_imm_bytes = 4;
+    callee.ret_imm_unique = true;
+    callee.return_unconfirmed = false;
+    BodyAbiResolution noreturn_callee = make_abi();
+
+    const guest_ea kCalleeEa = 0x00401100u;
+    const guest_ea kThrowEa = 0x00401200u;
+    EmitAbiEntry callee_entry;
+    callee_entry.ea = kCalleeEa;
+    callee_entry.abi = &callee;
+    callee_entry.label_only = false;
+    callee_entry.symbol = "callee_thiscall_1arg";
+    EmitAbiEntry throw_entry;
+    throw_entry.ea = kThrowEa;
+    throw_entry.abi = &noreturn_callee;
+    throw_entry.label_only = false;
+    throw_entry.symbol = "__CxxThrowException@8";
+    std::vector<EmitAbiEntry> abis = {callee_entry, throw_entry};
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+
+    // push ebx; cmp eax, 1; jz join;
+    // call callee_thiscall_1arg; call __CxxThrowException@8;
+    // join: call callee_thiscall_1arg; ret
+    std::vector<u8> code = {
+        0x53,                                // 0x401000: push ebx
+        0x83, 0xF8, 0x01,                    // 0x401001: cmp eax, 1
+        0x74, 0x0A,                          // 0x401004: jz +0x0A -> 0x401010
+        0xE8, 0x00, 0x00, 0x00, 0x00,        // 0x401006: call callee
+        0xE8, 0x00, 0x00, 0x00, 0x00,        // 0x40100B: call __CxxThrowException
+        0xE8, 0x00, 0x00, 0x00, 0x00,        // 0x401010: join: call callee
+        0xC3,                                // 0x401015: ret
+    };
+    const auto patch_rel32 = [&](std::size_t off, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(off + 4);
+        const u32 rel = static_cast<u32>(target - next);
+        code[off] = static_cast<u8>(rel & 0xFFu);
+        code[off + 1] = static_cast<u8>((rel >> 8) & 0xFFu);
+        code[off + 2] = static_cast<u8>((rel >> 16) & 0xFFu);
+        code[off + 3] = static_cast<u8>((rel >> 24) & 0xFFu);
+    };
+    patch_rel32(7, kCalleeEa);
+    patch_rel32(12, kThrowEa);
+    patch_rel32(17, kCalleeEa);
+
+    const EmitResult r = emit_bytes(code, frameless, caller, &index);
+    require_no_manual(r, "noreturn dead fallthrough pending join");
+    check(!has_spot(r, Reason::CallArgsMismatch),
+          "noreturn dead fallthrough pending join: no call_args_mismatch");
+    check(!has_spot(r, Reason::CallArgMissing),
+          "noreturn dead fallthrough pending join: no call_arg_missing");
+    check(r.definition.find("rt::manual_trap") == std::string::npos,
+          "noreturn dead fallthrough pending join: no manual_trap");
+    check(r.definition.find("guest_fn_00401100(ecx,") != std::string::npos,
+          "noreturn dead fallthrough pending join: callee emitted with arg");
+    remember("noreturn dead fallthrough pending join", r.definition);
+}
+
 // 33c) Variadic minimum-fixed-arity gate: a verified target keeps its full
 // declared body signature (the trailing address-taken home slot stays a
 // parameter), while a direct Caller-cleanup caller may supply only the fixed
@@ -19361,6 +19431,7 @@ int main() {
     guard_double_return_surplus();
     guard_cross_block_target_mustdef();
     guard_noreturn_direct_call_tail_pending();
+    guard_noreturn_dead_fallthrough_pending_join();
     guard_zero_slot_st0_surplus();
     guard_delayed_save_with_arg_push();
     guard_save_push_before_live_typed_call();
