@@ -64,6 +64,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "kernel32_sync_internal.h"
 #include "runtime/os_state.h"
 #include "runtime/audio.h"
 #include "win32_shims.hpp"
@@ -317,15 +318,6 @@ void store_slist_header_locked(ThreadCtx& thread, std::uint32_t header,
 
 // ---- semaphore objects ----------------------------------------------------
 
-struct SemaphoreState {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::int32_t count = 0;
-    std::int32_t max_count = 0;
-    ProcessState* owner = nullptr;
-    std::string name;
-};
-
 struct NamedSemaphoreRegistry {
     std::mutex mutex;
     std::map<std::pair<ProcessState*, std::string>,
@@ -408,15 +400,6 @@ std::uint32_t create_semaphore_impl(ThreadCtx& thread,
     return handle;
 }
 
-std::shared_ptr<SemaphoreState> lookup_semaphore(ThreadCtx& thread,
-                                                 std::uint32_t handle) {
-    if (thread.process == nullptr) {
-        return nullptr;
-    }
-    return thread.process->handles().lookup<SemaphoreState>(
-        handle, HandleTag::Mutex);
-}
-
 std::uint32_t release_semaphore_count(ThreadCtx& thread,
                                       std::uint32_t handle,
                                       std::int32_t release_count,
@@ -431,60 +414,28 @@ std::uint32_t release_semaphore_count(ThreadCtx& thread,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
-    std::lock_guard<std::mutex> lock(state->mutex);
-    const std::int64_t next_count =
-        static_cast<std::int64_t>(state->count) +
-        static_cast<std::int64_t>(release_count);
-    if (next_count > static_cast<std::int64_t>(state->max_count)) {
-        thread.last_error = kErrorTooManyPosts;
-        return 0u;
-    }
-    if (previous_count_ptr != 0u) {
-        if (!guest_range_valid(previous_count_ptr, 4u) ||
-            !thread.process->memory().wr32(
-                previous_count_ptr, static_cast<std::uint32_t>(state->count))) {
-            thread.last_error = kErrorInvalidParameter;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        const std::int64_t next_count =
+            static_cast<std::int64_t>(state->count) +
+            static_cast<std::int64_t>(release_count);
+        if (next_count > static_cast<std::int64_t>(state->max_count)) {
+            thread.last_error = kErrorTooManyPosts;
             return 0u;
         }
-    }
-    state->count = static_cast<std::int32_t>(next_count);
-    state->cv.notify_all();
-    return 1u;
-}
-
-std::uint32_t wait_semaphore_state(SemaphoreState& state,
-                                   std::uint32_t timeout_ms) {
-    std::unique_lock<std::mutex> lock(state.mutex);
-    const auto consume = [&state]() {
-        --state.count;
-        if (state.count > 0) {
-            state.cv.notify_one();
+        if (previous_count_ptr != 0u) {
+            if (!guest_range_valid(previous_count_ptr, 4u) ||
+                !thread.process->memory().wr32(
+                    previous_count_ptr, static_cast<std::uint32_t>(state->count))) {
+                thread.last_error = kErrorInvalidParameter;
+                return 0u;
+            }
         }
-    };
-    if (state.count > 0) {
-        consume();
-        return kWaitObject0;
+        state->count = static_cast<std::int32_t>(next_count);
     }
-    if (timeout_ms == 0u) {
-        return kWaitTimeout;
-    }
-    if (timeout_ms == kInfinite) {
-        state.cv.wait(lock, [&state] { return state.count > 0; });
-        consume();
-        return kWaitObject0;
-    }
-    const auto deadline =
-        std::chrono::steady_clock::now() +
-        std::chrono::milliseconds(static_cast<std::int64_t>(timeout_ms));
-    const bool woken =
-        state.cv.wait_until(lock, deadline,
-                            [&state] { return state.count > 0; });
-    (void)woken;
-    if (state.count > 0) {
-        consume();
-        return kWaitObject0;
-    }
-    return kWaitTimeout;
+    state->cv.notify_all();
+    notify_multi_waiters();
+    return 1u;
 }
 
 // ---- thread scheduling side state -----------------------------------------
@@ -592,6 +543,50 @@ std::uint64_t get_thread_creation_filetime(ThreadCtx& thread) {
 }
 
 }  // namespace
+
+std::shared_ptr<SemaphoreState> lookup_semaphore(ThreadCtx& thread,
+                                                 std::uint32_t handle) {
+    if (thread.process == nullptr) {
+        return nullptr;
+    }
+    return thread.process->handles().lookup<SemaphoreState>(
+        handle, HandleTag::Mutex);
+}
+
+std::uint32_t wait_semaphore_state(SemaphoreState& state,
+                                   std::uint32_t timeout_ms) {
+    std::unique_lock<std::mutex> lock(state.mutex);
+    const auto consume = [&state]() {
+        --state.count;
+        if (state.count > 0) {
+            state.cv.notify_one();
+        }
+    };
+    if (state.count > 0) {
+        consume();
+        return kWaitObject0;
+    }
+    if (timeout_ms == 0u) {
+        return kWaitTimeout;
+    }
+    if (timeout_ms == kInfinite) {
+        state.cv.wait(lock, [&state] { return state.count > 0; });
+        consume();
+        return kWaitObject0;
+    }
+    const auto deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(static_cast<std::int64_t>(timeout_ms));
+    const bool woken =
+        state.cv.wait_until(lock, deadline,
+                            [&state] { return state.count > 0; });
+    (void)woken;
+    if (state.count > 0) {
+        consume();
+        return kWaitObject0;
+    }
+    return kWaitTimeout;
+}
 
 // ==========================================================================
 // SLIST

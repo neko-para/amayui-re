@@ -1719,6 +1719,63 @@ void guard_quartz_dshow_com() {
           "quartz: CLSID_MemoryAllocator returns CLASS_E_CLASSNOTAVAILABLE");
 }
 
+void guard_batch2b_semaphore_wait(ProcessState& process, std::uint32_t base) {
+    namespace k32 = age::runtime::win32::kernel32;
+    auto* thread = age::runtime::try_current_thread();
+    check(thread != nullptr, "batch2b: active thread");
+    if (thread == nullptr) return;
+
+    const std::uint32_t prev_ea = base + 0x100u;
+    const std::uint32_t handles_ea = base + 0x110u;
+
+    // WaitForSingleObject on SemaphoreState (HandleTag::Mutex).
+    const std::uint32_t sem = k32::CreateSemaphoreA(*thread, 0u, 1u, 2u, 0u);
+    check(sem != 0u, "batch2b: CreateSemaphoreA(1, 2) succeeds");
+    check(k32::WaitForSingleObject(*thread, sem, 0u) == 0u,
+          "batch2b: WaitForSingleObject(sem) acquires initial count");
+    check(k32::WaitForSingleObject(*thread, sem, 0u) == 258u,
+          "batch2b: WaitForSingleObject(sem, 0) times out when count == 0");
+
+    write_u32(process, prev_ea, 99u);
+    check(k32::ReleaseSemaphore(*thread, sem, 1u, prev_ea) == 1u &&
+              process.memory().rd32(prev_ea).value_or(99u) == 0u,
+          "batch2b: ReleaseSemaphore(1) writes prev count 0");
+    check(k32::WaitForSingleObject(*thread, sem, 0u) == 0u,
+          "batch2b: WaitForSingleObject(sem) acquires released count");
+
+    // WaitForMultipleObjects (wait_all=FALSE) with event + semaphore.
+    const std::uint32_t ev = k32::CreateEventA(*thread, 0u, 1u, 0u, 0u);
+    check(ev != 0u, "batch2b: CreateEventA succeeds");
+    check(k32::ReleaseSemaphore(*thread, sem, 1u, 0u) == 1u,
+          "batch2b: ReleaseSemaphore(1) for WFMO any");
+    write_u32(process, handles_ea + 0u, ev);
+    write_u32(process, handles_ea + 4u, sem);
+    check(k32::WaitForMultipleObjects(*thread, 2u, handles_ea, 0u, 0u) == 1u,
+          "batch2b: WFMO(any) returns WAIT_OBJECT_0+1 for semaphore");
+    check(k32::WaitForMultipleObjects(*thread, 2u, handles_ea, 0u, 0u) == 258u,
+          "batch2b: WFMO(any) times out after semaphore consumed");
+
+    // WaitForMultipleObjects (wait_all=TRUE) with duplicate semaphore handles.
+    check(k32::SetEvent(*thread, ev) == 1u, "batch2b: SetEvent succeeds");
+    write_u32(process, handles_ea + 0u, sem);
+    write_u32(process, handles_ea + 4u, sem);
+    check(k32::WaitForMultipleObjects(*thread, 2u, handles_ea, 1u, 0u) == 258u,
+          "batch2b: WFMO(all) times out when count == 0");
+    check(k32::ReleaseSemaphore(*thread, sem, 1u, 0u) == 1u,
+          "batch2b: ReleaseSemaphore(1) for duplicate WFMO(all)");
+    check(k32::WaitForMultipleObjects(*thread, 2u, handles_ea, 1u, 0u) == 258u,
+          "batch2b: WFMO(all, [sem, sem]) requires count >= 2");
+    check(k32::ReleaseSemaphore(*thread, sem, 1u, 0u) == 1u,
+          "batch2b: ReleaseSemaphore(1) brings count to 2");
+    check(k32::WaitForMultipleObjects(*thread, 2u, handles_ea, 1u, 0u) == 0u,
+          "batch2b: WFMO(all, [sem, sem]) succeeds when count == 2");
+    check(k32::WaitForSingleObject(*thread, sem, 0u) == 258u,
+          "batch2b: WFMO(all, [sem, sem]) consumed both counts");
+
+    check(k32::CloseHandle(*thread, ev) == 1u, "batch2b: CloseHandle(ev)");
+    check(k32::CloseHandle(*thread, sem) == 1u, "batch2b: CloseHandle(sem)");
+}
+
 }  // namespace
 
 int main() {
@@ -1735,6 +1792,7 @@ int main() {
     guard_vfs_cp932_paths(process, base);
     guard_enum_font_families();
     guard_batch2a_win32_shims();
+    guard_batch2b_semaphore_wait(process, base);
     guard_quartz_dshow_com();
     guard_memset(process, base);
     guard_strlen(process, base);

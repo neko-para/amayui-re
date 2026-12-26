@@ -67,6 +67,7 @@
 #include <utility>
 #include <vector>
 
+#include "kernel32_sync_internal.h"
 #include "runtime/address_layout.h"
 #include "runtime/audio.h"
 #include "runtime/critical_sections.h"
@@ -269,13 +270,13 @@ std::string normalize_event_name(std::string name) {
     return name;
 }
 
-// Process-wide wake-up coordinate for WaitForMultipleObjects.  Event setters
-// never hold an EventState mutex while acquiring this mutex.
+// Process-wide wake-up coordinate for WaitForMultipleObjects.  Event/semaphore
+// setters never hold an object mutex while acquiring this mutex.
 std::mutex g_multi_wait_mutex;
 std::condition_variable g_multi_wait_cv;
 std::uint64_t g_multi_wait_epoch = 0u;
 
-void notify_multi_waiters() {
+void notify_multi_waiters_impl() {
     {
         std::lock_guard<std::mutex> lock(g_multi_wait_mutex);
         ++g_multi_wait_epoch;
@@ -295,7 +296,7 @@ void signal_event(EventState& state) {
     } else {
         state.cv.notify_one();
     }
-    notify_multi_waiters();
+    notify_multi_waiters_impl();
 }
 
 void cleanup_expired_named_events_locked(
@@ -622,6 +623,8 @@ std::uint32_t interlocked_add(ThreadCtx& thread, std::uint32_t address,
 
 }  // namespace
 
+void notify_multi_waiters() { notify_multi_waiters_impl(); }
+
 std::uint32_t InterlockedIncrement(ThreadCtx& thread, std::uint32_t arg0) {
     return interlocked_add(thread, arg0, 1, "InterlockedIncrement");
 }
@@ -737,6 +740,10 @@ std::uint32_t WaitForSingleObject(ThreadCtx& thread, std::uint32_t arg0,
     const auto state =
         thread.process->handles().lookup<EventState>(arg0, HandleTag::Event);
     if (!state) {
+        const auto semaphore = lookup_semaphore(thread, arg0);
+        if (semaphore) {
+            return wait_semaphore_state(*semaphore, arg1);
+        }
         thread.last_error = kErrorInvalidHandle;
         return kWaitFailed;
     }
@@ -790,9 +797,13 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
         thread.last_error = kErrorInvalidParameter;
         return kWaitFailed;
     }
+    struct WaitTarget {
+        std::shared_ptr<EventState> event;
+        std::shared_ptr<SemaphoreState> semaphore;
+    };
     auto& memory = thread.process->memory();
-    std::vector<std::shared_ptr<EventState>> states;
-    states.reserve(count);
+    std::vector<WaitTarget> targets;
+    targets.reserve(count);
     for (std::uint32_t index = 0u; index < count; ++index) {
         const auto raw = memory.rd32(handles_address + index * 4u);
         if (!raw.has_value()) {
@@ -803,17 +814,23 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
             // Treat the feeder thread handle as an already-signaled object
             // after joining it (same hook as WaitForSingleObject).
             thread.process->audio().joinFeeder();
-            states.push_back(nullptr);
+            targets.push_back(WaitTarget{});
             continue;
         }
-        const auto state =
+        const auto event =
             thread.process->handles().lookup<EventState>(*raw,
                                                          HandleTag::Event);
-        if (!state) {
-            thread.last_error = kErrorInvalidHandle;
-            return kWaitFailed;
+        if (event) {
+            targets.push_back(WaitTarget{event, nullptr});
+            continue;
         }
-        states.push_back(state);
+        const auto semaphore = lookup_semaphore(thread, *raw);
+        if (semaphore) {
+            targets.push_back(WaitTarget{nullptr, semaphore});
+            continue;
+        }
+        thread.last_error = kErrorInvalidHandle;
+        return kWaitFailed;
     }
 
     const bool infinite = timeout == kInfinite;
@@ -826,51 +843,90 @@ std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0,
     std::uint64_t seen_epoch = g_multi_wait_epoch;
     for (;;) {
         if (!wait_all) {
-            for (std::size_t index = 0u; index < states.size(); ++index) {
-                if (!states[index]) {
+            for (std::size_t index = 0u; index < targets.size(); ++index) {
+                const auto& target = targets[index];
+                if (!target.event && !target.semaphore) {
                     return kWaitObject0 +
                            static_cast<std::uint32_t>(index);
                 }
-                std::lock_guard<std::mutex> state_lock(states[index]->mutex);
-                if (states[index]->signaled) {
-                    if (!states[index]->manual_reset) {
-                        states[index]->signaled = false;
+                if (target.event) {
+                    std::lock_guard<std::mutex> state_lock(
+                        target.event->mutex);
+                    if (target.event->signaled) {
+                        if (!target.event->manual_reset) {
+                            target.event->signaled = false;
+                        }
+                        return kWaitObject0 +
+                               static_cast<std::uint32_t>(index);
                     }
-                    return kWaitObject0 +
-                           static_cast<std::uint32_t>(index);
+                } else {
+                    std::lock_guard<std::mutex> state_lock(
+                        target.semaphore->mutex);
+                    if (target.semaphore->count > 0) {
+                        --target.semaphore->count;
+                        return kWaitObject0 +
+                               static_cast<std::uint32_t>(index);
+                    }
                 }
             }
         } else {
             bool all_signaled = false;
             {
-                std::vector<EventState*> unique_states;
-                unique_states.reserve(states.size());
-                for (const auto& state : states) {
-                    if (state) unique_states.push_back(state.get());
+                std::vector<std::mutex*> unique_mutexes;
+                unique_mutexes.reserve(targets.size());
+                std::vector<std::pair<SemaphoreState*, std::int32_t>>
+                    sem_required;
+                for (const auto& target : targets) {
+                    if (target.event) {
+                        unique_mutexes.push_back(&target.event->mutex);
+                    } else if (target.semaphore) {
+                        unique_mutexes.push_back(&target.semaphore->mutex);
+                        bool found = false;
+                        for (auto& entry : sem_required) {
+                            if (entry.first == target.semaphore.get()) {
+                                ++entry.second;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found) {
+                            sem_required.emplace_back(target.semaphore.get(),
+                                                      1);
+                        }
+                    }
                 }
-                std::sort(unique_states.begin(), unique_states.end());
-                unique_states.erase(
-                    std::unique(unique_states.begin(), unique_states.end()),
-                    unique_states.end());
+                std::sort(unique_mutexes.begin(), unique_mutexes.end());
+                unique_mutexes.erase(
+                    std::unique(unique_mutexes.begin(), unique_mutexes.end()),
+                    unique_mutexes.end());
                 std::vector<std::unique_lock<std::mutex>> state_locks;
-                state_locks.reserve(unique_states.size());
-                for (EventState* state : unique_states) {
-                    state_locks.emplace_back(state->mutex);
+                state_locks.reserve(unique_mutexes.size());
+                for (std::mutex* mutex : unique_mutexes) {
+                    state_locks.emplace_back(*mutex);
                 }
                 all_signaled = true;
-                for (const auto& state : states) {
-                    if (!state) continue;
-                    if (!state->signaled) {
+                for (const auto& target : targets) {
+                    if (target.event && !target.event->signaled) {
                         all_signaled = false;
                         break;
                     }
                 }
                 if (all_signaled) {
-                    for (const auto& state : states) {
-                        if (!state) continue;
-                        if (!state->manual_reset) {
-                            state->signaled = false;
+                    for (const auto& entry : sem_required) {
+                        if (entry.first->count < entry.second) {
+                            all_signaled = false;
+                            break;
                         }
+                    }
+                }
+                if (all_signaled) {
+                    for (const auto& target : targets) {
+                        if (target.event && !target.event->manual_reset) {
+                            target.event->signaled = false;
+                        }
+                    }
+                    for (const auto& entry : sem_required) {
+                        entry.first->count -= entry.second;
                     }
                 }
             }
