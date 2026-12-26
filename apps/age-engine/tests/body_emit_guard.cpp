@@ -19038,6 +19038,37 @@ void guard_lea_esp_ebp_epilogue() {
     }
 }
 
+void guard_cpuid_lowering() {
+    const std::vector<u8> bytes = bytes_of({
+        0xB8, 0x01, 0x00, 0x00, 0x00,  // mov eax, 1
+        0x0F, 0xA2,                    // cpuid
+        0x89, 0xD0,                    // mov eax, edx
+        0xC3,                          // ret
+    });
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult r = emit_bytes(bytes, facts, abi);
+    check(r.spots.empty(), "cpuid_lowering: no manual spots");
+    check(r.definition.find("op_unsupported") == std::string::npos,
+          "cpuid_lowering: no op_unsupported");
+    check(r.definition.find("manual_trap") == std::string::npos,
+          "cpuid_lowering: no manual_trap");
+    check(r.definition.find("rt::cpuid_result ") != std::string::npos &&
+              r.definition.find("= rt::cpuid(eax);") != std::string::npos,
+          "cpuid_lowering: calls rt::cpuid(eax)");
+    check(r.definition.find(".eax;") != std::string::npos &&
+              r.definition.find(".ebx;") != std::string::npos &&
+              r.definition.find(".ecx;") != std::string::npos &&
+              r.definition.find(".edx;") != std::string::npos,
+          "cpuid_lowering: writes eax/ebx/ecx/edx");
+    remember("cpuid_lowering", r.definition);
+    const std::string header = render_support_header({});
+    check(header.find("struct cpuid_result") != std::string::npos &&
+              header.find("inline cpuid_result cpuid(std::uint32_t leaf)") !=
+                  std::string::npos,
+          "cpuid_lowering: support header declares rt::cpuid");
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -19164,6 +19195,7 @@ int main() {
     guard_x87_split64_stack_args();
     guard_packed_non_tail_stack_args();
     guard_lea_esp_ebp_epilogue();
+    guard_cpuid_lowering();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

@@ -1497,6 +1497,12 @@ bool is_pause_hint(const DecodedInsn& insn) {
            insn.seg_override == SegOverride::None;
 }
 
+bool is_cpuid_insn(const DecodedInsn& insn) {
+    return insn.mnemonic == "cpuid" && insn.operand_count == 0 &&
+           !insn.lock && insn.rep == 0 &&
+           insn.seg_override == SegOverride::None;
+}
+
 bool classify_string_op(const DecodedInsn& insn, StringOpPlan* plan) {
     static const std::pair<std::string, StringOpKind> kForms[] = {
         {"movs", StringOpKind::Movs},
@@ -7917,7 +7923,7 @@ bool Lowerer::check_instruction(std::size_t index) {
         }
         return true;
     }
-    if (is_pause_hint(insn)) {
+    if (is_pause_hint(insn) || is_cpuid_insn(insn)) {
         return true;
     }
     if (insn.rep != 0 || insn.op == Op::Stosd) {
@@ -20588,6 +20594,16 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
     }
     if (is_pause_hint(insn)) {
         out += kIndent + "// pause (spin-wait hint)\n";
+        return true;
+    }
+    if (is_cpuid_insn(insn)) {
+        const std::string res = new_temp();
+        code += kIndent + "rt::cpuid_result " + res + " = rt::cpuid(eax);\n";
+        code += kIndent + "eax = " + res + ".eax;\n";
+        code += kIndent + "ebx = " + res + ".ebx;\n";
+        code += kIndent + "ecx = " + res + ".ecx;\n";
+        code += kIndent + "edx = " + res + ".edx;\n";
+        out += code;
         return true;
     }
     switch (insn.op) {

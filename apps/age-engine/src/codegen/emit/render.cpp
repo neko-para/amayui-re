@@ -188,6 +188,12 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    std::uint32_t old_value;\n";
     text += "    bool exchanged;\n";
     text += "};\n\n";
+    text += "struct cpuid_result {\n";
+    text += "    std::uint32_t eax;\n";
+    text += "    std::uint32_t ebx;\n";
+    text += "    std::uint32_t ecx;\n";
+    text += "    std::uint32_t edx;\n";
+    text += "};\n\n";
     text += "inline std::uint8_t rd8(std::uint32_t address) {\n";
     text += "    (void)address;\n";
     text += "    return {};\n";
@@ -247,6 +253,10 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "}\n";
     text += "inline void trap(std::uint32_t code) {\n";
     text += "    (void)code;\n";
+    text += "}\n";
+    text += "inline cpuid_result cpuid(std::uint32_t leaf) {\n";
+    text += "    (void)leaf;\n";
+    text += "    return {};\n";
     text += "}\n";
     // Non-runtime manual placeholder: no-op so -fsyntax-only and the body
     // emitter guard keep compiling.  The runtime branch defines the

@@ -38,6 +38,13 @@ struct cmpxchg_result {
     bool exchanged;
 };
 
+struct cpuid_result {
+    std::uint32_t eax;
+    std::uint32_t ebx;
+    std::uint32_t ecx;
+    std::uint32_t edx;
+};
+
 namespace detail {
 
 [[noreturn]] inline void generated_runtime_abort(const char* what,
@@ -293,6 +300,21 @@ inline div_result sdiv32(std::uint32_t hi, std::uint32_t lo,
 
 inline void trap(std::uint32_t code) {
     detail::generated_runtime_abort("guest trap", code);
+}
+
+// Deterministic fake CPUID constant table matching emulator-lift
+// (lift_gen_emit.cpp:8401-8416 / exec_integer.cpp:595-614).
+inline cpuid_result cpuid(std::uint32_t leaf) {
+    switch (leaf) {
+        case 0x0u:
+            return {1u, 0x756E6547u, 0x6C65746Eu, 0x49656E69u};
+        case 0x1u:
+            return {1778u, 2048u, 0u, 1u};
+        case 0x80000000u:
+            return {0x80000004u, 0u, 0u, 0u};
+        default:
+            return {0u, 0u, 0u, 0u};
+    }
 }
 
 // Loud runtime failure for a primary manual lowering point.  Never returns;
