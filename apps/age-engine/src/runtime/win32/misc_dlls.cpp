@@ -46,6 +46,7 @@
 #include <utility>
 #include <vector>
 
+#include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32 {
@@ -291,7 +292,7 @@ bool ensure_overlay_directory(ThreadCtx& thread,
         return false;
     }
     auto& vfs = thread.process->vfs();
-    const std::filesystem::path path{std::string(relative)};
+    const std::filesystem::path path = kernel32::fs_path_from_utf8(relative);
     if (vfs.is_directory(path)) {
         return true;
     }
@@ -702,7 +703,8 @@ bool load_version_block(ThreadCtx& thread, const std::string& guest_path,
                         std::vector<std::uint8_t>* out) {
     out->clear();
     std::string relative;
-    if (!guest_path_to_vfs_relative(guest_path, &relative)) {
+    if (!guest_path_to_vfs_relative(kernel32::cp932_text_to_utf8(guest_path),
+                                    &relative)) {
         thread.last_error = kErrorFileNotFound;
         return false;
     }
@@ -711,7 +713,7 @@ bool load_version_block(ThreadCtx& thread, const std::string& guest_path,
         return false;
     }
     const auto bytes = thread.process->vfs().read_file(
-        std::filesystem::path(relative));
+        kernel32::fs_path_from_utf8(relative));
     if (!bytes.has_value()) {
         thread.last_error = kErrorFileNotFound;
         return false;
@@ -1128,7 +1130,10 @@ std::uint32_t MakeSureDirectoryPathExists(ThreadCtx& thread,
         return 0u;
     }
     auto& vfs = thread.process->vfs();
-    const std::string slashed = to_forward_slashes(path);
+    // Decode CP932 -> UTF-8 before byte-wise slash normalization so Shift-JIS
+    // 0x5C trail bytes (e.g. 表 = 95 5C, 能 = 94 5C) are not turned into '/'.
+    const std::string slashed =
+        to_forward_slashes(kernel32::cp932_text_to_utf8(path));
     if (const SpecialRoot* root = find_special_root(slashed)) {
         if (!ensure_overlay_directory(thread, root->sub)) {
             thread.last_error = kErrorAccessDenied;
@@ -1159,14 +1164,16 @@ std::uint32_t MakeSureDirectoryPathExists(ThreadCtx& thread,
         if (!guest_path_to_vfs_relative(directory, &relative)) {
             continue;
         }
-        if (vfs.is_directory(std::filesystem::path(relative))) {
+        const std::filesystem::path rel_path =
+            kernel32::fs_path_from_utf8(relative);
+        if (vfs.is_directory(rel_path)) {
             continue;  // already present counts as success
         }
         if (!vfs.overlay_enabled()) {
             thread.last_error = kErrorAccessDenied;
             return 0u;
         }
-        if (!vfs.create_directories(std::filesystem::path(relative))) {
+        if (!vfs.create_directories(rel_path)) {
             thread.last_error = kErrorPathNotFound;
             return 0u;
         }

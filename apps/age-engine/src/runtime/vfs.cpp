@@ -23,6 +23,11 @@ std::string path_to_utf8(const std::filesystem::path& path) {
     return to_utf8(path.u8string());
 }
 
+std::filesystem::path path_from_utf8(std::string_view text) {
+    return std::filesystem::path{std::u8string(
+        reinterpret_cast<const char8_t*>(text.data()), text.size())};
+}
+
 }  // namespace
 
 std::string Vfs::ascii_lower(std::string_view text) {
@@ -230,7 +235,7 @@ Vfs::LookupResult Vfs::lookup_locked(const std::filesystem::path& root,
             if (allow_missing) {
                 std::filesystem::path target = current;
                 for (std::size_t rest = index; rest < segments.size(); ++rest) {
-                    target /= segments[rest];
+                    target /= path_from_utf8(segments[rest]);
                 }
                 result.status = LookupStatus::Ok;
                 result.host_path = std::move(target);
@@ -247,7 +252,7 @@ Vfs::LookupResult Vfs::lookup_locked(const std::filesystem::path& root,
             if (allow_missing) {
                 std::filesystem::path target = current;
                 for (std::size_t rest = index; rest < segments.size(); ++rest) {
-                    target /= segments[rest];
+                    target /= path_from_utf8(segments[rest]);
                 }
                 result.status = LookupStatus::Ok;
                 result.host_path = std::move(target);

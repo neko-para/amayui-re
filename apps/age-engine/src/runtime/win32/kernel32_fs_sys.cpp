@@ -70,6 +70,7 @@
 #include <sys/types.h>
 #endif
 
+#include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -200,7 +201,7 @@ std::string path_to_utf8(const fs::path& path) {
 }
 
 fs::path path_from_text(std::string_view text) {
-    return fs::path(std::string(text));
+    return kernel32::fs_path_from_utf8(text);
 }
 
 bool read_guest_ansi(ThreadCtx& thread, std::uint32_t address,
@@ -378,7 +379,8 @@ bool read_guest_path_relative(ThreadCtx& thread, std::uint32_t address,
     if (!read_guest_ansi(thread, address, &raw)) {
         return false;
     }
-    return normalize_guest_path(raw, relative);
+    // Decode CP932 -> UTF-8 before normalize_guest_path turns '\\' into '/'.
+    return normalize_guest_path(kernel32::cp932_text_to_utf8(raw), relative);
 }
 
 bool parent_directory_exists(Vfs& vfs, const std::string& relative) {
@@ -1726,7 +1728,8 @@ std::uint32_t find_first_file_a(ThreadCtx& thread,
     }
     std::string dir_relative;
     std::string pattern;
-    if (!parse_find_pattern(raw, &dir_relative, &pattern)) {
+    if (!parse_find_pattern(kernel32::cp932_text_to_utf8(raw), &dir_relative,
+                            &pattern)) {
         thread.last_error = kErrorInvalidName;
         return kInvalidHandleValue;
     }

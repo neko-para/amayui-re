@@ -1,9 +1,11 @@
 #pragma once
 
 // 共享 CP932 解码原语（实现与码表在 kernel32_locale_misc.cpp，唯一一份）。
-// 供 gdi32 的 A 版 API（uChar / 文本字节）与 user32 对话框文本复用。
+// 供 gdi32 的 A 版 API（uChar / 文本字节）、user32 对话框文本及所有 -A 路径
+// shim 复用（CP932 → UTF-8 → std::u8string → std::filesystem::path）。
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -13,7 +15,19 @@ namespace age::runtime::win32::kernel32 {
 // 非法序列按 lift 的兜底口径原样返回 uchar（调用方会进 .notdef，不崩）。
 std::uint32_t cp932_uchar_to_unicode(std::uint32_t uchar);
 
-// CP932 字节串 → UTF-8（非法序列输出 U+FFFD）。只用于宿主显示 / 诊断文本。
+// CP932 字节串 → UTF-8（非法序列输出 U+FFFD）。用于宿主显示 / 诊断文本
+// 以及 -A 路径 shim 在按 `/` / `\` 归一化之前的解码。
 std::string cp932_text_to_utf8(std::string_view bytes);
+
+// UTF-8 字节串 → std::filesystem::path（经 std::u8string，避免宿主 CP_ACP）。
+inline std::filesystem::path fs_path_from_utf8(std::string_view utf8) {
+    return std::filesystem::path{std::u8string(
+        reinterpret_cast<const char8_t*>(utf8.data()), utf8.size())};
+}
+
+// CP932 字节串 → UTF-8 → std::filesystem::path（经 std::u8string）。
+inline std::filesystem::path fs_path_from_cp932(std::string_view bytes) {
+    return fs_path_from_utf8(cp932_text_to_utf8(bytes));
+}
 
 }  // namespace age::runtime::win32::kernel32

@@ -11,14 +11,19 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "functions.hpp"
 #include "runtime/address_layout.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "runtime/vfs.h"
+#include "runtime/win32/kernel32_cp932.h"
+#include "win32_shims.hpp"
 
 namespace {
 
@@ -1188,6 +1193,65 @@ void guard_crt_locale(ProcessState& process, std::uint32_t base) {
           "crt_locale: temporary guest scratch is released");
 }
 
+void guard_vfs_cp932_paths(ProcessState& process, std::uint32_t base) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path temp_root =
+        fs::temp_directory_path(ec) / "age_engine_vfs_cp932_guard";
+    check(!ec, "vfs_cp932: temp_directory_path succeeds");
+    fs::remove_all(temp_root, ec);
+    ec.clear();
+    fs::create_directories(temp_root, ec);
+    check(!ec, "vfs_cp932: create temp overlay root");
+
+    auto& vfs = process.vfs();
+    vfs.set_appdata_root(temp_root);
+
+    // (a) VFS accepts non-ASCII UTF-8 segments without ERROR_NO_UNICODE_TRANSLATION.
+    const fs::path utf8_rel =
+        age::runtime::win32::kernel32::fs_path_from_utf8("日本語/表示/能力");
+    check(vfs.create_directories(utf8_rel),
+          "vfs_cp932: create_directories with non-ASCII UTF-8 segments");
+    check(vfs.is_directory(utf8_rel),
+          "vfs_cp932: is_directory finds non-ASCII UTF-8 segments");
+    check(vfs.resolve(utf8_rel, true).has_value(),
+          "vfs_cp932: resolve finds non-ASCII UTF-8 segments");
+
+    // (b) MakeSureDirectoryPathExists decodes CP932 before slash normalization,
+    //     so Shift-JIS 0x5C trail bytes (表=95 5C, 能=94 5C) are not split on '/'.
+    const std::string cp932_guest =
+        "C:\\\x95\x5C\x8E\xA6\\\x94\x5C\x97\xCD\\file.txt";
+    const std::uint32_t guest_path_addr = base + 0x400u;
+    write_bytes(process, guest_path_addr, cp932_guest.c_str(),
+                cp932_guest.size() + 1u);
+    auto& thread = age::runtime::current_thread();
+    const std::uint32_t ok =
+        age::runtime::win32::imagehlp::MakeSureDirectoryPathExists(
+            thread, guest_path_addr);
+    check(ok == 1u,
+          "vfs_cp932: MakeSureDirectoryPathExists succeeds on CP932 0x5C trail bytes");
+
+    const fs::path expected_rel =
+        age::runtime::win32::kernel32::fs_path_from_utf8("表示/能力");
+    check(vfs.is_directory(expected_rel),
+          "vfs_cp932: decoded CP932 directory 表示/能力 exists in VFS");
+    const fs::path expected_host = temp_root / expected_rel;
+    check(fs::is_directory(expected_host, ec) && !ec,
+          "vfs_cp932: decoded CP932 directory 表示/能力 exists on host");
+
+    // Ensure no split directories were created under temp_root (only 日本語 and 表示).
+    std::size_t top_entries = 0u;
+    for (const auto& entry : fs::directory_iterator(temp_root, ec)) {
+        (void)entry;
+        ++top_entries;
+    }
+    check(top_entries == 2u,
+          "vfs_cp932: CP932 0x5C trail byte did not split directory hierarchy");
+
+    vfs.set_appdata_root({});
+    fs::remove_all(temp_root, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1201,6 +1265,7 @@ int main() {
     guard_itoa_s(process, base);
     guard_crt_math(process, base);
     guard_crt_locale(process, base);
+    guard_vfs_cp932_paths(process, base);
     guard_memset(process, base);
     guard_strlen(process, base);
     guard_initterm_e(process, base);

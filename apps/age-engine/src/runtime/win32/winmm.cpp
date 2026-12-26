@@ -57,6 +57,7 @@
 #include <utility>
 #include <vector>
 
+#include "kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32 {
@@ -577,12 +578,13 @@ std::uint32_t mmioOpenA(ThreadCtx& thread, std::uint32_t pszFileName,
             return 0u;
         }
         std::string relative;
-        if (!guest_path_to_vfs_relative(path, &relative)) {
+        if (!guest_path_to_vfs_relative(kernel32::cp932_text_to_utf8(path),
+                                        &relative)) {
             set_error(kMmioerrPathNotFound);
             return 0u;
         }
-        const auto bytes =
-            thread.process->vfs().read_file(std::filesystem::path(relative));
+        const auto bytes = thread.process->vfs().read_file(
+            kernel32::fs_path_from_utf8(relative));
         if (!bytes.has_value()) {
             set_error(kMmioerrFileNotFound);
             return 0u;
