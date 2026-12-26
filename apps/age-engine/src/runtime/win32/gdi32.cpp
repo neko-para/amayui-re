@@ -36,10 +36,11 @@
 //     host FontEngine as a missing-glyph fallback (the main face stays Amayui
 //     CN); Remove releases it in O(1).  *pNumFonts is written as 1 on success
 //     and 0 on failure.
-//   * EnumFontFamiliesExA validates the DC and callback; age-engine currently
-//     has no guest-callback dispatch (the generated `call_indirect` helper
-//     aborts), so no callback can be invoked and the call reports failure (0)
-//     rather than fabricating an enumeration.
+//   * EnumFontFamiliesExA validates the DC and callback, resolves the guest
+//     callback via the signature-checked `guest_fn_lookup()` bridge, writes
+//     TEXTMETRICA once and each of the 16 CP932 family names into a guest-heap
+//     LOGFONTA (echoing the requested `lfCharSet`), invokes the callback with
+//     `TRUETYPE_FONTTYPE` (4), stops on 0, and returns the last callback result.
 //
 // Everything here is portable C++20.  Guest memory is only touched through
 // MemoryArena's checked rd*/wr* helpers; every GDI operation holds the GDI
@@ -60,6 +61,7 @@
 #include <vector>
 
 #include "kernel32_cp932.h"
+#include "runtime/dynamic_dispatch.h"
 #include "runtime/font_engine.h"
 #include "win32_shims.hpp"
 
@@ -2123,28 +2125,141 @@ std::uint32_t DeleteDC(ThreadCtx& thread, std::uint32_t arg0) {
     return 1u;
 }
 
+constexpr std::uint32_t kTrueTypeFontType = 4u;
+
+// Enumerated font family names in fixed order, pre-encoded as CP932 bytes
+// matching apps/emulator-lift/src/win32-shim/gdi32_font.cpp:kEnumFamilyNames.
+constexpr const char* kEnumFamilyNames[] = {
+    "Amayui CN",
+    "\x82\x6C\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4E",  // ＭＳ ゴシック
+    "\x82\x6C\x82\x72\x20\x96\xBE\x92\xA9",                  // ＭＳ 明朝
+    "AGE Extend",
+    "\x49\x50\x41\x20\x50\x83\x53\x83\x56\x83\x62\x83\x4E",  // IPA Pゴシック
+    "\x49\x50\x41\x20\x50\x96\xBE\x92\xA9",                  // IPA P明朝
+    "MS PMincho",
+    "MS Mincho",
+    "MS UI Gothic",
+    "MS PGothic MC",
+    "MS PGothic",
+    "MS Gothic",
+    "Meiryo UI Bold",
+    "Meiryo UI",
+    "Meiryo Bold",
+    "Meiryo",
+};
+
+using EnumFontFamExProcFn = std::uint32_t (*)(std::uint32_t, std::uint32_t,
+                                              std::uint32_t, std::uint32_t);
+
 std::uint32_t EnumFontFamiliesExA(ThreadCtx& thread, std::uint32_t arg0,
                                   std::uint32_t arg1, std::uint32_t arg2,
                                   std::uint32_t arg3, std::uint32_t arg4) {
-    (void)arg1;
-    (void)arg3;
     (void)arg4;
-    if (thread.process == nullptr) {
+    if (thread.process == nullptr || arg2 == 0u) {
         return 0u;
     }
-    if (arg2 == 0u) {
+    FontDesc desc;
+    if (!copy_dc_font(thread, arg0, &desc)) {
         return 0u;
     }
-    GdiStore& s = store();
-    std::lock_guard<std::mutex> lock(s.mutex);
-    const auto it = s.objects.find(arg0);
-    if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+    const auto lookup = thread.process->guest_fn_lookup();
+    if (lookup == nullptr) {
         return 0u;
     }
-    // age-engine has no guest-callback dispatch yet (the generated
-    // call_indirect helper aborts); invoking arg2 is impossible here.  Report
-    // failure instead of fabricating a successful empty enumeration.
-    return 0u;
+    constexpr auto kSignature =
+        dynamic_dispatch::fn_traits<
+            std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::uint32_t)>::signature;
+    std::uintptr_t cb_addr = 0;
+    const char* module = nullptr;
+    const char* name = nullptr;
+    if (!lookup(arg2, kSignature, &cb_addr, &module, &name) || cb_addr == 0u) {
+        return 0u;
+    }
+    const auto cb = reinterpret_cast<EnumFontFamExProcFn>(cb_addr);
+
+    std::uint8_t charset = desc.charset;
+    if (arg1 != 0u && arg1 <= 0xFFFFFFFFu - 23u) {
+        if (const auto requested = thread.process->memory().rd8(arg1 + 23u);
+            requested.has_value()) {
+            charset = *requested;
+        }
+    }
+
+    FontModel model;
+    bool have_model = false;
+    if (FontEngine* fonts = font_engine_if_available(thread)) {
+        have_model = real_text_metrics(*fonts, desc, &model);
+    }
+    if (!have_model) {
+        model = metrics_cache().model(desc);
+    }
+
+    constexpr std::uint32_t kEnumBufSize = kLogFontSize + kTextMetricSize;
+    auto& heap = thread.process->heap();
+    const std::uint32_t buf_ea = heap.allocate(kEnumBufSize, 16u);
+    if (buf_ea == 0u) {
+        return 0u;
+    }
+    struct HeapReleaseGuard {
+        GuestHeap& heap;
+        std::uint32_t ea;
+        ~HeapReleaseGuard() {
+            if (ea != 0u) {
+                (void)heap.release(ea);
+            }
+        }
+    } release_guard{heap, buf_ea};
+
+    const std::uint32_t page_base = buf_ea & ~4095u;
+    const std::uint64_t buf_end =
+        static_cast<std::uint64_t>(buf_ea) + kEnumBufSize;
+    const std::uint64_t page_end = (buf_end + 4095u) & ~std::uint64_t{4095u};
+    if (page_end > (std::uint64_t{1} << 32) ||
+        thread.process->memory().virtual_alloc(
+            page_base, static_cast<std::uint32_t>(page_end - page_base),
+            MemoryArena::AllocMode::Commit,
+            MemoryProtection::ReadWrite) != page_base) {
+        return 0u;
+    }
+
+    const std::uint32_t lf_ea = buf_ea;
+    const std::uint32_t tm_ea = buf_ea + kLogFontSize;
+    if (!write_text_metric(thread, tm_ea, model)) {
+        return 0u;
+    }
+
+    std::uint32_t ret = 0u;
+    for (const char* family : kEnumFamilyNames) {
+        std::array<std::uint8_t, kLogFontSize> lf{};
+        put_u32(lf.data() + 0, static_cast<std::uint32_t>(desc.height));
+        put_u32(lf.data() + 4, static_cast<std::uint32_t>(desc.width));
+        put_u32(lf.data() + 8, static_cast<std::uint32_t>(desc.escapement));
+        put_u32(lf.data() + 12, static_cast<std::uint32_t>(desc.orientation));
+        put_u32(lf.data() + 16, static_cast<std::uint32_t>(desc.weight));
+        lf[20] = desc.italic;
+        lf[21] = desc.underline;
+        lf[22] = desc.strike_out;
+        lf[23] = charset;
+        lf[24] = desc.out_precision;
+        lf[25] = desc.clip_precision;
+        lf[26] = desc.quality;
+        lf[27] = desc.pitch_and_family;
+        const std::string_view face(family);
+        const std::size_t copy_len =
+            std::min<std::size_t>(face.size(), kLogFaceNameLength - 1u);
+        for (std::size_t i = 0; i < copy_len; ++i) {
+            lf[kLogFaceNameOffset + i] = static_cast<std::uint8_t>(face[i]);
+        }
+        if (!write_guest_bytes(thread, lf_ea, lf.data(), lf.size())) {
+            return 0u;
+        }
+        ret = cb(lf_ea, tm_ea, kTrueTypeFontType, arg3);
+        if (ret == 0u) {
+            return 0u;
+        }
+    }
+    return ret;
 }
 
 std::uint32_t CreateICA(ThreadCtx& thread, std::uint32_t arg0,

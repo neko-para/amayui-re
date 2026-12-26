@@ -19,6 +19,7 @@
 
 #include "functions.hpp"
 #include "runtime/address_layout.h"
+#include "runtime/dynamic_dispatch.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
 #include "runtime/vfs.h"
@@ -1252,6 +1253,113 @@ void guard_vfs_cp932_paths(ProcessState& process, std::uint32_t base) {
     fs::remove_all(temp_root, ec);
 }
 
+struct EnumFontGuardState {
+    ProcessState* process = nullptr;
+    std::vector<std::string> names;
+    std::uint32_t font_type_ok = 1u;
+    std::uint32_t charset_ok = 1u;
+    std::uint32_t stop_after = 0u;
+    std::uint32_t last_lparam = 0u;
+};
+
+EnumFontGuardState* g_enum_font_state = nullptr;
+
+std::uint32_t fake_enum_font_cb(std::uint32_t lf_ea, std::uint32_t tm_ea,
+                                std::uint32_t font_type, std::uint32_t lparam) {
+    (void)tm_ea;
+    auto* st = g_enum_font_state;
+    st->last_lparam = lparam;
+    if (font_type != 4u) {
+        st->font_type_ok = 0u;
+    }
+    const auto charset = st->process->memory().rd8(lf_ea + 23u);
+    if (!charset.has_value() || *charset != 0x80u) {
+        st->charset_ok = 0u;
+    }
+    std::string face;
+    for (std::uint32_t i = 0; i < 32u; ++i) {
+        const auto ch = st->process->memory().rd8(lf_ea + 28u + i);
+        if (!ch.has_value() || *ch == 0u) break;
+        face.push_back(static_cast<char>(*ch));
+    }
+    st->names.push_back(std::move(face));
+    if (st->stop_after != 0u && st->names.size() >= st->stop_after) {
+        return 0u;
+    }
+    return 7u;
+}
+
+bool fake_enum_font_lookup(std::uint32_t ea,
+                           age::runtime::dynamic_dispatch::SignatureTag expected,
+                           std::uintptr_t* out_addr, const char** out_module,
+                           const char** out_name) {
+    constexpr auto kSig =
+        age::runtime::dynamic_dispatch::fn_traits<
+            std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::uint32_t)>::signature;
+    if (ea != 0x00401234u || expected != kSig) {
+        return false;
+    }
+    *out_addr = reinterpret_cast<std::uintptr_t>(&fake_enum_font_cb);
+    *out_module = "guard";
+    *out_name = "fake_enum_font_cb";
+    return true;
+}
+
+void guard_enum_font_families() {
+    constexpr std::uint32_t kHeapBase = 0x20000000u;
+    constexpr std::uint32_t kHeapSize = 0x00010000u;
+    ProcessState process(kHeapBase, kHeapSize);
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    process.set_guest_fn_lookup(&fake_enum_font_lookup);
+
+    const std::uint32_t lf_in = process.memory().virtual_alloc(0x1000u);
+    check(lf_in != 0u, "enum_font: allocate LOGFONTA input");
+    check(process.memory().wr8(lf_in + 23u, 0x80u),
+          "enum_font: write requested lfCharSet=0x80");
+
+    const std::uint32_t hdc =
+        age::runtime::win32::gdi32::CreateICA(*thread, 0u, 0u, 0u, 0u);
+    check(hdc != 0u, "enum_font: CreateICA succeeds");
+
+    EnumFontGuardState st;
+    st.process = &process;
+    g_enum_font_state = &st;
+
+    const std::uint32_t full_ret =
+        age::runtime::win32::gdi32::EnumFontFamiliesExA(
+            *thread, hdc, lf_in, 0x00401234u, 0xCAFEBABEu, 0u);
+    check(full_ret == 7u, "enum_font: returns last callback value");
+    check(st.names.size() == 16u, "enum_font: enumerates all 16 families");
+    check(st.font_type_ok == 1u, "enum_font: FontType == TRUETYPE_FONTTYPE (4)");
+    check(st.charset_ok == 1u, "enum_font: echoes lfCharSet == 0x80");
+    check(st.last_lparam == 0xCAFEBABEu, "enum_font: forwards lParam");
+    check(std::find(st.names.begin(), st.names.end(), "MS Gothic") !=
+              st.names.end(),
+          "enum_font: includes MS Gothic");
+    check(!st.names.empty() && st.names[0] == "Amayui CN",
+          "enum_font: first family is Amayui CN");
+    check(process.heap().stats().allocated_blocks == 0u,
+          "enum_font: releases guest heap buffer after full enumeration");
+
+    // Early stop when callback returns 0.
+    st = EnumFontGuardState{};
+    st.process = &process;
+    st.stop_after = 3u;
+    const std::uint32_t stop_ret =
+        age::runtime::win32::gdi32::EnumFontFamiliesExA(
+            *thread, hdc, lf_in, 0x00401234u, 0x12345678u, 0u);
+    check(stop_ret == 0u, "enum_font: returns 0 when callback returns 0");
+    check(st.names.size() == 3u, "enum_font: stops immediately on 0");
+    check(process.heap().stats().allocated_blocks == 0u,
+          "enum_font: releases guest heap buffer after early stop");
+
+    g_enum_font_state = nullptr;
+    check(age::runtime::win32::gdi32::DeleteDC(*thread, hdc) == 1u,
+          "enum_font: DeleteDC succeeds");
+}
+
 }  // namespace
 
 int main() {
@@ -1266,6 +1374,7 @@ int main() {
     guard_crt_math(process, base);
     guard_crt_locale(process, base);
     guard_vfs_cp932_paths(process, base);
+    guard_enum_font_families();
     guard_memset(process, base);
     guard_strlen(process, base);
     guard_initterm_e(process, base);

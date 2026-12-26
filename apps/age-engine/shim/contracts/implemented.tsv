@@ -103,7 +103,7 @@ GDI32.dll	CreateFontIndirectA	reads 60-byte LOGFONTA into O(1) font object (full
 GDI32.dll	PtInRegion	half-open canonical rectangle hit test; invalid region -> FALSE
 GDI32.dll	RemoveFontMemResourceEx	O(1) erase of memory-font token; invalid/wrong kind -> FALSE
 GDI32.dll	DeleteDC	O(1) erase DC; decrements selected-object refcounts; invalid -> FALSE
-GDI32.dll	EnumFontFamiliesExA	no guest-callback dispatch in age-engine: validates DC/callback, invokes none, returns 0
+GDI32.dll	EnumFontFamiliesExA	resolves guest callback via guest_fn_lookup(); emits 16 CP932 family names with echoed lfCharSet and TRUETYPE_FONTTYPE(4), stops on 0
 GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely
 GDI32.dll	GetRegionData	RGNDATA (32B header + 16B rects); NULL/short buffer -> required bytes; success -> 1
 GDI32.dll	GetRgnBox	writes bounds (empty -> 0,0,0,0) and returns NULL/SIMPLE/COMPLEX region type
