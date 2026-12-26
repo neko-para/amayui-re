@@ -13017,25 +13017,71 @@ void guard_indirect_caller_cleanup_slots() {
         remember("rule C1 single missing add esp", nr.definition);
     }
 
-    // Rule C1 negative: two consecutive unresolved indirect calls in the same
-    // basic block without `add esp` cleanup (even with a `push` between them)
+    // Rule C1 negative 1: consecutive unresolved indirect calls where the
+    // first call's return value (eax) is pushed as an argument to the second
     // must reject the first call as ManualAmbiguous.
     {
-        const std::vector<u8> consec_unresolved = bytes_of(
+        const std::vector<u8> consec_ret_push = bytes_of(
             {0x8B, 0x03,        // mov eax, [ebx]
              0x6A, 0x01,        // push 1
              0xFF, 0xD0,        // call eax (unresolved #1)
-             0x6A, 0x02,        // push 2
+             0x50,              // push eax (return value flows into #2)
              0x8B, 0x03,        // mov eax, [ebx]
              0xFF, 0xD0,        // call eax (unresolved #2)
              0xC3});            // ret
-        const EmitResult cr = emit_bytes(consec_unresolved, facts, caller_abi);
+        const EmitResult cr = emit_bytes(consec_ret_push, facts, caller_abi);
         check(cr.indirect.size() == 2 &&
                   cr.indirect[0].status == IndirectStatus::ManualAmbiguous &&
-                  cr.indirect[0].note.find("consecutive unresolved indirect") !=
+                  cr.indirect[0].note.find("return value flows into next call") !=
                       std::string::npos,
-              "rule C1 consecutive unresolved indirect calls: first rejected");
-        remember("rule C1 consecutive unresolved indirect calls", cr.definition);
+              "rule C1 consecutive unresolved (push eax): first rejected");
+        remember("rule C1 consecutive unresolved (push eax)", cr.definition);
+    }
+
+    // Rule C1 negative 2: consecutive unresolved indirect calls where the
+    // first call's return value flows via `lea esi, [eax+0x0c]; push esi`
+    // into the second must reject the first call as ManualAmbiguous.
+    {
+        const std::vector<u8> consec_lea_push = bytes_of(
+            {0x8B, 0x03,              // mov eax, [ebx]
+             0x6A, 0x01,              // push 1
+             0xFF, 0xD0,              // call eax (unresolved #1)
+             0x8D, 0x70, 0x0C,        // lea esi, [eax+0x0c]
+             0x56,                    // push esi
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (unresolved #2)
+             0xC3});                  // ret
+        const EmitResult cr = emit_bytes(consec_lea_push, facts, caller_abi);
+        check(cr.indirect.size() == 2 &&
+                  cr.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  cr.indirect[0].note.find("return value flows into next call") !=
+                      std::string::npos,
+              "rule C1 consecutive unresolved (lea+push): first rejected");
+        remember("rule C1 consecutive unresolved (lea+push)", cr.definition);
+    }
+
+    // Rule C1 positive: two sequential independent unresolved indirect calls
+    // where eax is overwritten before the second call and each has its own
+    // push window must both AutoInfer with stack_args == 1.
+    {
+        const std::vector<u8> consec_independent = bytes_of(
+            {0x8B, 0x03,        // mov eax, [ebx]
+             0x6A, 0x01,        // push 1
+             0xFF, 0xD0,        // call eax (unresolved #1)
+             0x8B, 0x03,        // mov eax, [ebx]
+             0x6A, 0x02,        // push 2
+             0xFF, 0xD0,        // call eax (unresolved #2)
+             0xC3});            // ret
+        const EmitResult cr =
+            emit_bytes(consec_independent, facts, caller_abi);
+        require_no_manual(cr, "rule C1 consecutive independent");
+        check(cr.indirect.size() == 2 &&
+                  cr.indirect[0].status == IndirectStatus::AutoInferred &&
+                  cr.indirect[0].stack_args == 1 &&
+                  cr.indirect[1].status == IndirectStatus::AutoInferred &&
+                  cr.indirect[1].stack_args == 1,
+              "rule C1 consecutive independent: both auto_inferred stack_args=1");
+        remember("rule C1 consecutive independent", cr.definition);
     }
 
     // Rule C1 positive: two consecutive indirect calls in the same block where

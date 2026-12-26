@@ -6103,6 +6103,8 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                             IndirectPlan plan;
                             const std::size_t saved_incompat =
                                 result_.incompatible.size();
+                            const std::size_t saved_override_errors =
+                                result_.override_errors.size();
                             const bool has_saved_plan =
                                 i < indirect_plans_.size();
                             const IndirectPlan saved_plan =
@@ -6111,6 +6113,8 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                             infer_indirect_call(i, b, temp_pending, false,
                                                 unconsumed_pushes, &plan);
                             result_.incompatible.resize(saved_incompat);
+                            result_.override_errors.resize(
+                                saved_override_errors);
                             if (has_saved_plan) indirect_plans_[i] = saved_plan;
                             if (plan.live && !plan.has_override &&
                                 plan.status == IndirectStatus::AutoInferred &&
@@ -16309,7 +16313,13 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             // Rule C1: without same-block `add esp` evidence, allow natural
             // consumption of all pending slots unless another unresolved
             // indirect call follows in the same basic block (only `push` and
-            // esp-preserving instructions may sit between them).
+            // esp-preserving instructions may sit between them) AND either:
+            //   1. the first call's return value (eax) flows into the next
+            //      call's pushed args or target/register reads, or
+            //   2. `arg_window` exceeds the local pushes/reserved arg slots
+            //      set up immediately before the first call.
+            u8 taint = gpr_bit(0);  // eax return value of call A
+            bool ret_feeds_next = false;
             for (std::size_t j = index + 1; j < block_end; ++j) {
                 if (j < is_branch_target_.size() && is_branch_target_[j]) break;
                 if (j < states_.size() &&
@@ -16321,11 +16331,52 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                 if (next.op == Op::Call) {
                     if (next.branch == BranchKind::Direct) break;
                     if (is_known_indirect_call(j)) break;
-                    ambiguous.push_back(
-                        {Reason::IndirectSignatureAmbiguous,
-                         "consecutive unresolved indirect calls without add "
-                         "esp cleanup evidence (next @" +
-                             hex_ea(next.ea) + ")"});
+                    if (ret_feeds_next ||
+                        (next.gpr_read_mask & taint) != 0) {
+                        ambiguous.push_back(
+                            {Reason::IndirectSignatureAmbiguous,
+                             "consecutive unresolved indirect calls: return "
+                             "value flows into next call (next @" +
+                                 hex_ea(next.ea) + ")"});
+                        break;
+                    }
+                    std::size_t local_push = 0;
+                    const std::size_t block_begin = blocks_[block].begin;
+                    for (std::size_t k = index; k > block_begin;) {
+                        --k;
+                        if (k < states_.size() && states_[k].structural) {
+                            continue;
+                        }
+                        const DecodedInsn& prev = insns_[k];
+                        if (prev.op == Op::Call || prev.op == Op::Jmp ||
+                            prev.op == Op::Jcc || prev.op == Op::Ret ||
+                            prev.op == Op::Leave ||
+                            prev.branch != BranchKind::None) {
+                            break;
+                        }
+                        if (k < states_.size() &&
+                            (states_[k].manual_pre ||
+                             states_[k].clears_pending)) {
+                            break;
+                        }
+                        if (k < states_.size() &&
+                            states_[k].reserve_slots > 0) {
+                            local_push += states_[k].reserve_slots;
+                        } else if (prev.op == Op::Push) {
+                            ++local_push;
+                        }
+                        if (k < is_branch_target_.size() &&
+                            is_branch_target_[k]) {
+                            break;
+                        }
+                    }
+                    if (arg_window > local_push) {
+                        ambiguous.push_back(
+                            {Reason::IndirectSignatureAmbiguous,
+                             "consecutive unresolved indirect calls: pending "
+                             "window exceeds local pushes (next @" +
+                                 hex_ea(next.ea) + ")"});
+                    }
                     break;
                 }
                 if (next.op == Op::Jmp || next.op == Op::Jcc ||
@@ -16334,6 +16385,31 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                     next.branch != BranchKind::None ||
                     (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
                     break;
+                }
+                if (next.op == Op::Push) {
+                    if ((next.gpr_read_mask & taint) != 0) {
+                        ret_feeds_next = true;
+                    }
+                    continue;
+                }
+                const bool is_zeroing_xor =
+                    next.op == Op::Xor && next.operand_count == 2 &&
+                    next.operands[0].kind == OperandKind::Reg &&
+                    next.operands[1].kind == OperandKind::Reg &&
+                    next.operands[0].reg.cls == RegClass::Gpr32 &&
+                    next.operands[1].reg.cls == RegClass::Gpr32 &&
+                    next.operands[0].reg.index == next.operands[1].reg.index;
+                if (is_zeroing_xor) {
+                    taint = static_cast<u8>(
+                        taint & ~gpr_bit(next.operands[0].reg.index));
+                } else if (next.gpr_write_mask != 0) {
+                    const u8 writes =
+                        static_cast<u8>(next.gpr_write_mask & ~gpr_bit(4));
+                    if ((next.gpr_read_mask & taint) != 0) {
+                        taint = static_cast<u8>(taint | writes);
+                    } else {
+                        taint = static_cast<u8>(taint & ~writes);
+                    }
                 }
             }
         }
