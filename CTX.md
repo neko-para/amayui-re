@@ -1,50 +1,59 @@
-# CTX — 交接快照（2026-12-26 · main）
+# CTX — 交接快照（2026-12-27 · main）
 
 > 本文件仅记录当前交接状态；真源仍是 git、`docs/` 与源码。
-> 代码基线：`d5294059`（`fix(age-engine): pack non-tail address-taken stack params into local packed_args`，未 push）。
+> 代码基线：`72f5b7bc`（`fix(age-engine): split libogg _packetout (0x004D78C0) with eax,esi usercall ABI`，未 push）。
 
 ## 1. 当前状态
 
-- **`apps/age-engine` codegen / ABI**：
-  - 此前基线（至 `9c731540`）：已完成闭合 CFG 可达 `ret_imm` 统计、`[esp+disp]` pending 槽别名、标量/x87 lowering、MSVC switch 跳表、`FrameScope`/`alloca_16`、L1 单块中性自循环 `pending_` 穿透、`Reg` 虚表 85 处 override、`CallSiteInfer` 策略收紧、`EspSlot` 漏接与 callee-save 去双计、`sub_4C7220` 边界修复、`crt_math_dead` 40 条清理、64-bit 栈参支持。
-  - **非字符串 `F2`/`F3` 前缀与 `9c731540` 隐藏编译错误修复**（`3c91faf6`）：
-    - `decode.cpp` 忽略 `ZYDIS_PREFIX_TYPE_MANDATORY` 的 `0xF2`/`0xF3` 写入 `out.rep`；`rep ret`（`F3 C3`）清零 `out.rep`；`CVTTSD2SI`/`CVTSD2SI`/`CVTTSS2SI`/`CVTSS2SI` 标记 `fp_or_vector = true`。
-    - `lower.cpp` 新增 `is_pause_hint()` 放行无操作数 `pause`（`F3 90`）；解除 `sub_4E73EB @ 0x004E73F3` 阻塞，`string_op` 从 11 降至 2（仅余 `_strrchr @ 0x00506A30` 的两条真 `repne:scasb()`）。
-    - 修复 `find_stack_param_covering()` 被 `stack_offsets`/`facts->stack_args` 覆盖已确认 64-bit 参数高 dword 的 bug（`functions_00/13/15.cpp` 未声明 `arg1` 编译错误清零）。
-  - **`frame_indexed` 与 `>64 KiB` `FrameScope` 缓冲区修复**（`3c91faf6`）：
-    - `plan_frame_usage()` 跳过 `is_lea_esp_esp(insn)` 与 `is_seh_handler_stub_establisher_frame_load(i)`，解除不可达 `SEH_455750 @ 0x00514E6E` 判脏问题；`sub_455750 @ 0x004557B9` 转为 `emitted_auto`，`frame_indexed` 从 48 降至 31。
-    - 超过 `kMaxFrameBytes`（64 KiB）的 clean 取址/索引栈帧保持 `frame_buffer_mode_ = true`，改由 `rt::FrameScope` + 新增 `rt::frame_buf_ptr(buf_size)` 分配在 guest frame stack 并清零；修复 `sub_454A20`（`FileDB::FileDB()`，`0x10030` 栈帧）误把 `var_10024` 提升为 4 字节标量导致 `_memset([0x7E4008F8, +0x8000))` 越界的 bug，同步更新 `G4b` 守卫。
-  - **`EspSlot` `frame_buf` 越界修复与 CLI 崩溃捕获器**（`66ee4c08`）：
-    - `cli/main.cpp` 新增 Windows-only `AddVectoredExceptionHandler`（捕获 `0xC0000005` 等异常后立即打印 RVA、`access`、`addr` 与 `CaptureStackBackTrace` 并退出，避免 LLDB 在 PDB 符号解析时挂死；配合 `llvm-symbolizer.exe` 秒级还原调用栈）。
-    - 修复 `lower.cpp` 在 `frame_buffer_mode_ == true` 时跳过将 `esp_slot_allocs_` 计入 `frame_bytes_` 的 bug（`guest_fn_00494220` 从 `frame_buf[0x3a0]` 扩至 `frame_buf[0x470]`，消除 `L_00494CDB` 读 `0x0000000F` 的 `0xC0000005` 崩溃）。
-    - 仅当函数实际存在 `esp_slot_by_mov_` 或非 padding `[esp+...]` 引用时才扩展 `frame_bytes_`，`G6c` 守卫保持未放宽通过。
-  - **非尾参栈参取址局部紧排**（`d5294059`）：
-    - 保持对外扁平 C++ ABI（`std::uint32_t` / `std::uint64_t argN`、`functions.hpp`、`guest_dispatch_table.cpp`）不变（兼容 62 个虚表/函数指针间接调用目标与 `SignatureTag`），不做过程间 `param_span` 模型。
-    - 在 `lower.cpp` 新增 `plan_packed_stack_args()`，对 `frame_recognized()` 且 `min_taken_stack_off < max_declared_stack_off` 的函数（全仓共 196 个）在入口一次性将 `[min_taken_stack_off, max_declared_end)` 紧排写入局部 `alignas(16) std::uint8_t packed_args[]`，并将该区间栈参的 `Op::Lea`、GP 读写及 x87（含 `split64`）访问统一路由至 `packed_args`；单/尾参保持 `rt::addr32(&argN)`。
-    - 在 `body_emit_guard.cpp` 新增 `guard_packed_non_tail_stack_args()`（修前 9 项断言红，修后通过；独立复审两处变异实测红并还原）。
-- **`apps/age-engine` SDL3 宿主层与 Win32 shim**：
-  - 已对齐 `address_layout.h`（heap `[0x28000000, 0x38000000)`，stack `[0x7E001000, 0x7E401000)`），SDL3 窗口/GPU/音频/FreeType/`AGERC.DLL` 保持就绪。
+- **`apps/age-engine` codegen / ABI（本轮主要推进）**：
+  - `64f98061`：`lower.cpp` 新增 `is_lea_esp_ebp_neg()`，在 `structural_analysis()` 等 7 处与 `is_mov_esp_ebp()` 对齐；解除 `0x004E9F5D @ 0x004EA0C1`（`_strupr_s_l_stat`，`frame_modified` `40 → 19`，仅余 2 条 `__EH_epilog3_GS` 尾调用 `0x004EAB30` / `0x004EF131`）。
+  - `d6a00db1`：修复 `tests/runtime_l0_guard.cpp:1558` 预存的 `guest_fn_004EE9D0`（`manual_047`）函数指针签名比较编译错误。
+  - `8c1b43ab`：按 `apps/emulator-lift/src/gen/lift_gen_emit.cpp:8401-8416` 确定性常量表降级 `cpuid`（leaf `1` 返回 `edx=1`，禁用 MMX），解除唯一 `cpuid` 陷阱 `0x0043AC00 @ 0x0043AC37`。
+  - `cf0528bd` / `72f5b7bc`：为 `0x004F21A6`（`__cftof2_l`、`manual_101`）补 `eax+ecx` usercall ABI；将 `0x004D78C0`（libogg `_packetout`、`libogg_packetout_004D78C0`）从 `manual_020` 拆出并补 `eax,esi` usercall ABI。
+  - `46efcf8c`：扩展 `direct_caller_cleanup_call` / `CleanupSlot` 支持同块 `cdecl` `PendingRef::Kind::Phi` 清理槽 `pop`（直接发射 `r32 = pj_<block>_<slot>;`），解除 `0x00502E9A @ 0x0050344E`（`__output_s_l`）。
+  - `5a37cce6` / `cac7e5ef`：将 `manual_024_call_esp`（`0x00408220`、`0x00488FD0`、`0x00498B60`）并入 `manual_024`（`callee_abi_unsupported` `57 → 38`）；将 `0x00491060`（`??_7Reg@@6B@` slot `+0x30`）拆入 `reg_vtable_00491060`（`ecx=1, retn 4`）。
+  - `08ed1342`：`call_site_candidates` 补充 live-in `[ecx]` 虚表调用推断（排除 `push ecx` 与 `mov r, ecx; push r` 的 COM `__stdcall`），全仓 `resolve_fn<u32(u32 /*arg0*/)>` 从 `813 → 614`（-199），解除 `0x0048C840`（`NormalTexture::scalar deleting dtor`）。
+  - `009c2bf6`：新增 `is_noreturn_block_end()` 剪枝 `pending-stack` 数据流与 `emit_pending_merge_edge` 中的死 fallthrough 边（`call_args_mismatch` `39 → 35`），解除 `0x00408440 @ 0x004084CD`。
+  - `2a4811f8` / `2a446d0a` / `dadc8ab4` / `05d24b49`：`pair_shrink_wrapped_callee_saves()` 支持 `AutoOverride`、显式覆写按 `ov->stack_args` 弹出、等长汇合逐槽格交（`ShrinkSlot::operator==` 忽略 `!valid` 槽的 `push_index`/`reg`）；`simulate_pending_lost()` 清除显式覆写污点并按边出口检查。补齐 `sub_49E390` 全部 43 处间接调用，`guest_fn_0049E390` 转为 **`emitted_auto`（362/362，0 陷阱）**。
+  - `0ba6240d` / `96ad157f` / `00da6e71`：`indirect-overrides.tsv` 补充 `0x00455D5C`、`0x004BA766`/`0x004BA795`/`0x004BA7EB`、`0x00489BB5` 及 5 处 `SHGetFolderPathA` 调用点（`0x004088F2`、`0x00408B52`、`0x00409B52`、`0x00435242`、`0x004901F4`）。
+  - `ce0a2ce2`：在 `rt::addr32()` 中增加编译器逃逸与内存屏障（`asm volatile("" : : "r"(ptr) : "memory")`），修复 `clang-cl -O2` 对 `guest_fn_00459EA0` 的死存储消除误编译。
+  - `6d3726cf`：`VARARGS` 调用点按 x86-32 栈序将变参紧排为 `alignas(16) std::uint32_t va_args_<N>[M]` 并传入 `rt::addr32(va_args_<N>)`（`compute_push_usage()` 标记全部待用槽），被调方直接读 `arg<min_fixed>`；修复 `guest_fn_00502E9A` 读取 `0x23D` 越界与 `guest_fn_004BA6B0` `L_004BA7D0` 丢参；同步将 `runtime_l0_guard.cpp` 的 `kDynamicShimEntryCount` 断言从 `12u` 更新为 `13u`。
+  - `311162bf`：`Lowerer::save_search()` 增加无环安全且未耗尽预算的 `(block, depth)` 记忆化，解除 `0x004885C0 @ 0x00488729`。
+  - `a2425ca6`：`structural_analysis()` 反向 epilogue 扫描支持跨越有界栈中性单入口/单出口菱形（传播 `interlude_live`，不将菱形标为 `structural`），4 个 `std::_Tree::erase`（`0x004A8AF0`、`0x004A8DD0`、`0x004A9020`、`0x004A9270`）全部转为 `emitted_auto`（0 陷阱）。
+- **`apps/age-engine` Win32 shim / runtime 同步（对照 `emulator-lift`）**：
+  - `391951d0` / `9114a10a`：`cli/main.cpp` 增加 `boot_entry` 异常捕获与 `SetUnhandledExceptionFilter`；`kernel32!RaiseException` 增加 `Command_ShowMessage_Exception`（`0x00544098`）消息与主机栈 RVA 诊断。
+  - `2d024cab`：Win32 `-A` 路径统一在斜杠归一化前做 `CP932 → UTF-8`，再经 `std::u8string` 构造 `std::filesystem::path`；`vfs.cpp` 修复 `target /= path_from_utf8(segments[rest])`。
+  - `5eca929e`：实现 `gdi32::EnumFontFamiliesExA`（复用 `guest_fn_lookup()` 桥 + 16 个 CP932 字体名、回显 `lfCharSet`、`FontType=4`）。
+  - `c4d870f8`（Batch 2a）：同步 `shell32!SHGetFolderPathA`（写入 `dynamic_exports.tsv`，共 13 个动态导出）、`kernel32!EnumSystemLocalesA`、`user32!ScreenToClient`/`ClientToScreen`、`kernel32!GetTempFileNameA`（`uUnique != 0` 不建文件）、`kernel32!SetStdHandle`/`GetStdHandle`。
+  - `c319a8fe`（Batch 1）：新增 `quartz_dshow.{h,cpp}` 并在 `ole32!CoCreateInstance` 接线 DirectShow / `AMMultiMediaStream` COM 层（10 个接口 / 218 个方法，`CLSID_FilterGraph`、`CLSID_FilterGraphNoThread`、`CLSID_AMMultiMediaStream`，`CLSID_MemoryAllocator` 返回 `CLASS_E_CLASSNOTAVAILABLE`）。
+  - `4b394834`（Batch 2b）：`WaitForSingleObject` / `WaitForMultipleObjects` 支持 Semaphore（`HandleTag::Mutex`）并修复 `ReleaseSemaphore` 唤醒顺序与重复句柄计数。
+  - `5660dd90`：实现 `winmm!mmioOpenA` 借用 `CreateFileA` `HANDLE` 模式（`adwInfo[0]`，全 6 条 `kernel32_fs_sys.cpp` `FileState` 路径补齐 `io_mutex` 加锁，`mmioClose` 不关闭原句柄）。
 
-## 2. 当前读数（`d5294059`，5,550 组）
+## 2. 当前读数（`72f5b7bc`，5,550 组）
 
-- `age_engine_body_emit_gen.exe` 重新生成读数：
-  - `emitted_auto`：**5,156（92.90%）**
-  - `emitted_local_manual`：**279（5.03%）**
-  - `manual_function`：**0（0.00%）**
-  - `host_override`：**115（2.07%）**
-  - `manual_rows`：**1,226**（`string_op = 2`、`frame_indexed = 31`）
-  - 含 `alignas(16) std::uint8_t packed_args[` 函数数：**196**
-- 单测：`ctest --test-dir apps/age-engine/out -R "age-engine-body-emit|age-engine-host-fns"` → **2/2 Passed**（0.28s）。
-  - 注：`tests/runtime_l0_guard.cpp:1558` 存在预存函数指针类型比较编译错误（`unsigned long long (*)()` vs `std::uint64_t (*)(u32, u32, u32, u32)`），待顺手对齐。
-- 已知环境坑：Windows 下 `lldb -b -o "bt 30"` 对 `age_engine_cli.exe` 做 PDB 符号解析会挂死；崩溃定位统一改用内置 VEH 打印 RVA + `llvm-symbolizer.exe`。
+- `age_engine_body_emit_gen.exe`：
+  - `emitted_auto`：**5,194**（起始 `5,156`，+38）
+  - `emitted_local_manual`：**241**（起始 `279`，-38）
+  - `host_override`：**115**
+  - `incompatible_calls`：**155**
+  - `indirect_calls`：**5,670**（`indirect_auto_override=140`）
+  - `gen_win32_shims.py --check`：`8 files byte-identical`、`com_interfaces=26`、`com_methods=452`、`com_thunks=607`
+- 具名测试（各改动提交前实测通过）：`age-engine-body-emit`、`age-engine-host-fns`、`age-engine-runtime-l0`。
 
 ## 3. 启动实跑进度（`age_engine_cli --appdata .tmp/cli-run --present hidden`）
 
-- 已越过：`0x004E73EB`（`rep ret`）、`0x00455750`（`frame_indexed`）、`0x00454A20`（`FileDB::FileDB()` `_memset` 越界）、`0x00494220`（`EspSlot` `0xC0000005`）、`0x00491800`（Win64 非尾参 `&arg1` 按值 24B `std::string` 散装错位导致的 `_memcpy` 越界）。
-- **当前停点**：
-  `age-engine manual trap: func=0x004E9F5D spot=0x004EA0C1 mnemonic=lea reason=frame_modified`（`_strupr_s_l_stat(char *,uint,localeinfo_struct *)`，`kind=collapsed`）。
+- 已越过：`0x004E9F5D`、`MakeSureDirectoryPathExists` / `vfs.cpp:250`、`0x00476010`、`0x004BA6B0`、`0x0043AC00`（`cpuid`）、`0x004F21A6`（`__cftof2_l`）、`0x00502E9A`（`__output_s_l`）、`0x00498CC0 @ 0x004991BF`、`0x00489B80`、`0x0048C840`、`0x00491060`、`sub_45F6C0`/`sub_40C120`（`EnumFontFamiliesExA`）、`0x00408440`、`sub_49E390`（D3D9 43 处调用）、`SHGetFolderPathA`、`guest_fn_00488DC0`（DirectShow `CoCreateInstance`）、`0x004885C0`、`0x004A8AF0`（`_Tree::erase`）、`sub_4B4F60`/`guest_fn_004BBEF0`（`mmioOpenA`）、`0x004D78C0`（libogg `_packetout`）。
+- **当前停点**（进入真实 Ogg Vorbis 音频解码后）：
+  ```text
+  This Ogg bitstream does not contain Vorbis audio data.
+  age-engine dynamic dispatch abort: target=0x004BECD0 expected_sig=0x000000000000150D got_sig=0x0000000000000105 module=guest_fn name=- reason=signature mismatch
+  ```
+  （`expected_sig=0x150D` = `u32(u32, u32, u32)` vs `got_sig=0x105` = `u32(u32)`。）
 
-## 4. 下一步计划
+## 4. 剩余待办（shim 普查与后续）
 
-1. 排查并解除新启动停点 `0x004E9F5D @ 0x004EA0C1`（`_strupr_s_l_stat`，`reason=frame_modified`，可通过 CRT `host_override` 或 `lower.cpp` 帧修改模式消解）并继续推进 `age_engine_cli` 启动路径。
-2. 修复 `tests/runtime_l0_guard.cpp:1558` 预存的 64-bit 返回签名指针类型比较编译错误。
+1. **当前阻塞**：排查 `target=0x004BECD0 expected_sig=0x150D got_sig=0x105` 与前一行 `This Ogg bitstream does not contain Vorbis audio data.`（确认是 `0x004BECD0` ABI 漏参、调用点误推，还是 `mmioRead`/`read_file_handle_at` 数据偏移/Ogg 解码问题）。
+2. **待同步的 `emulator-lift` shim（来自本轮 4 面并行普查）**：
+   - High：`user32!DispatchMessageA`/`SendMessageA`/`CreateWindowExA`/`ShowWindow`/`SetTimer`（派发 guest `WndProc` 与定时器泵）、`winmm!timeSetEvent`/`timeKillEvent`、`d3dx9_43!ID3DXMesh::DrawSubset`、`ddraw!DirectDrawCreate` + `IDirectDrawSurface3::*`、`kernel32!RaiseException`/`RtlUnwind`（guest SEH 分发）。
+   - Medium/Low：`gdi32!TextOutA`、`user32!DestroyWindow`/`UpdateWindow`/`WaitMessage`/`MsgWaitForMultipleObjects`/`MessageBoxA`、`kernel32!GetFileTime`/`SetFileTime`/`SetCurrentDirectoryA`/`DuplicateHandle`/`CreateThread`、`oleaut32!LoadTypeLib`/`LoadRegTypeLib`、`user32!MessageBoxW`/`GetActiveWindow`/`GetLastActivePopup`/`GetProcessWindowStation`/`GetUserObjectInformationW`。
+3. **非阻塞代码债**：`kernel32_locale_misc.cpp:376` 残留的 `path_from_text`（未转 CP932）、`write_find_data` UTF-8 → CP932 返回方向、`fs_path_from_utf8` 空 `string_view` 保护、`body_abi.cpp:3310` 全局 `resolution.eax = body.eax_param` 影响面核查、`mmioRead` 逐字节循环读取性能。
