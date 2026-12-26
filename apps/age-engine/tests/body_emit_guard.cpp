@@ -18858,6 +18858,121 @@ void guard_x87_split64_stack_args() {
     }
 }
 
+void guard_packed_non_tail_stack_args() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    // Case 1: prefix arg0 untouched + non-tail lea [ebp+0x0C] (&arg1) +
+    // sub-byte lea [ebp+0x0E] (&arg1+2) + GP 32-bit/8-bit read & write on
+    // arg1..arg3 + x87 32-bit read/write on packed slot.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,                    // push ebp
+            0x89, 0xE5,              // mov ebp, esp
+            0x8D, 0x45, 0x0C,        // lea eax, [ebp+0x0C]
+            0x8D, 0x4D, 0x0E,        // lea ecx, [ebp+0x0E]
+            0x8B, 0x55, 0x10,        // mov edx, [ebp+0x10]
+            0x89, 0x55, 0x14,        // mov [ebp+0x14], edx
+            0x0F, 0xB6, 0x45, 0x0E,  // movzx eax, byte ptr [ebp+0x0E]
+            0x88, 0x45, 0x0E,        // mov byte ptr [ebp+0x0E], al
+            0xD9, 0x45, 0x10,        // fld dword ptr [ebp+0x10]
+            0xD9, 0x5D, 0x10,        // fstp dword ptr [ebp+0x10]
+            0x5D,                    // pop ebp
+            0xC3,                    // ret
+        });
+        const BodyAbiResolution abi = make_stack_abi({0, 4, 8, 12});
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "packed_non_tail case1 auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("alignas(16) std::uint8_t packed_args[0x10] = {};") !=
+                  std::string::npos,
+              "packed_non_tail case1 buffer decl");
+        check(r.definition.find("rt::frame_wr32(packed_args, 0x0, arg1);") !=
+                  std::string::npos &&
+                  r.definition.find("rt::frame_wr32(packed_args, 0x4, arg2);") !=
+                      std::string::npos &&
+                  r.definition.find("rt::frame_wr32(packed_args, 0x8, arg3);") !=
+                      std::string::npos,
+              "packed_non_tail case1 entry copies arg1..arg3");
+        check(r.definition.find(", arg0);") == std::string::npos,
+              "packed_non_tail case1 arg0 not packed");
+        check(r.definition.find("eax = rt::addr32(&packed_args[0x0]);") !=
+                  std::string::npos &&
+                  r.definition.find("ecx = rt::addr32(&packed_args[0x2]);") !=
+                      std::string::npos,
+              "packed_non_tail case1 lea routed to packed_args");
+        check(r.definition.find("rt::frame_rd32(packed_args, 0x4)") !=
+                  std::string::npos &&
+                  r.definition.find("rt::frame_wr32(packed_args, 0x8,") !=
+                      std::string::npos &&
+                  r.definition.find("rt::frame_rd8(packed_args, 0x2)") !=
+                      std::string::npos &&
+                  r.definition.find("rt::frame_wr8(packed_args, 0x2,") !=
+                      std::string::npos,
+              "packed_non_tail case1 gp rd/wr routed to packed_args");
+        remember("packed_non_tail_case1", r.definition);
+    }
+    // Case 2: 64-bit uint64_t stack parameter inside packed range + x87
+    // split64 across packed slots.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x8D, 0x45, 0x08,  // lea eax, [ebp+0x08]
+            0xDD, 0x45, 0x08,  // fld qword ptr [ebp+0x08]
+            0xDD, 0x5D, 0x08,  // fstp qword ptr [ebp+0x08]
+            0x5D,              // pop ebp
+            0xC3,              // ret
+        });
+        BodyAbiResolution abi = make_stack_abi({0, 8});
+        abi.stack_params[0].width_bits = 64;
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "packed_non_tail case2 auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("alignas(16) std::uint8_t packed_args[0x10] = {};") !=
+                  std::string::npos,
+              "packed_non_tail case2 buffer decl");
+        check(r.definition.find("rt::frame_wr64(packed_args, 0x0, arg0);") !=
+                  std::string::npos &&
+                  r.definition.find("rt::frame_wr32(packed_args, 0x8, arg2);") !=
+                      std::string::npos,
+              "packed_non_tail case2 entry copies u64 and u32");
+        check(r.definition.find("rt::frame_rd64(packed_args, 0x0)") !=
+                  std::string::npos ||
+                  r.definition.find("rt::frame_rd32(packed_args, 0x0)") !=
+                      std::string::npos,
+              "packed_non_tail case2 x87 read routed to packed_args");
+        check(r.definition.find("rt::frame_wr64(packed_args, 0x0,") !=
+                  std::string::npos ||
+                  r.definition.find("rt::frame_wr32(packed_args, 0x0,") !=
+                      std::string::npos,
+              "packed_non_tail case2 x87 write routed to packed_args");
+        remember("packed_non_tail_case2", r.definition);
+    }
+    // Case 3: tail-only negative check (arg0, arg1 where ONLY lea [ebp+0x0C]
+    // is taken) -> packed_args MUST NOT be emitted.
+    {
+        const std::vector<u8> bytes = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x8D, 0x45, 0x0C,  // lea eax, [ebp+0x0C]
+            0x5D,              // pop ebp
+            0xC3,              // ret
+        });
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "packed_non_tail case3 tail-only auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("packed_args") == std::string::npos,
+              "packed_non_tail case3 no packed_args");
+        check(r.definition.find("eax = rt::addr32(&arg1);") !=
+                  std::string::npos,
+              "packed_non_tail case3 keeps addr32(&arg1)");
+        remember("packed_non_tail_case3", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18982,6 +19097,7 @@ int main() {
     guard_l1_self_loop_pending();
     guard_gp_u64_stack_arg_half_slot();
     guard_x87_split64_stack_args();
+    guard_packed_non_tail_stack_args();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

@@ -2445,6 +2445,7 @@ private:
     bool check_mmx_instruction(std::size_t index);
     void compute_frame_depth();
     void plan_frame_usage();
+    void plan_packed_stack_args();
     std::optional<u32> frame_buffer_offset(std::int32_t disp,
                                            u8 width_bits) const;
     bool is_indexed_frame_form(const DecodedInsn& insn, const MemOperand& mem,
@@ -2863,6 +2864,14 @@ private:
         u8 width_bits = 32;
     };
     std::map<u32, FuzzyArgBufSlot> fuzzy_sp_arg_buf_off_;
+    struct PackedArgSlot {
+        u32 offset = 0;
+        u8 width_bits = 32;
+    };
+    bool packed_args_active_ = false;
+    u32 packed_args_base_off_ = 0;
+    u32 packed_args_bytes_ = 0;
+    std::map<u32, PackedArgSlot> packed_args_slots_;
     std::size_t fuzzy_sp_ebp_setup_idx_ = kNpos;
     bool fuzzy_sp_matched_ = false;
     bool frame_buffer_mode_ = false;
@@ -10374,6 +10383,34 @@ X87Action Lowerer::classify_x87(const DecodedInsn& insn,
 
 std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
     if (plan.split64 && width == 64) {
+        if (packed_args_active_) {
+            const auto it_lo = packed_args_slots_.find(plan.stack_arg_off);
+            const auto it_hi =
+                packed_args_slots_.find(plan.stack_arg_off + 4u);
+            if (it_lo != packed_args_slots_.end() ||
+                it_hi != packed_args_slots_.end()) {
+                if (it_lo != packed_args_slots_.end() &&
+                    it_hi != packed_args_slots_.end() &&
+                    it_hi->second.offset == it_lo->second.offset + 4u) {
+                    return "rt::frame_rd64(packed_args, " +
+                           hex_compact(it_lo->second.offset) + ")";
+                }
+                const std::string lo_expr =
+                    it_lo != packed_args_slots_.end()
+                        ? "rt::frame_rd32(packed_args, " +
+                              hex_compact(it_lo->second.offset) + ")"
+                        : ("arg" + std::to_string(plan.stack_arg_off / 4u));
+                const std::string hi_expr =
+                    it_hi != packed_args_slots_.end()
+                        ? "rt::frame_rd32(packed_args, " +
+                              hex_compact(it_hi->second.offset) + ")"
+                        : ("arg" +
+                           std::to_string((plan.stack_arg_off + 4u) / 4u));
+                return "((static_cast<std::uint64_t>(" + hi_expr +
+                       ") << 32) | static_cast<std::uint64_t>(" + lo_expr +
+                       "))";
+            }
+        }
         if (frame_buffer_mode_) {
             const auto it_lo =
                 fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
@@ -10405,6 +10442,14 @@ std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
         return "((static_cast<std::uint64_t>(" + hi +
                ") << 32) | static_cast<std::uint64_t>(" + lo + "))";
     }
+    if (packed_args_active_) {
+        const auto it = packed_args_slots_.find(plan.stack_arg_off);
+        if (it != packed_args_slots_.end()) {
+            const u32 byte_off = it->second.offset + (plan.shift_bits / 8u);
+            return "rt::frame_rd" + std::to_string(width) + "(packed_args, " +
+                   hex_compact(byte_off) + ")";
+        }
+    }
     if (frame_buffer_mode_) {
         const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
         if (it != fuzzy_sp_arg_buf_off_.end()) {
@@ -10433,6 +10478,14 @@ std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
 
 std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
                                      const std::string& value) const {
+    if (packed_args_active_) {
+        const auto it = packed_args_slots_.find(plan.stack_arg_off);
+        if (it != packed_args_slots_.end()) {
+            const u32 byte_off = it->second.offset + (plan.shift_bits / 8u);
+            return "rt::frame_wr" + std::to_string(width) + "(packed_args, " +
+                   hex_compact(byte_off) + ", " + value + ")";
+        }
+    }
     if (frame_buffer_mode_) {
         const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
         if (it != fuzzy_sp_arg_buf_off_.end()) {
@@ -10758,6 +10811,49 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
                 const std::string tmp = new_temp();
                 emit("const std::uint64_t " + tmp +
                      " = static_cast<std::uint64_t>(" + bits + ")");
+                if (packed_args_active_) {
+                    const auto it_lo =
+                        packed_args_slots_.find(plan.stack_arg_off);
+                    const auto it_hi =
+                        packed_args_slots_.find(plan.stack_arg_off + 4u);
+                    if (it_lo != packed_args_slots_.end() ||
+                        it_hi != packed_args_slots_.end()) {
+                        if (it_lo != packed_args_slots_.end() &&
+                            it_hi != packed_args_slots_.end() &&
+                            it_hi->second.offset ==
+                                it_lo->second.offset + 4u) {
+                            emit("rt::frame_wr64(packed_args, " +
+                                 hex_compact(it_lo->second.offset) + ", " +
+                                 tmp + ")");
+                            return;
+                        }
+                        const std::string lo_val =
+                            "static_cast<std::uint32_t>(" + tmp + ")";
+                        const std::string hi_val =
+                            "static_cast<std::uint32_t>(" + tmp +
+                            " >> 0x00000020u)";
+                        if (it_lo != packed_args_slots_.end()) {
+                            emit("rt::frame_wr32(packed_args, " +
+                                 hex_compact(it_lo->second.offset) + ", " +
+                                 lo_val + ")");
+                        } else {
+                            emit("arg" +
+                                 std::to_string(plan.stack_arg_off / 4u) +
+                                 " = " + lo_val);
+                        }
+                        if (it_hi != packed_args_slots_.end()) {
+                            emit("rt::frame_wr32(packed_args, " +
+                                 hex_compact(it_hi->second.offset) + ", " +
+                                 hi_val + ")");
+                        } else {
+                            emit("arg" +
+                                 std::to_string((plan.stack_arg_off + 4u) /
+                                                4u) +
+                                 " = " + hi_val);
+                        }
+                        return;
+                    }
+                }
                 if (frame_buffer_mode_) {
                     const auto it_lo =
                         fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
@@ -11536,6 +11632,15 @@ ReadResult Lowerer::read_operand(const Operand& operand,
                       "(rt::frame_base() + " + hex_u32(plan.frame_offset) + ")";
         return result;
     }
+    if (packed_args_active_) {
+        const auto it = packed_args_slots_.find(plan.stack_off);
+        if (it != packed_args_slots_.end()) {
+            const u32 byte_off = it->second.offset + plan.byte_offset;
+            result.expr = "rt::frame_rd" + std::to_string(width) +
+                          "(packed_args, " + hex_compact(byte_off) + ")";
+            return result;
+        }
+    }
     if (frame_buffer_mode_) {
         const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_off);
         if (it != fuzzy_sp_arg_buf_off_.end()) {
@@ -11699,6 +11804,16 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         }
     }
     if (plan.kind == MemPlan::Kind::StackParam) {
+        if (packed_args_active_) {
+            const auto it = packed_args_slots_.find(plan.stack_off);
+            if (it != packed_args_slots_.end()) {
+                const u32 byte_off = it->second.offset + plan.byte_offset;
+                code += "rt::frame_wr" + std::to_string(width) +
+                        "(packed_args, " + hex_compact(byte_off) + ", " +
+                        masked(value_expr) + ");\n";
+                return true;
+            }
+        }
         if (frame_buffer_mode_) {
             const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_off);
             if (it != fuzzy_sp_arg_buf_off_.end()) {
@@ -20634,11 +20749,20 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     }
                 }
             } else if (plan.kind == MemPlan::Kind::StackParam) {
+                const auto packed_it =
+                    packed_args_active_
+                        ? packed_args_slots_.find(plan.stack_off)
+                        : packed_args_slots_.end();
                 const auto arg_buf_it =
                     frame_buffer_mode_
                         ? fuzzy_sp_arg_buf_off_.find(plan.stack_off)
                         : fuzzy_sp_arg_buf_off_.end();
-                if (arg_buf_it != fuzzy_sp_arg_buf_off_.end()) {
+                if (packed_it != packed_args_slots_.end()) {
+                    address = "rt::addr32(&packed_args[" +
+                              hex_compact(packed_it->second.offset +
+                                          plan.byte_offset) +
+                              "])";
+                } else if (arg_buf_it != fuzzy_sp_arg_buf_off_.end()) {
                     address = "rt::addr32(&frame_buf[" +
                               hex_compact(arg_buf_it->second.offset +
                                           plan.byte_offset) +
@@ -21534,6 +21658,17 @@ void Lowerer::emit_body(std::string* body) {
                      ");\n";
         }
     }
+    if (packed_args_active_) {
+        *body += kIndent + "alignas(16) std::uint8_t packed_args[" +
+                 hex_compact(packed_args_bytes_) + "] = {};\n";
+        for (const auto& [stack_off, slot] : packed_args_slots_) {
+            const std::string name = "arg" + std::to_string(stack_off / 4u);
+            *body += kIndent + "rt::frame_wr" +
+                     std::to_string(static_cast<unsigned>(slot.width_bits)) +
+                     "(packed_args, " + hex_compact(slot.offset) + ", " +
+                     name + ");\n";
+        }
+    }
     // Promoted [ebp-d] slots are real C++ locals. Their guest addresses are
     // rt::addr32(&local_<hex>); stack arguments keep their argN parameters.
     for (const PromotedLocalSlot& slot : promoted_locals_) {
@@ -21868,6 +22003,103 @@ void Lowerer::emit_body(std::string* body) {
     emit_active_ = false;
 }
 
+void Lowerer::plan_packed_stack_args() {
+    packed_args_active_ = false;
+    packed_args_base_off_ = 0;
+    packed_args_bytes_ = 0;
+    packed_args_slots_.clear();
+    if (!have_abi_ || abi_ == nullptr || !frame_recognized()) return;
+
+    std::vector<std::pair<u32, u8>> declared;
+    if (!abi_->stack_params.empty()) {
+        declared.reserve(abi_->stack_params.size());
+        for (const auto& arg : abi_->stack_params) {
+            const u8 bits = arg.width_bits > 32 ? 64u : 32u;
+            declared.emplace_back(arg.stack_off, bits);
+        }
+    } else {
+        declared.reserve(abi_->stack_offsets.size());
+        for (const u32 off : abi_->stack_offsets) {
+            declared.emplace_back(off, u8{32});
+        }
+    }
+    if (declared.size() < 2) return;
+    std::sort(declared.begin(), declared.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::pair<u32, u8>> dedup;
+    dedup.reserve(declared.size());
+    for (const auto& [off, bits] : declared) {
+        if (!dedup.empty() && dedup.back().first == off) {
+            if (bits > dedup.back().second) dedup.back().second = bits;
+        } else {
+            dedup.emplace_back(off, bits);
+        }
+    }
+    if (dedup.size() < 2) return;
+
+    bool any_taken = false;
+    u32 min_taken_off = 0xFFFFFFFFu;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural || insns_[i].op != Op::Lea) continue;
+        const DecodedInsn& insn = insns_[i];
+        for (u8 oi = 0; oi < insn.operand_count; ++oi) {
+            if (insn.operands[oi].kind != OperandKind::Mem) continue;
+            const MemOperand& mem = insn.operands[oi].mem;
+            if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+                mem.has_index || mem.disp < 8 ||
+                !(mem.base.index == 5 ||
+                  (fuzzy_sp_aligned() && mem.base.index == 3))) {
+                continue;
+            }
+            u32 stack_off = 0;
+            u8 byte_offset = 0;
+            u32 decl_width = 32;
+            if (classify_stack_arg_lea(mem, &stack_off, &byte_offset) &&
+                find_declared_stack_param(stack_off, &decl_width)) {
+                any_taken = true;
+                if (stack_off < min_taken_off) min_taken_off = stack_off;
+            }
+        }
+    }
+
+    const u32 max_decl_off = dedup.back().first;
+    std::uint64_t max_decl_end = 0;
+    for (const auto& [off, bits] : dedup) {
+        const std::uint64_t end =
+            static_cast<std::uint64_t>(off) + (bits / 8u);
+        if (end > max_decl_end) max_decl_end = end;
+    }
+    if (!any_taken || min_taken_off >= max_decl_off) return;
+    if (max_decl_end <= min_taken_off) return;
+
+    const std::uint64_t raw_bytes = max_decl_end - min_taken_off;
+    const std::uint64_t aligned_bytes = (raw_bytes + 15u) & ~std::uint64_t{15};
+    if (aligned_bytes == 0 || aligned_bytes > kMaxFrameBytes) return;
+
+    packed_args_active_ = true;
+    packed_args_base_off_ = min_taken_off;
+    packed_args_bytes_ = static_cast<u32>(aligned_bytes);
+    for (const auto& [off, bits] : dedup) {
+        if (off >= min_taken_off) {
+            packed_args_slots_[off] =
+                PackedArgSlot{off - min_taken_off, bits};
+        }
+    }
+    if (!fuzzy_sp_arg_buf_off_.empty()) {
+        for (auto it = fuzzy_sp_arg_buf_off_.begin();
+             it != fuzzy_sp_arg_buf_off_.end();) {
+            if (it->first >= min_taken_off) {
+                it = fuzzy_sp_arg_buf_off_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (fuzzy_sp_arg_buf_off_.empty()) {
+            frame_total_bytes_ = frame_bytes_;
+        }
+    }
+}
+
 EmitResult Lowerer::run() {
     abi_ = in_.abi;
     have_abi_ = abi_ != nullptr && abi_->generated;
@@ -22001,6 +22233,7 @@ EmitResult Lowerer::run() {
         }
     }
     plan_frame_usage();
+    plan_packed_stack_args();
     {
         const u32 old_frame_bytes = frame_bytes_;
         u32 cur_neg = frame_bytes_;
