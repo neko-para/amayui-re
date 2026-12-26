@@ -6211,8 +6211,9 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
         std::size_t push_index = kNpos;
         u8 reg = 0xFF;
         bool operator==(const ShrinkSlot& o) const {
-            return valid == o.valid && push_index == o.push_index &&
-                   reg == o.reg;
+            if (valid != o.valid) return false;
+            if (!valid) return true;
+            return push_index == o.push_index && reg == o.reg;
         }
         bool operator!=(const ShrinkSlot& o) const { return !(*this == o); }
     };
@@ -6340,57 +6341,73 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                         }
                     }
                     if (!followed_by_add_esp) {
-                        std::size_t unconsumed_pushes = 0;
-                        while (unconsumed_pushes < s.size() &&
-                               !s[s.size() - 1 - unconsumed_pushes].valid) {
-                            ++unconsumed_pushes;
-                        }
-                        if (unconsumed_pushes < s.size()) {
-                            std::vector<PendingRef> temp_pending;
-                            temp_pending.reserve(unconsumed_pushes);
-                            for (std::size_t k = 0; k < unconsumed_pushes; ++k) {
-                                PendingRef ref;
-                                ref.kind = PendingRef::Kind::Push;
-                                ref.push_index =
-                                    s[s.size() - unconsumed_pushes + k]
-                                        .push_index;
-                                temp_pending.push_back(ref);
-                            }
-                            IndirectPlan plan;
-                            const std::size_t saved_incompat =
-                                result_.incompatible.size();
-                            const std::size_t saved_override_errors =
-                                result_.override_errors.size();
-                            const bool has_saved_plan =
-                                i < indirect_plans_.size();
-                            const IndirectPlan saved_plan =
-                                has_saved_plan ? indirect_plans_[i]
-                                               : IndirectPlan{};
-                            infer_indirect_call(i, b, temp_pending, false,
-                                                unconsumed_pushes, &plan);
-                            result_.incompatible.resize(saved_incompat);
-                            result_.override_errors.resize(
-                                saved_override_errors);
-                            if (has_saved_plan) indirect_plans_[i] = saved_plan;
-                            const bool auto_inferred =
-                                !plan.has_override &&
-                                plan.status == IndirectStatus::AutoInferred &&
-                                plan.abi_source ==
-                                    TargetAbiSource::CallSiteInfer;
-                            const bool auto_override =
-                                plan.has_override &&
-                                plan.status == IndirectStatus::AutoOverride;
-                            if (plan.live && (auto_inferred || auto_override) &&
-                                plan.stack_args <= unconsumed_pushes) {
-                                s.resize(s.size() - plan.stack_args);
-                                tentative_top_words += plan.stack_args;
+                        if (const IndirectOverride* ov =
+                                find_indirect_override(insn.ea);
+                            ov != nullptr) {
+                            if (ov->stack_args <= s.size()) {
+                                s.resize(s.size() - ov->stack_args);
+                                tentative_top_words += ov->stack_args;
                             } else {
                                 s.clear();
                                 tentative_top_words = 0;
                             }
                         } else {
-                            s.clear();
-                            tentative_top_words = 0;
+                            std::size_t unconsumed_pushes = 0;
+                            while (unconsumed_pushes < s.size() &&
+                                   !s[s.size() - 1 - unconsumed_pushes].valid) {
+                                ++unconsumed_pushes;
+                            }
+                            if (unconsumed_pushes < s.size()) {
+                                std::vector<PendingRef> temp_pending;
+                                temp_pending.reserve(unconsumed_pushes);
+                                for (std::size_t k = 0; k < unconsumed_pushes;
+                                     ++k) {
+                                    PendingRef ref;
+                                    ref.kind = PendingRef::Kind::Push;
+                                    ref.push_index =
+                                        s[s.size() - unconsumed_pushes + k]
+                                            .push_index;
+                                    temp_pending.push_back(ref);
+                                }
+                                IndirectPlan plan;
+                                const std::size_t saved_incompat =
+                                    result_.incompatible.size();
+                                const std::size_t saved_override_errors =
+                                    result_.override_errors.size();
+                                const bool has_saved_plan =
+                                    i < indirect_plans_.size();
+                                const IndirectPlan saved_plan =
+                                    has_saved_plan ? indirect_plans_[i]
+                                                   : IndirectPlan{};
+                                infer_indirect_call(i, b, temp_pending, false,
+                                                    unconsumed_pushes, &plan);
+                                result_.incompatible.resize(saved_incompat);
+                                result_.override_errors.resize(
+                                    saved_override_errors);
+                                if (has_saved_plan)
+                                    indirect_plans_[i] = saved_plan;
+                                const bool auto_inferred =
+                                    !plan.has_override &&
+                                    plan.status ==
+                                        IndirectStatus::AutoInferred &&
+                                    plan.abi_source ==
+                                        TargetAbiSource::CallSiteInfer;
+                                const bool auto_override =
+                                    plan.has_override &&
+                                    plan.status == IndirectStatus::AutoOverride;
+                                if (plan.live &&
+                                    (auto_inferred || auto_override) &&
+                                    plan.stack_args <= unconsumed_pushes) {
+                                    s.resize(s.size() - plan.stack_args);
+                                    tentative_top_words += plan.stack_args;
+                                } else {
+                                    s.clear();
+                                    tentative_top_words = 0;
+                                }
+                            } else {
+                                s.clear();
+                                tentative_top_words = 0;
+                            }
                         }
                     }
                 }
@@ -6462,9 +6479,15 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                 if (first) {
                     joined = out_stacks[p];
                     first = false;
-                } else if (joined != out_stacks[p]) {
+                } else if (joined.size() != out_stacks[p].size()) {
                     joined.clear();
                     break;
+                } else {
+                    for (std::size_t k = 0; k < joined.size(); ++k) {
+                        if (joined[k] != out_stacks[p][k]) {
+                            joined[k] = ShrinkSlot{false, kNpos, 0xFF};
+                        }
+                    }
                 }
             }
             if (first) continue;

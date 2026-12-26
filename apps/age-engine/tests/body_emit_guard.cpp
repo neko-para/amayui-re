@@ -18703,6 +18703,129 @@ void guard_shrink_wrapped_callee_save_with_indirect_override() {
           "shrink_wrapped_callee_save_with_indirect_override: no manual_trap");
 }
 
+void guard_shrink_wrapped_callee_save_overridden_arg_and_join() {
+    // 1) Callee-saved GPR pushed as stack argument to an overridden indirect
+    //    call (sub_49E390 shape):
+    //    0x00: push ebp; mov ebp, esp (55 89 E5)
+    //    0x03: push ebx (53)
+    //    0x04: push esi (56)
+    //    0x05: cmp eax, 0 (83 F8 00)
+    //    0x08: je +0x03 (74 03 -> 0x0D)
+    //    0x0A: push esi (56)
+    //    0x0B: call dword ptr [edx] (FF 12) ; override stack_args=1
+    //    0x0D: pop esi (5E)
+    //    0x0E: pop ebx (5B)
+    //    0x0F: pop ebp (5D)
+    //    0x10: ret (C3)
+    {
+        const std::vector<std::uint8_t> bytes = {
+            0x55, 0x89, 0xE5, 0x53, 0x56, 0x83, 0xF8, 0x00, 0x74, 0x03,
+            0x56, 0xFF, 0x12, 0x5E, 0x5B, 0x5D, 0xC3};
+        IndirectOverride ov;
+        ov.call_ea = kEntry + 0x0Bu;
+        ov.ecx = false;
+        ov.stack_args = 1;
+        ov.note = "shrink-wrap callee-saved arg push";
+
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        const EmitResult res =
+            emit_bytes(bytes, facts, abi, nullptr, false, true,
+                       std::span<const IndirectOverride>(&ov, 1));
+        check(res.status == EmitStatus::EmittedAuto,
+              "shrink_wrapped_overridden_callee_save_arg -> emitted_auto");
+        check(res.definition.find("pop_without_push") == std::string::npos,
+              "shrink_wrapped_overridden_callee_save_arg: no pop_without_push");
+        check(res.definition.find("push_cross_block") == std::string::npos,
+              "shrink_wrapped_overridden_callee_save_arg: no push_cross_block");
+        check(res.definition.find("manual_trap") == std::string::npos,
+              "shrink_wrapped_overridden_callee_save_arg: no manual_trap");
+    }
+
+    // 2) Branch-join of two different non-save arg pushes before an overridden
+    //    indirect call (ShrinkSlot::operator== ignores push_index/reg when
+    //    !valid):
+    //    0x00: push ebp; mov ebp, esp (55 89 E5)
+    //    0x03: push ebx (53)
+    //    0x04: push esi (56)
+    //    0x05: test eax, eax (85 C0)
+    //    0x07: jz +0x03 (74 03 -> 0x0C)
+    //    0x09: push eax (50)
+    //    0x0A: jmp +0x01 (EB 01 -> 0x0D)
+    //    0x0C: push ecx (51)
+    //    0x0D: call dword ptr [edx] (FF 12) ; override stack_args=1
+    //    0x0F: pop esi (5E)
+    //    0x10: pop ebx (5B)
+    //    0x11: pop ebp (5D)
+    //    0x12: ret (C3)
+    {
+        const std::vector<std::uint8_t> bytes = {
+            0x55, 0x89, 0xE5, 0x53, 0x56, 0x85, 0xC0, 0x74, 0x03, 0x50,
+            0xEB, 0x01, 0x51, 0xFF, 0x12, 0x5E, 0x5B, 0x5D, 0xC3};
+        IndirectOverride ov;
+        ov.call_ea = kEntry + 0x0Du;
+        ov.ecx = false;
+        ov.stack_args = 1;
+        ov.note = "shrink-wrap non-save arg push join";
+
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        const EmitResult res =
+            emit_bytes(bytes, facts, abi, nullptr, false, true,
+                       std::span<const IndirectOverride>(&ov, 1));
+        check(res.status == EmitStatus::EmittedAuto,
+              "shrink_wrapped_nonsave_arg_join -> emitted_auto");
+        check(res.definition.find("pop_without_push") == std::string::npos,
+              "shrink_wrapped_nonsave_arg_join: no pop_without_push");
+        check(res.definition.find("push_cross_block") == std::string::npos,
+              "shrink_wrapped_nonsave_arg_join: no push_cross_block");
+        check(res.definition.find("manual_trap") == std::string::npos,
+              "shrink_wrapped_nonsave_arg_join: no manual_trap");
+    }
+
+    // 3) Branch-join of callee-saved arg push (push edi) vs non-save arg
+    //    push (push 0) before an overridden indirect call (sub_49E390
+    //    L_0049E662 shape): element-wise lattice meet degrades only the
+    //    mismatched top slot to invalid while preserving [ebx, esi].
+    //    0x00: push ebp; mov ebp, esp (55 89 E5)
+    //    0x03: push ebx (53)
+    //    0x04: push esi (56)
+    //    0x05: test eax, eax (85 C0)
+    //    0x07: jz +0x03 (74 03 -> 0x0C)
+    //    0x09: push edi (57)
+    //    0x0A: jmp +0x02 (EB 02 -> 0x0E)
+    //    0x0C: push 0 (6A 00)
+    //    0x0E: call dword ptr [edx] (FF 12) ; override stack_args=1
+    //    0x10: pop esi (5E)
+    //    0x11: pop ebx (5B)
+    //    0x12: pop ebp (5D)
+    //    0x13: ret (C3)
+    {
+        const std::vector<std::uint8_t> bytes = {
+            0x55, 0x89, 0xE5, 0x53, 0x56, 0x85, 0xC0, 0x74, 0x03, 0x57,
+            0xEB, 0x02, 0x6A, 0x00, 0xFF, 0x12, 0x5E, 0x5B, 0x5D, 0xC3};
+        IndirectOverride ov;
+        ov.call_ea = kEntry + 0x0Eu;
+        ov.ecx = false;
+        ov.stack_args = 1;
+        ov.note = "shrink-wrap mixed save/imm arg push join";
+
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        const EmitResult res =
+            emit_bytes(bytes, facts, abi, nullptr, false, true,
+                       std::span<const IndirectOverride>(&ov, 1));
+        check(res.status == EmitStatus::EmittedAuto,
+              "shrink_wrapped_mixed_arg_join -> emitted_auto");
+        check(res.definition.find("pop_without_push") == std::string::npos,
+              "shrink_wrapped_mixed_arg_join: no pop_without_push");
+        check(res.definition.find("push_cross_block") == std::string::npos,
+              "shrink_wrapped_mixed_arg_join: no push_cross_block");
+        check(res.definition.find("manual_trap") == std::string::npos,
+              "shrink_wrapped_mixed_arg_join: no manual_trap");
+    }
+}
+
 void guard_esp_slot_mov_to_ebp_local() {
     auto append_call = [](std::vector<u8>& bytes, guest_ea target) {
         bytes.push_back(0xE8);
@@ -19612,6 +19735,7 @@ int main() {
     guard_esp_slot_unaligned_sub_esp();
     guard_shrink_wrapped_callee_save_all_paths_agree();
     guard_shrink_wrapped_callee_save_with_indirect_override();
+    guard_shrink_wrapped_callee_save_overridden_arg_and_join();
     guard_esp_slot_mov_to_ebp_local();
     guard_fuzzy_sp_frame_lowering();
     guard_l1_self_loop_pending();
