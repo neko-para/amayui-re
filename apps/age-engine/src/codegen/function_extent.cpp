@@ -949,13 +949,44 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                     image.bytes[next.offset] == 0xCCu) {
                     break;
                 }
-                bool lands_in_table = false;
-                for (const auto& [begin, length] : switch_table_ranges) {
-                    if (fallthrough_ea >= begin &&
-                        static_cast<u64>(fallthrough_ea) <
-                            static_cast<u64>(begin) + length) {
-                        lands_in_table = true;
-                        break;
+                auto in_switch_table = [&](u64 ea) {
+                    for (const auto& [begin, length] : switch_table_ranges) {
+                        if (ea >= static_cast<u64>(begin) &&
+                            ea < static_cast<u64>(begin) + length) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                bool lands_in_table = in_switch_table(fallthrough_ea);
+                if (!lands_in_table && next.valid && next.available > 0 &&
+                    !switch_table_ranges.empty()) {
+                    // Release CRT noreturn calls may be followed by short
+                    // alignment padding (8B FF / 90 / 66 90 / CC, up to 4
+                    // bytes) right before a switch jump table. Stop fallthrough
+                    // only when skipping that padding lands in a known table.
+                    size_t skipped = 0;
+                    while (skipped < 4 && skipped < next.available) {
+                        const u8 b = image.bytes[next.offset + skipped];
+                        if (b == 0x90u || b == 0xCCu) {
+                            skipped += 1;
+                        } else if (skipped + 1 < next.available &&
+                                   skipped + 2 <= 4 &&
+                                   ((b == 0x8Bu &&
+                                     image.bytes[next.offset + skipped + 1] ==
+                                         0xFFu) ||
+                                    (b == 0x66u &&
+                                     image.bytes[next.offset + skipped + 1] ==
+                                         0x90u))) {
+                            skipped += 2;
+                        } else {
+                            break;
+                        }
+                        if (in_switch_table(static_cast<u64>(fallthrough_ea) +
+                                            skipped)) {
+                            lands_in_table = true;
+                            break;
+                        }
                     }
                 }
                 if (lands_in_table) break;
