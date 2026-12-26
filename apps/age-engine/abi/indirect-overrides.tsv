@@ -31,8 +31,11 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x004085AC	1	0	0	0	0	0	2	Reg::vt+0x10 sub_492B00 __thiscall retn 8
 0x004085C7	1	0	0	0	0	0	1	Reg::vt+0x08 sub_490510 __thiscall retn 4
 0x004085D6	1	0	0	0	0	0	1	Reg::vt+0x08 sub_490510 __thiscall retn 4
+0x004088F2	0	0	0	0	0	0	5	Shell32.dll!SHGetFolderPathA __stdcall u32(hwnd, csidl, hToken, dwFlags, pszPath)
+0x00408B52	0	0	0	0	0	0	5	Shell32.dll!SHGetFolderPathA __stdcall u32(hwnd, csidl, hToken, dwFlags, pszPath)
 0x00409185	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004091F6	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
+0x00409B52	0	0	0	0	0	0	5	Shell32.dll!SHGetFolderPathA __stdcall u32(hwnd, csidl, hToken, dwFlags, pszPath)
 0x0040A8C3	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x0040A952	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x0040AB90	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
@@ -87,9 +90,11 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x00431ECB	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004320DE	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004320ED	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
+0x00435242	0	0	0	0	0	0	5	Shell32.dll!SHGetFolderPathA __stdcall u32(hwnd, csidl, hToken, dwFlags, pszPath)
 0x00455D5C	1	0	0	0	0	0	1	FontVWindow::vt+0x00 sub_476010 __thiscall retn 4
 0x00489BB5	1	0	0	0	0	0	1	sub_489B80 vtable [ecx]->vt+0x14 __thiscall retn 4 (arg=edi pushed @0x00489B91)
 0x0048E62C	0	0	0	0	0	0	0	AGERC.DLL!_GetInstance@0 stdcall u32() via [ecx+8]
+0x004901F4	0	0	0	0	0	0	5	Shell32.dll!SHGetFolderPathA __stdcall u32(hwnd, csidl, hToken, dwFlags, pszPath)
 0x00490713	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00492FEE	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00493075	1	0	0	0	0	0	2	Reg::vt+0x0C sub_492AB0 __thiscall retn 8
