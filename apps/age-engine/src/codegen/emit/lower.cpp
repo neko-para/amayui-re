@@ -2055,6 +2055,7 @@ struct MemPlan {
     Kind kind = Kind::General;
     SegOverride segment = SegOverride::None;
     u32 stack_off = 0;
+    u8 arg_width = 32;
     u32 frame_offset = 0;
     u8 index_reg = 0;
     std::int32_t index_disp = 0;
@@ -2097,6 +2098,7 @@ struct X87MemPlan {
     u32 stack_arg_off = 0;
     u8 arg_width = 32;
     u8 shift_bits = 0;
+    bool split64 = false;
     std::size_t pending_slot_index = kNpos;
     std::size_t pending_slot_high_index = kNpos;
 };
@@ -2466,7 +2468,8 @@ private:
     MemPlan plan_memory(const DecodedInsn& insn, const Operand& operand,
                         bool is_lea) const;
     bool find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
-                            u8* arg_width, u8* shift_bits) const;
+                            u8* arg_width, u8* shift_bits,
+                            bool* split64 = nullptr) const;
     X87MemPlan plan_x87_memory(const DecodedInsn& insn,
                                const Operand& operand) const;
     X87Action classify_x87(const DecodedInsn& insn,
@@ -2493,6 +2496,13 @@ private:
                    std::string* fail_detail);
     bool find_stack_param(u32 offset, u32* width_bits) const;
     bool find_declared_stack_param(u32 offset, u32* width_bits) const;
+    bool find_stack_param_covering(u32 relative, u32* arg_off, u32* width_bits,
+                                   bool* width_unconfirmed,
+                                   u8* byte_offset) const;
+    bool find_declared_stack_param_covering(u32 relative, u32* arg_off,
+                                            u32* width_bits,
+                                            bool* width_unconfirmed,
+                                            u8* byte_offset) const;
     bool frame_recognized() const;
     bool fuzzy_sp_aligned() const;
     bool is_abi_param_reg(u8 reg) const;
@@ -3155,6 +3165,92 @@ bool Lowerer::find_declared_stack_param(u32 offset, u32* width_bits) const {
     }
     if (!found) return false;
     *width_bits = width == 0 ? 32u : width;
+    return true;
+}
+
+bool Lowerer::find_stack_param_covering(u32 relative, u32* arg_off,
+                                        u32* width_bits,
+                                        bool* width_unconfirmed,
+                                        u8* byte_offset) const {
+    if (!have_abi_ || abi_ == nullptr) return false;
+    bool found = false;
+    u32 best_off = 0;
+    u32 best_width = 0;
+    bool best_unconfirmed = false;
+    const auto consider = [&](u32 off, u32 raw_width, bool unconfirmed) {
+        const u32 w = raw_width == 0 ? 32u : raw_width;
+        const u32 span = w > 32u ? 8u : 4u;
+        if (relative < off) return;
+        const u32 delta = relative - off;
+        if (delta >= span) return;
+        if (!found || off > best_off) {
+            found = true;
+            best_off = off;
+            best_width = w;
+            best_unconfirmed = unconfirmed;
+        } else if (off == best_off) {
+            best_width = std::max(best_width, w);
+            best_unconfirmed = best_unconfirmed || unconfirmed;
+        }
+    };
+    for (const abi::BodyStackArg& arg : abi_->stack_params) {
+        consider(arg.stack_off, arg.width_bits, arg.width_unconfirmed);
+    }
+    for (const u32 candidate : abi_->stack_offsets) {
+        consider(candidate, 32u, false);
+    }
+    if (in_.facts != nullptr) {
+        for (const abi::BodyStackArg& arg : in_.facts->stack_args) {
+            consider(arg.stack_off, arg.width_bits, arg.width_unconfirmed);
+        }
+    }
+    if (!found) return false;
+    *arg_off = best_off;
+    *width_bits = best_width == 0 ? 32u : best_width;
+    *width_unconfirmed = best_unconfirmed;
+    *byte_offset = static_cast<u8>(relative - best_off);
+    return true;
+}
+
+bool Lowerer::find_declared_stack_param_covering(u32 relative, u32* arg_off,
+                                                 u32* width_bits,
+                                                 bool* width_unconfirmed,
+                                                 u8* byte_offset) const {
+    if (!have_abi_ || abi_ == nullptr) return false;
+    bool found = false;
+    u32 best_off = 0;
+    u32 best_width = 0;
+    bool best_unconfirmed = false;
+    const auto consider = [&](u32 off, u32 raw_width, bool unconfirmed) {
+        const u32 w = raw_width == 0 ? 32u : raw_width;
+        const u32 span = w > 32u ? 8u : 4u;
+        if (relative < off) return;
+        const u32 delta = relative - off;
+        if (delta >= span) return;
+        if (!found || off > best_off) {
+            found = true;
+            best_off = off;
+            best_width = w;
+            best_unconfirmed = unconfirmed;
+        } else if (off == best_off) {
+            best_width = std::max(best_width, w);
+            best_unconfirmed = best_unconfirmed || unconfirmed;
+        }
+    };
+    if (!abi_->stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : abi_->stack_params) {
+            consider(arg.stack_off, arg.width_bits, arg.width_unconfirmed);
+        }
+    } else {
+        for (const u32 candidate : abi_->stack_offsets) {
+            consider(candidate, 32u, false);
+        }
+    }
+    if (!found) return false;
+    *arg_off = best_off;
+    *width_bits = best_width == 0 ? 32u : best_width;
+    *width_unconfirmed = best_unconfirmed;
+    *byte_offset = static_cast<u8>(relative - best_off);
     return true;
 }
 
@@ -9324,23 +9420,35 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                         "stack displacement out of range");
         }
         const u64 relative = static_cast<u64>(mem.disp - 8);
-        const u32 offset = static_cast<u32>((relative / 4u) * 4u);
-        const u8 byte_offset = static_cast<u8>(relative % 4u);
+        if (relative > 0x7fffffffull) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        u32 arg_off = 0;
         u32 declared_width = 32;
-        if (!find_declared_stack_param(offset, &declared_width)) {
+        bool width_unconfirmed = false;
+        u8 byte_offset = 0;
+        if (!find_declared_stack_param_covering(static_cast<u32>(relative),
+                                                &arg_off, &declared_width,
+                                                &width_unconfirmed,
+                                                &byte_offset)) {
             return fail(Reason::FrameSlotUnknown,
                         "stack slot not declared in the signature");
         }
-        if (declared_width > 32) {
+        if (declared_width > 32 &&
+            (declared_width != 64 || width_unconfirmed)) {
             return fail(Reason::FormUnsupported, "stack_arg_width_gt32");
         }
+        const u8 effective_arg_width = declared_width == 64 ? 64u : 32u;
         const u8 access_width =
             operand.width_bits == 0 ? 32 : operand.width_bits;
-        if (static_cast<u32>(byte_offset) * 8u + access_width > 32u) {
+        if (static_cast<u32>(byte_offset) * 8u + access_width >
+            effective_arg_width) {
             return fail(Reason::FormUnsupported, "stack_arg_cross_slot");
         }
         plan.kind = MemPlan::Kind::StackParam;
-        plan.stack_off = offset;
+        plan.stack_off = arg_off;
+        plan.arg_width = effective_arg_width;
         plan.byte_offset = byte_offset;
         return plan;
     }
@@ -9384,23 +9492,34 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                         "stack displacement out of range");
         }
         const u64 relative = static_cast<u64>(mem.disp - 8);
-        const u32 offset = static_cast<u32>((relative / 4u) * 4u);
-        const u8 byte_offset = static_cast<u8>(relative % 4u);
+        if (relative > 0x7fffffffull) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        u32 arg_off = 0;
         u32 declared_width = 32;
-        if (!find_stack_param(offset, &declared_width)) {
+        bool width_unconfirmed = false;
+        u8 byte_offset = 0;
+        if (!find_stack_param_covering(static_cast<u32>(relative), &arg_off,
+                                       &declared_width, &width_unconfirmed,
+                                       &byte_offset)) {
             return fail(Reason::FrameSlotUnknown,
                         "stack slot not declared in the signature");
         }
-        if (declared_width > 32) {
+        if (declared_width > 32 &&
+            (declared_width != 64 || width_unconfirmed)) {
             return fail(Reason::FormUnsupported, "stack_arg_width_gt32");
         }
+        const u8 effective_arg_width = declared_width == 64 ? 64u : 32u;
         const u8 access_width =
             operand.width_bits == 0 ? 32 : operand.width_bits;
-        if (static_cast<u32>(byte_offset) * 8u + access_width > 32u) {
+        if (static_cast<u32>(byte_offset) * 8u + access_width >
+            effective_arg_width) {
             return fail(Reason::FormUnsupported, "stack_arg_cross_slot");
         }
         plan.kind = MemPlan::Kind::StackParam;
-        plan.stack_off = offset;
+        plan.stack_off = arg_off;
+        plan.arg_width = effective_arg_width;
         plan.byte_offset = byte_offset;
         return plan;
     }
@@ -9409,7 +9528,9 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
 }
 
 bool Lowerer::find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
-                                 u8* arg_width, u8* shift_bits) const {
+                                 u8* arg_width, u8* shift_bits,
+                                 bool* split64) const {
+    if (split64 != nullptr) *split64 = false;
     if (abi_ == nullptr) return false;
     bool found = false;
     u32 best_off = 0;
@@ -9438,11 +9559,44 @@ bool Lowerer::find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
             consider(off, 32u);
         }
     }
-    if (!found) return false;
-    *arg_off = best_off;
-    *arg_width = best_width;
-    *shift_bits = best_shift;
-    return true;
+    if (found) {
+        *arg_off = best_off;
+        *arg_width = best_width;
+        *shift_bits = best_shift;
+        return true;
+    }
+    if (split64 != nullptr && access_bits == 64 && (relative % 4u) == 0 &&
+        relative <= 0xfffffffbu) {
+        const auto has_confirmed_32_slot = [&](u32 off) -> bool {
+            bool slot_found = false;
+            if (!abi_->stack_params.empty()) {
+                for (const abi::BodyStackArg& arg : abi_->stack_params) {
+                    if (arg.stack_off == off) {
+                        const u32 w =
+                            arg.width_bits == 0 ? 32u : arg.width_bits;
+                        if (w != 32u || arg.width_unconfirmed) return false;
+                        slot_found = true;
+                    }
+                }
+            } else {
+                for (const u32 candidate : abi_->stack_offsets) {
+                    if (candidate == off) {
+                        slot_found = true;
+                    }
+                }
+            }
+            return slot_found;
+        };
+        if (has_confirmed_32_slot(relative) &&
+            has_confirmed_32_slot(relative + 4u)) {
+            *arg_off = relative;
+            *arg_width = 32;
+            *shift_bits = 0;
+            *split64 = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
@@ -9664,8 +9818,9 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
         u32 arg_off = 0;
         u8 arg_width = 32;
         u8 shift_bits = 0;
+        bool split64 = false;
         if (!find_x87_stack_arg(relative, access_bits, &arg_off, &arg_width,
-                                &shift_bits)) {
+                                &shift_bits, &split64)) {
             return fail(Reason::FrameSlotUnknown,
                         "stack slot not declared in the signature");
         }
@@ -9673,6 +9828,7 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
         plan.stack_arg_off = arg_off;
         plan.arg_width = arg_width;
         plan.shift_bits = shift_bits;
+        plan.split64 = split64;
         return plan;
     }
     if (base_ebp) {
@@ -9723,8 +9879,9 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
         u32 arg_off = 0;
         u8 arg_width = 32;
         u8 shift_bits = 0;
+        bool split64 = false;
         if (!find_x87_stack_arg(relative, access_bits, &arg_off, &arg_width,
-                                &shift_bits)) {
+                                &shift_bits, &split64)) {
             return fail(Reason::FrameSlotUnknown,
                         "stack slot not declared in the signature");
         }
@@ -9732,6 +9889,7 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
         plan.stack_arg_off = arg_off;
         plan.arg_width = arg_width;
         plan.shift_bits = shift_bits;
+        plan.split64 = split64;
         return plan;
     }
     plan.kind = X87MemPlan::Kind::General;
@@ -10197,6 +10355,38 @@ X87Action Lowerer::classify_x87(const DecodedInsn& insn,
 }
 
 std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
+    if (plan.split64 && width == 64) {
+        if (frame_buffer_mode_) {
+            const auto it_lo =
+                fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
+            const auto it_hi =
+                fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off + 4u);
+            if (it_lo != fuzzy_sp_arg_buf_off_.end() &&
+                it_hi != fuzzy_sp_arg_buf_off_.end() &&
+                it_hi->second.offset == it_lo->second.offset + 4u) {
+                return "rt::frame_rd64(frame_buf, " +
+                       hex_compact(it_lo->second.offset) + ")";
+            }
+            const std::string lo_expr =
+                it_lo != fuzzy_sp_arg_buf_off_.end()
+                    ? "rt::frame_rd32(frame_buf, " +
+                          hex_compact(it_lo->second.offset) + ")"
+                    : ("arg" + std::to_string(plan.stack_arg_off / 4u));
+            const std::string hi_expr =
+                it_hi != fuzzy_sp_arg_buf_off_.end()
+                    ? "rt::frame_rd32(frame_buf, " +
+                          hex_compact(it_hi->second.offset) + ")"
+                    : ("arg" + std::to_string((plan.stack_arg_off + 4u) / 4u));
+            return "((static_cast<std::uint64_t>(" + hi_expr +
+                   ") << 32) | static_cast<std::uint64_t>(" + lo_expr + "))";
+        }
+        const std::string lo =
+            "arg" + std::to_string(plan.stack_arg_off / 4u);
+        const std::string hi =
+            "arg" + std::to_string((plan.stack_arg_off + 4u) / 4u);
+        return "((static_cast<std::uint64_t>(" + hi +
+               ") << 32) | static_cast<std::uint64_t>(" + lo + "))";
+    }
     if (frame_buffer_mode_) {
         const auto it = fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
         if (it != fuzzy_sp_arg_buf_off_.end()) {
@@ -10546,6 +10736,54 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             }
         }
         if (plan.kind == X87MemPlan::Kind::StackParam) {
+            if (plan.split64 && width == 64) {
+                const std::string tmp = new_temp();
+                emit("const std::uint64_t " + tmp +
+                     " = static_cast<std::uint64_t>(" + bits + ")");
+                if (frame_buffer_mode_) {
+                    const auto it_lo =
+                        fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off);
+                    const auto it_hi =
+                        fuzzy_sp_arg_buf_off_.find(plan.stack_arg_off + 4u);
+                    if (it_lo != fuzzy_sp_arg_buf_off_.end() &&
+                        it_hi != fuzzy_sp_arg_buf_off_.end() &&
+                        it_hi->second.offset == it_lo->second.offset + 4u) {
+                        emit("rt::frame_wr64(frame_buf, " +
+                             hex_compact(it_lo->second.offset) + ", " + tmp +
+                             ")");
+                        return;
+                    }
+                    const std::string lo_val =
+                        "static_cast<std::uint32_t>(" + tmp + ")";
+                    const std::string hi_val =
+                        "static_cast<std::uint32_t>(" + tmp +
+                        " >> 0x00000020u)";
+                    if (it_lo != fuzzy_sp_arg_buf_off_.end()) {
+                        emit("rt::frame_wr32(frame_buf, " +
+                             hex_compact(it_lo->second.offset) + ", " +
+                             lo_val + ")");
+                    } else {
+                        emit("arg" + std::to_string(plan.stack_arg_off / 4u) +
+                             " = " + lo_val);
+                    }
+                    if (it_hi != fuzzy_sp_arg_buf_off_.end()) {
+                        emit("rt::frame_wr32(frame_buf, " +
+                             hex_compact(it_hi->second.offset) + ", " +
+                             hi_val + ")");
+                    } else {
+                        emit("arg" +
+                             std::to_string((plan.stack_arg_off + 4u) / 4u) +
+                             " = " + hi_val);
+                    }
+                    return;
+                }
+                emit("arg" + std::to_string(plan.stack_arg_off / 4u) +
+                     " = static_cast<std::uint32_t>(" + tmp + ")");
+                emit("arg" + std::to_string((plan.stack_arg_off + 4u) / 4u) +
+                     " = static_cast<std::uint32_t>(" + tmp +
+                     " >> 0x00000020u)");
+                return;
+            }
             emit(x87_stack_write(plan, width, bits));
             return;
         }
@@ -11290,6 +11528,23 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         }
     }
     const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
+    if (plan.arg_width == 64) {
+        const u32 shift = static_cast<u32>(plan.byte_offset) * 8u;
+        if (shift == 0 && width == 32) {
+            result.expr = "static_cast<std::uint32_t>(" + name + ")";
+        } else if (shift == 0) {
+            result.expr = "static_cast<std::uint32_t>(" + name + " & " +
+                          hex_u32(width_mask(width)) + ")";
+        } else if (width == 32 && shift == 32) {
+            result.expr = "static_cast<std::uint32_t>(" + name + " >> " +
+                          hex_u32(shift) + ")";
+        } else {
+            result.expr = "static_cast<std::uint32_t>((" + name + " >> " +
+                          hex_u32(shift) + ") & " +
+                          hex_u32(width_mask(width)) + ")";
+        }
+        return result;
+    }
     if (plan.byte_offset == 0 && width == 32) {
         result.expr = name;
     } else {
@@ -11437,6 +11692,22 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
             }
         }
         const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
+        if (plan.arg_width == 64) {
+            const u32 shift = static_cast<u32>(plan.byte_offset) * 8u;
+            const u64 mask64 = width == 32 ? 0xFFFFFFFFull
+                                           : ((u64{1} << width) - u64{1});
+            const u64 keep64 = ~(mask64 << shift);
+            code += name + " = (" + name + " & " + hex_u64(keep64) + ") | ";
+            if (shift == 0) {
+                code += "static_cast<std::uint64_t>(" + masked(value_expr) +
+                        ")";
+            } else {
+                code += "(static_cast<std::uint64_t>(" + masked(value_expr) +
+                        ") << " + hex_u32(shift) + ")";
+            }
+            code += ";\n";
+            return true;
+        }
         if (width == 32 && plan.byte_offset == 0) {
             code += name + " = " + value_expr + ";\n";
             return true;
@@ -18222,8 +18493,10 @@ std::vector<std::string> Lowerer::live_typed_arguments(
         const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
         if (width == 64 && !param.width_unconfirmed) {
             if (k + 1 < n) {
-                const std::string& low = pending_[n - 1 - k].value;
-                const std::string& high = pending_[n - 1 - (k + 1)].value;
+                const std::string low =
+                    pending_entry_value_expr(pending_[n - 1 - k]);
+                const std::string high =
+                    pending_entry_value_expr(pending_[n - 1 - (k + 1)]);
                 args.push_back(
                     "((static_cast<std::uint64_t>(" + high + ") << 32) | "
                     "static_cast<std::uint64_t>(" + low + "))");

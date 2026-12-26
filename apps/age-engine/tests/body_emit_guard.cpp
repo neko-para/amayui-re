@@ -18715,6 +18715,100 @@ void guard_l1_self_loop_pending() {
     }
 }
 
+void guard_gp_u64_stack_arg_half_slot() {
+    const std::vector<u8> bytes = bytes_of({
+        0x55,                    // push ebp
+        0x89, 0xE5,              // mov ebp, esp
+        0x8B, 0x45, 0x08,        // mov eax, [ebp+8]
+        0x8B, 0x55, 0x0C,        // mov edx, [ebp+0Ch]
+        0x89, 0x4D, 0x0C,        // mov [ebp+0Ch], ecx
+        0x0F, 0xB7, 0x45, 0x0A,  // movzx eax, word ptr [ebp+0Ah]
+        0x5D,                    // pop ebp
+        0xC3,                    // ret
+    });
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    {
+        BodyAbiResolution abi = make_abi();
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 64;
+        arg0.width_unconfirmed = false;
+        abi.stack_params.push_back(arg0);
+        abi.stack_offsets.push_back(0);
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "gp_u64_stack_arg_half_slot auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("eax = static_cast<std::uint32_t>(arg0);") !=
+                  std::string::npos,
+              "gp_u64_stack_arg_half_slot low32 read");
+        check(r.definition.find(
+                  "edx = static_cast<std::uint32_t>(arg0 >> 0x00000020u);") !=
+                  std::string::npos,
+              "gp_u64_stack_arg_half_slot high32 read");
+        check(r.definition.find("arg0 = (arg0 & 0x00000000ffffffffull) | "
+                                "(static_cast<std::uint64_t>(ecx) << 0x00000020u);") !=
+                  std::string::npos,
+              "gp_u64_stack_arg_half_slot high32 write");
+        check(r.definition.find("static_cast<std::uint32_t>((arg0 >> 0x00000010u) & "
+                                "0x0000ffffu)") != std::string::npos,
+              "gp_u64_stack_arg_half_slot u16 shifted read");
+        remember("gp_u64_stack_arg_half_slot", r.definition);
+    }
+    {
+        // Fail-closed: width_unconfirmed 64-bit arg must still be rejected.
+        BodyAbiResolution abi = make_abi();
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 64;
+        arg0.width_unconfirmed = true;
+        abi.stack_params.push_back(arg0);
+        abi.stack_offsets.push_back(0);
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(!r.spots.empty() &&
+                  r.spots.front().detail == "stack_arg_width_gt32",
+              "gp_u64_stack_arg_half_slot unconfirmed rejected");
+    }
+}
+
+void guard_x87_split64_stack_args() {
+    const std::vector<u8> bytes = bytes_of({
+        0x55,              // push ebp
+        0x89, 0xE5,        // mov ebp, esp
+        0xDD, 0x45, 0x08,  // fld qword ptr [ebp+8]
+        0xDD, 0x5D, 0x08,  // fstp qword ptr [ebp+8]
+        0x5D,              // pop ebp
+        0xC3,              // ret
+    });
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    {
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(r.spots.empty(),
+              "x87_split64_stack_args auto",
+              r.spots.empty() ? "" : r.spots.front().detail.c_str());
+        check(r.definition.find("((static_cast<std::uint64_t>(arg1) << 32) | "
+                                "static_cast<std::uint64_t>(arg0))") !=
+                  std::string::npos,
+              "x87_split64_stack_args read merge");
+        check(r.definition.find("const std::uint64_t ") != std::string::npos &&
+                  r.definition.find("arg0 = static_cast<std::uint32_t>(") !=
+                      std::string::npos &&
+                  r.definition.find("arg1 = static_cast<std::uint32_t>(") !=
+                      std::string::npos &&
+                  r.definition.find(">> 0x00000020u);") != std::string::npos,
+              "x87_split64_stack_args write split");
+        remember("x87_split64_stack_args", r.definition);
+    }
+    {
+        // Fail-closed: missing second 32-bit slot must not split64.
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(bytes, facts, abi);
+        check(!r.spots.empty(),
+              "x87_split64_stack_args missing hi rejected");
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -18837,6 +18931,8 @@ int main() {
     guard_esp_slot_mov_to_ebp_local();
     guard_fuzzy_sp_frame_lowering();
     guard_l1_self_loop_pending();
+    guard_gp_u64_stack_arg_half_slot();
+    guard_x87_split64_stack_args();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
