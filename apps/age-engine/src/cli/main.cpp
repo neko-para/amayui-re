@@ -28,7 +28,67 @@
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
+
+#if defined(_WIN32)
+LONG CALLBACK cli_crash_veh(PEXCEPTION_POINTERS info) {
+    const DWORD code = info->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        code != EXCEPTION_STACK_OVERFLOW) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const auto base =
+        reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+    const auto rip =
+        reinterpret_cast<std::uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    std::fprintf(stderr,
+                 "\n[age_engine_cli] crash code=0x%08lX rip=0x%llX rva=0x%llX",
+                 static_cast<unsigned long>(code),
+                 static_cast<unsigned long long>(rip),
+                 static_cast<unsigned long long>(rip - base));
+    if (code == EXCEPTION_ACCESS_VIOLATION &&
+        info->ExceptionRecord->NumberParameters >= 2) {
+        std::fprintf(stderr, " access=%s addr=0x%llX",
+                     info->ExceptionRecord->ExceptionInformation[0] == 0
+                         ? "read"
+                         : "write",
+                     static_cast<unsigned long long>(
+                         info->ExceptionRecord->ExceptionInformation[1]));
+    }
+    std::fprintf(stderr, "\n");
+    void* frames[32] = {};
+    const USHORT count = CaptureStackBackTrace(0, 32, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        const auto addr = reinterpret_cast<std::uintptr_t>(frames[i]);
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(addr), &mod) &&
+            mod == reinterpret_cast<HMODULE>(base)) {
+            std::fprintf(stderr, "  #%02u rva=0x%llX\n",
+                         static_cast<unsigned>(i),
+                         static_cast<unsigned long long>(addr - base));
+        } else {
+            std::fprintf(stderr, "  #%02u addr=0x%llX (ext)\n",
+                         static_cast<unsigned>(i),
+                         static_cast<unsigned long long>(addr));
+        }
+    }
+    std::fflush(stderr);
+    TerminateProcess(GetCurrentProcess(), 3);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
 
 namespace fs = std::filesystem;
 
@@ -403,6 +463,9 @@ int main(int argc, char** argv) {
         return fatal("audio begin failed", audio_error);
     }
 
+#if defined(_WIN32)
+    AddVectoredExceptionHandler(1, &cli_crash_veh);
+#endif
     BootContext context;
     stack->run(*thread, &boot_entry, &context);
     process.audio().end();

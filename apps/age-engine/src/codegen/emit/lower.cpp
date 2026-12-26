@@ -22002,13 +22002,40 @@ EmitResult Lowerer::run() {
     }
     plan_frame_usage();
     {
+        const u32 old_frame_bytes = frame_bytes_;
         u32 cur_neg = frame_bytes_;
         for (EspSlotAlloc& alloc : esp_slot_allocs_) {
             cur_neg += alloc.bytes;
             alloc.frame_neg_offset = cur_neg;
         }
-        if (!frame_buffer_mode_) {
-            frame_bytes_ = cur_neg;
+        bool any_esp_slot_use = !esp_slot_by_mov_.empty();
+        if (!any_esp_slot_use && !esp_slot_allocs_.empty()) {
+            for (const DecodedInsn& insn : insns_) {
+                if (is_lea_esp_esp(insn)) continue;
+                for (u8 oi = 0; oi < insn.operand_count; ++oi) {
+                    if (insn.operands[oi].kind == OperandKind::Mem &&
+                        insn.operands[oi].mem.has_base &&
+                        insn.operands[oi].mem.base.cls == RegClass::Gpr32 &&
+                        insn.operands[oi].mem.base.index == 4) {
+                        any_esp_slot_use = true;
+                        break;
+                    }
+                }
+                if (any_esp_slot_use) break;
+            }
+        }
+        if (cur_neg > old_frame_bytes &&
+            (!frame_buffer_mode_ || any_esp_slot_use)) {
+            const u32 aligned_neg = (cur_neg + 15u) & ~15u;
+            const u32 delta = aligned_neg - old_frame_bytes;
+            frame_bytes_ = aligned_neg;
+            if (frame_buffer_mode_) {
+                frame_arg_base_ += delta;
+                frame_total_bytes_ += delta;
+                for (auto& [off, slot] : fuzzy_sp_arg_buf_off_) {
+                    slot.offset += delta;
+                }
+            }
         }
     }
     analyze_esp_depth();
