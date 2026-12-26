@@ -559,7 +559,8 @@ GROUP	manual_003	0	0	0	Callee	4	true	manual signature group
 UNKNOWN	manual_003	frame_unconfirmed
 MEMBER	manual_003	0x00457CE0
 MEMBER	manual_003	0x0045F1B0
-MEMBER	manual_003	0x00491060
+GROUP	reg_vtable_00491060	1	0	0	Callee	4	true	Reg::vftable+0x30 thiscall ignoring unused ecx (retn 4)
+MEMBER	reg_vtable_00491060	0x00491060
 GROUP	manual_004	0	0	0	Unknown	0	true	manual signature group
 UNKNOWN	manual_004	abi_evidence_missing,control_flow_unknown
 MEMBER	manual_004	0x004D6D60
