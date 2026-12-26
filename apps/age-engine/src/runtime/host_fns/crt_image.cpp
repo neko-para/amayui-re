@@ -271,18 +271,19 @@ std::uint32_t guest_fn_0051C2A9() {
 std::uint32_t guest_fn_004F0F4F(std::uint32_t ecx, std::uint32_t edx,
                                 std::uint32_t ebx, std::uint32_t esi,
                                 std::uint32_t edi, std::uint32_t arg0) {
+    (void)edx;
+    (void)ebx;
+    (void)esi;
+    (void)edi;
+    (void)arg0;
     const auto cookie =
         ::age::runtime::current_process().memory().rd32(0x00559A68u);
     std::fprintf(stderr,
                  "age-engine host_fn ___report_gsfailure (0x004F0F4F): "
                  "stack security check cookie mismatch "
-                 "(ecx=0x%08X expected=0x%08X edx=0x%08X ebx=0x%08X "
-                 "esi=0x%08X edi=0x%08X arg0=0x%08X)\n",
+                 "(ecx=0x%08X expected=0x%08X)\n",
                  static_cast<unsigned>(ecx),
-                 static_cast<unsigned>(cookie.value_or(0u)),
-                 static_cast<unsigned>(edx), static_cast<unsigned>(ebx),
-                 static_cast<unsigned>(esi), static_cast<unsigned>(edi),
-                 static_cast<unsigned>(arg0));
+                 static_cast<unsigned>(cookie.value_or(0u)));
     std::fflush(stderr);
     std::abort();
 }
