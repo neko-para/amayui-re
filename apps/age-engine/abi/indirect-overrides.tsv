@@ -95,8 +95,11 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x00493075	1	0	0	0	0	0	2	Reg::vt+0x0C sub_492AB0 __thiscall retn 8
 0x00499B21	0	0	0	0	0	0	1	sub_499AF0 vtable [edx+10h] double()	double
 0x0049E494	1	0	0	0	0	0	0	NormalTexture::vt+0x20 sub_48C1B0 __thiscall retn 0 (DividedTexture::vt+0x20 sub_438DC0 noreturn)
+0x0049E4A5	0	0	0	0	0	0	3	IDirect3DDevice9::SetTexture vt+0x104 __stdcall (this, edi, eax)
 0x0049E519	0	0	0	0	0	0	4	IDirect3DDevice9::SetTextureStageState vt+0x10C __stdcall (this, 0, 4, edi)
+0x0049E529	0	0	0	0	0	0	4	IDirect3DDevice9::SetTextureStageState vt+0x10C __stdcall (this, 0, 5, edi)
 0x0049E617	0	0	0	0	0	0	4	IDirect3DDevice9::SetTextureStageState vt+0x10C __stdcall (this, 0, 4, 4)
+0x0049E628	0	0	0	0	0	0	4	IDirect3DDevice9::SetTextureStageState vt+0x10C __stdcall (this, 0, 5, 2)
 0x004BA476	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA766	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA795	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
