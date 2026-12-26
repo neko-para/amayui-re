@@ -148,6 +148,7 @@ struct IndirectOverride {
     bool esi = false;
     bool edi = false;
     u8 stack_args = 0;
+    abi::ReturnKind return_kind = abi::ReturnKind::Unknown;
     std::string note;
 };
 

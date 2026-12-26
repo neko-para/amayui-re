@@ -1243,3 +1243,14 @@ MEMBER	atexit_destructors_0051C3F0	0x0051C3F0
 MEMBER	atexit_destructors_0051C3F0	0x0051C3FA
 MEMBER	atexit_destructors_0051C3F0	0x0051C404
 MEMBER	atexit_destructors_0051C3F0	0x0051C423
+# _atof (0x004E8E61): cdecl double(const char*), host-implemented in crt_conv.cpp
+GROUP	crt_conv_004E8E61	0	0	0	Caller	0	true	_atof cdecl const char* stack arg
+MEMBER	crt_conv_004E8E61	0x004E8E61
+RETEA	0x004E8E61	double	_atof cdecl const char* -> double
+# Verified pure-x87 angle-diff helpers called by sub_4CDB40 (0x004CF130, 0x004CF190)
+GROUP	x87_004CF130	0	0	0,4,8,12	Caller	0	true	verified_lst_double_cdecl_2double_stack
+MEMBER	x87_004CF130	0x004CF130
+RETEA	0x004CF130	double	verified_lst_x87_double_return
+GROUP	x87_004CF190	0	0	0,4	Caller	0	true	verified_lst_double_cdecl_2ptr_stack
+MEMBER	x87_004CF190	0x004CF190
+RETEA	0x004CF190	double	verified_lst_x87_double_return

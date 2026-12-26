@@ -16611,6 +16611,9 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         plan->esi = ov->esi;
         plan->edi = ov->edi;
         plan->stack_args = ov->stack_args;
+        if (ov->return_kind != abi::ReturnKind::Unknown) {
+            plan->return_kind = ov->return_kind;
+        }
         plan->note = ov->note;
         plan->abi_source = TargetAbiSource::Override;
         // Validate the override (fail closed; the driver exits non-zero).

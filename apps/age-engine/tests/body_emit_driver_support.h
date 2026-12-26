@@ -100,10 +100,11 @@ inline bool parse_indirect_overrides_text(
             fields[1] == "ecx") {
             continue;  // optional header line
         }
-        if (fields.size() != 9) {
+        if (fields.size() != 9 && fields.size() != 10) {
             *error = "indirect override line " + std::to_string(line_no) +
-                     ": expected 9 tab-separated fields "
-                     "(call_ea ecx edx eax ebx esi edi stack_args note)";
+                     ": expected 9 or 10 tab-separated fields "
+                     "(call_ea ecx edx eax ebx esi edi stack_args note "
+                     "[return_kind])";
             return false;
         }
         IndirectOverride ov;
@@ -151,6 +152,24 @@ inline bool parse_indirect_overrides_text(
             return false;
         }
         ov.note = fields[8];
+        if (fields.size() == 10) {
+            const std::string& rk = fields[9];
+            if (rk == "unknown") {
+                ov.return_kind = age::engine::abi::ReturnKind::Unknown;
+            } else if (rk == "void") {
+                ov.return_kind = age::engine::abi::ReturnKind::Void;
+            } else if (rk == "u32") {
+                ov.return_kind = age::engine::abi::ReturnKind::U32;
+            } else if (rk == "u64") {
+                ov.return_kind = age::engine::abi::ReturnKind::U64;
+            } else if (rk == "double") {
+                ov.return_kind = age::engine::abi::ReturnKind::Double;
+            } else {
+                *error = "indirect override line " + std::to_string(line_no) +
+                         ": invalid return_kind " + rk;
+                return false;
+            }
+        }
         if (!seen.insert(ov.call_ea).second) {
             *error = "indirect override line " + std::to_string(line_no) +
                      ": duplicate call_ea " + hex_ea(ov.call_ea);

@@ -91,4 +91,5 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x00490713	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00492FEE	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00493075	1	0	0	0	0	0	2	Reg::vt+0x0C sub_492AB0 __thiscall retn 8
+0x00499B21	0	0	0	0	0	0	1	sub_499AF0 vtable [edx+10h] double()	double
 0x004BA476	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4

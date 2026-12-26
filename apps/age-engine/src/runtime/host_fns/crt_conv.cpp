@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 
 namespace age::generated {
 namespace {
@@ -108,6 +109,27 @@ std::uint32_t guest_fn_004E8CD2(std::uint32_t ecx, std::uint32_t arg0,
     std::fflush(stderr);
     std::abort();
     return 0u;
+}
+
+double guest_fn_004E8E61(std::uint32_t s) {
+    if (s == 0u) fail_guest_range("_atof", "string", 0u, 1u);
+    ::age::runtime::MemoryArena& memory =
+        ::age::runtime::current_process().memory();
+    std::string text;
+    std::uint32_t addr = s;
+    for (;;) {
+        if (!memory.range_readable(addr, 1u)) {
+            fail_guest_range("_atof", "string", s, (addr - s) + 1u);
+        }
+        const char ch = static_cast<char>(memory.base()[addr]);
+        if (ch == '\0') break;
+        text.push_back(ch);
+        ++addr;
+        if (addr == 0u) {
+            fail_guest_range("_atof", "string", s, 0u);
+        }
+    }
+    return std::strtod(text.c_str(), nullptr);
 }
 
 }  // namespace age::generated
