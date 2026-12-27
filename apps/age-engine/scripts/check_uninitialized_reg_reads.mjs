@@ -12,6 +12,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(__dirname, '..');
 
 const TRACKED_REGS = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi'];
+const CALLEE_SAVED_REGS = new Set(['ebx', 'esi', 'edi']);
 const LEVEL_RANK = { HIGH: 0, MED: 1, LOW: 2 };
 
 function parseArgs(argv) {
@@ -21,6 +22,7 @@ function parseArgs(argv) {
     abi: 'all',
     includeReturnEax: false,
     includePushEcx: false,
+    includeCalleeSave: false,
     summary: false,
     json: false,
   };
@@ -49,6 +51,8 @@ function parseArgs(argv) {
       opts.includeReturnEax = true;
     } else if (a === '--include-push-ecx') {
       opts.includePushEcx = true;
+    } else if (a === '--include-callee-save') {
+      opts.includeCalleeSave = true;
     } else if (a === '--summary') {
       opts.summary = true;
     } else if (a === '--json') {
@@ -57,7 +61,8 @@ function parseArgs(argv) {
       console.log(
         'Usage: node apps/age-engine/scripts/check_uninitialized_reg_reads.mjs ' +
           '[--min-level HIGH|MED|LOW] [--reg eax,ebx,...] [--abi auto|manual|all] ' +
-          '[--include-return-eax] [--include-push-ecx] [--summary] [--json]'
+          '[--include-return-eax] [--include-push-ecx] [--include-callee-save] ' +
+          '[--summary] [--json]'
       );
       process.exit(0);
     } else {
@@ -127,13 +132,58 @@ function isPushEcxPlaceholder(rawCode, reg) {
   );
 }
 
+// Pure callee-saved save/restore: `std::uint32_t pN = reg;` or `pN = reg;`
+// where `reg` is a callee-saved register (ebx/esi/edi) and `pN` is never used
+// anywhere else in the function except saving or restoring `reg = pN;`.
+const RE_CALLEE_SAVE_STMT =
+  /^(?:std::uint32_t\s+)?(p\d+|pr_[0-9A-Fa-f]+_\d+)\s*=\s*(ebx|esi|edi)\s*;$/;
+
+function findPureCalleeSaveStmts(blocks) {
+  const saves = [];
+  for (const b of blocks) {
+    for (const stmt of b.stmts) {
+      const m = RE_CALLEE_SAVE_STMT.exec(stmt.code.trim());
+      if (m) {
+        saves.push({ line: stmt.line, varName: m[1], reg: m[2] });
+      }
+    }
+  }
+  if (saves.length === 0) return new Set();
+
+  const pureSaveLines = new Set();
+  for (const save of saves) {
+    const varRe = new RegExp(`\\b${save.varName}\\b`);
+    const saveRe = new RegExp(
+      `^(?:std::uint32_t\\s+)?${save.varName}\\s*=\\s*${save.reg}\\s*;$`
+    );
+    const restoreRe = new RegExp(`^${save.reg}\\s*=\\s*${save.varName}\\s*;$`);
+    let hasOtherUse = false;
+    for (const b of blocks) {
+      for (const stmt of b.stmts) {
+        const trimmed = stmt.code.trim();
+        if (!varRe.test(trimmed)) continue;
+        if (saveRe.test(trimmed) || restoreRe.test(trimmed)) continue;
+        hasOtherUse = true;
+        break;
+      }
+      if (hasOtherUse) break;
+    }
+    if (!hasOtherUse) {
+      pureSaveLines.add(`${save.line}:${save.reg}`);
+    }
+  }
+  return pureSaveLines;
+}
+
 function analyzeFunction(fn, opts) {
   if (opts.abi !== 'all' && fn.abi !== opts.abi) return [];
   const initRegs = new Set();
   for (const r of fn.initRegs) {
-    if (opts.regs.has(r)) initRegs.add(r);
+    if (opts.regs.has(r) && !fn.paramRegs.has(r)) initRegs.add(r);
   }
   if (initRegs.size === 0 || fn.blocks.length === 0) return [];
+
+  const pureCalleeSaves = findPureCalleeSaveStmts(fn.blocks);
 
   // Build CFG edges and per-block summaries.
   const blockIndex = new Map();
@@ -208,11 +258,14 @@ function analyzeFunction(fn, opts) {
         if (!uninit.has(r)) continue;
         const isRetEax = r === 'eax' && stmt.isReturnEax;
         const isPushEcx = isPushEcxPlaceholder(stmt.code, r);
+        const isCalleeSave =
+          CALLEE_SAVED_REGS.has(r) && pureCalleeSaves.has(`${stmt.line}:${r}`);
         if (isRetEax && !opts.includeReturnEax) continue;
         if (isPushEcx && !opts.includePushEcx) continue;
+        if (isCalleeSave && !opts.includeCalleeSave) continue;
 
         let level = i === 0 ? 'HIGH' : 'MED';
-        if (isRetEax || isPushEcx) level = 'LOW';
+        if (isRetEax || isPushEcx || isCalleeSave) level = 'LOW';
 
         const key = `${r}:${level}`;
         if (reported.has(key)) continue;
@@ -231,7 +284,9 @@ function analyzeFunction(fn, opts) {
             ? 'return_eax'
             : isPushEcx
               ? 'push_ecx_placeholder'
-              : 'read_before_write',
+              : isCalleeSave
+                ? 'callee_save'
+                : 'read_before_write',
           code: stmt.code.trim(),
         });
       }
@@ -253,9 +308,13 @@ function parseStatements(lines, start, end) {
   const reAssign = /^\s*(?:std::uint32_t\s+[A-Za-z_]\w*\s*=|(eax|ebx|ecx|edx|esi|edi)\s*=)(.*)$/;
   const reReturnEax = /^\s*return\s+eax\s*;/;
   const reLocalInit = /^\s*std::uint32_t\s+(eax|ebx|ecx|edx|esi|edi)\s*=\s*0\s*;/;
+  const reSig = /^\s*std::uint32_t\s+guest_fn_[0-9A-Fa-f]{8}\s*\(([^)]*)\)/;
+  const reRegParam = /\b(eax|ebx|ecx|edx|esi|edi)\b/g;
 
   const initRegs = [];
+  const paramRegs = new Set();
   const allRegs = new Set(TRACKED_REGS);
+  let seenFirstLabel = false;
 
   for (let i = start; i < end; i += 1) {
     const raw = lines[i];
@@ -263,7 +322,16 @@ function parseStatements(lines, start, end) {
     const trimmed = code.trim();
     if (!trimmed) continue;
 
-    if (!cur) {
+    if (!seenFirstLabel && !cur) {
+      const sm = reSig.exec(code);
+      if (sm) {
+        let pm;
+        reRegParam.lastIndex = 0;
+        while ((pm = reRegParam.exec(sm[1])) !== null) {
+          paramRegs.add(pm[1]);
+        }
+        continue;
+      }
       const lmInit = reLocalInit.exec(code);
       if (lmInit) {
         initRegs.push(lmInit[1]);
@@ -273,6 +341,7 @@ function parseStatements(lines, start, end) {
 
     const lm = reLabel.exec(trimmed);
     if (lm) {
+      seenFirstLabel = true;
       cur = { label: `L_${lm[1]}`, stmts: [], gotos: [] };
       blocks.push(cur);
       continue;
@@ -324,7 +393,7 @@ function parseStatements(lines, start, end) {
     }
   }
 
-  return { initRegs, blocks };
+  return { initRegs, paramRegs, blocks };
 }
 
 function main() {
@@ -332,7 +401,7 @@ function main() {
   const genDir = path.join(APP_DIR, 'generated');
   const files = listFunctionFiles(genDir);
 
-  const reHeader = /^\/\/\s+(0x[0-9A-Fa-f]{8})\s+(\S+)\s+kind=(\S+)/;
+  const reHeader = /^\/\/\s+(0x[0-9A-Fa-f]{8})\s+(.+?)\s+kind=(\S+)/;
   const reStatus = /^\/\/\s+status=(\S+)\s+abi=(\S+)/;
 
   const allHits = [];
@@ -371,6 +440,7 @@ function main() {
           name,
           abi,
           initRegs: parsed.initRegs,
+          paramRegs: parsed.paramRegs,
           blocks: parsed.blocks,
         },
         opts
