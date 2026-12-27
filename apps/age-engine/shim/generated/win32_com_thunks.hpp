@@ -178,6 +178,7 @@ std::uint32_t com_ID3DXEffect_SetValue(ThreadCtx& thread, std::uint32_t self, st
 std::uint32_t com_ID3DXEffect_SetVector(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_ID3DXEffect_ValidateTechnique(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_CloneMeshFVF(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_ID3DXMesh_DrawSubset(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_GetAttributeTable(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_ID3DXMesh_GetDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
@@ -208,6 +209,30 @@ std::uint32_t com_ID3DXSprite_QueryInterface(ThreadCtx& thread, std::uint32_t se
 std::uint32_t com_ID3DXSprite_SetTransform(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 
 }  // namespace age::runtime::win32::d3dx9_43
+
+namespace age::runtime::win32::ddraw {
+
+std::uint32_t com_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IDirectDraw2_CreateSurface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirectDraw2_EnumDisplayModes(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IDirectDraw2_GetAvailableVidMem(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_IDirectDraw2_GetDisplayMode(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectDraw2_SetCooperativeLevel(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectDraw2_SetDisplayMode(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t com_IDirectDrawSurface3_Blt(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t com_IDirectDrawSurface3_BltFast(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t com_IDirectDrawSurface3_Flip(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectDrawSurface3_GetCaps(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectDrawSurface3_GetDC(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectDrawSurface3_GetSurfaceDesc(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectDrawSurface3_Lock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IDirectDrawSurface3_ReleaseDC(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IDirectDrawSurface3_SetColorKey(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IDirectDrawSurface3_Unlock(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_Release(ThreadCtx& thread, std::uint32_t self);
+
+}  // namespace age::runtime::win32::ddraw
 
 namespace age::runtime::win32::dsound {
 

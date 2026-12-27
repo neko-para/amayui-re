@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "audio.h"
+#include "winmm_timers.h"
 
 namespace age::runtime {
 
@@ -58,9 +59,14 @@ bool ProcessState::SlotTable::in_use(std::uint32_t index) const {
 ProcessState::ProcessState(std::uint32_t heap_base, std::uint32_t heap_size)
     : heap_(heap_base, heap_size) {
     audio_ = std::make_unique<AudioEngine>(*this);
+    winmm_timers_ = std::make_unique<WinmmTimerService>(*this);
 }
 
 ProcessState::~ProcessState() {
+    // Stop the winmm timer callback thread before the audio feeder (both run
+    // guest code that touches guest memory and COM state) and before any other
+    // member is torn down.
+    if (winmm_timers_) winmm_timers_->shutdown();
     // Stop the audio mixer/feeder before any other member (memory, COM,
     // handles) is torn down: the feeder executes guest code that touches
     // guest memory and COM state.
@@ -69,6 +75,16 @@ ProcessState::~ProcessState() {
 
 std::unique_ptr<ThreadCtx> ProcessState::create_thread() {
     return std::make_unique<ThreadCtx>(*this);
+}
+
+std::uint32_t ProcessState::alloc_guest_thread_id() {
+    for (;;) {
+        const std::uint32_t id =
+            next_guest_thread_id_.fetch_add(4u, std::memory_order_relaxed);
+        if (id != 0u) return id;
+        // fetch_add wrapped to 0; skip the reserved zero value.
+        next_guest_thread_id_.store(4u, std::memory_order_relaxed);
+    }
 }
 
 std::uint32_t ProcessState::tls_alloc() { return tls_slots_.alloc(); }

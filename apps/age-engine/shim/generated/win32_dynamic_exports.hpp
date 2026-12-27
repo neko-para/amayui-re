@@ -24,6 +24,12 @@ std::uint32_t ShowDialog(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t ar
 
 }  // namespace age::runtime::win32::agerc
 
+namespace age::runtime::win32::ddraw {
+
+std::uint32_t DirectDrawCreate(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+
+}  // namespace age::runtime::win32::ddraw
+
 namespace age::runtime::win32::dsound {
 
 std::uint32_t DirectSoundCreate(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
@@ -53,6 +59,7 @@ std::uint32_t dyn_shim__GetInstance_0();
 std::uint32_t dyn_shim__OperateMenu_16(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t dyn_shim__SetNameLenMax_20(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 std::uint32_t dyn_shim__ShowDialog_12(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t dyn_shim_DirectDrawCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t dyn_shim_DirectSoundCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t dyn_shim_DecodePointer(std::uint32_t arg0);
 std::uint32_t dyn_shim_EncodePointer(std::uint32_t arg0);

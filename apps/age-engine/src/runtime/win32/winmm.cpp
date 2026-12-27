@@ -32,15 +32,17 @@
 //     Writes are not implemented (no mmioWrite slot is imported): open flags
 //     that request create/write are refused with MMIOERR_ACCESSDENIED (268).
 //     mmioClose releases the shim's buffer; it never closes a host file.
-//   * timeSetEvent / timeKillEvent: there is no guest-callback timer service
-//     in this runtime yet, so no callback is ever fired and no thread is
-//     created.  Valid TIME_CALLBACK_FUNCTION requests are recorded in a small
-//     mutex-guarded table and receive a non-zero timer ID; timeKillEvent(id)
-//     removes it and returns TIMERR_NOERROR (0); an unknown ID returns
-//     MMSYSERR_INVALPARAM (11).  Invalid parameters (delay == 0, NULL proc,
+//   * timeSetEvent / timeKillEvent: a real timer service
+//     (ProcessState::winmm_timers(), runtime/winmm_timers.*) owns the timer
+//     table, its dedicated host thread and the private guest ThreadCtx / TEB /
+//     arena HostStack that runs the guest TimeProc.  Valid
+//     TIME_CALLBACK_FUNCTION requests return a non-zero timer ID controlled by
+//     that service (one-shot or TIME_PERIODIC); timeKillEvent(id) returns
+//     TIMERR_NOERROR (0), an unknown ID returns MMSYSERR_INVALPARAM (11), and
+//     a stopped/failed service or an expired TIME_KILL_SYNCHRONOUS wait
+//     returns MMSYSERR_ERROR (12).  Invalid parameters (delay == 0, NULL proc,
 //     unknown flag bits, TIME_CALLBACK_EVENT_SET/PULSE) return 0 (failure),
-//     exactly like emulator-lift.  Callers that wait for callbacks will not
-//     receive them until a real timer service is wired.
+//     exactly like emulator-lift.
 //
 // Everything here is portable C++20 without windows.h.  Guest memory is only
 // touched through MemoryArena's checked rd*/wr* helpers; host files are only
@@ -61,6 +63,7 @@
 
 #include "kernel32_cp932.h"
 #include "kernel32_fs_internal.h"
+#include "runtime/winmm_timers.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32 {
@@ -117,7 +120,6 @@ constexpr std::uint32_t kTimeKnownFlags =
     kTimeKillSynchronous;
 
 constexpr std::size_t kMaxGuestStringBytes = 4096u;
-constexpr std::size_t kMaxOutstandingTimers = 4096u;
 
 std::uint32_t steady_milliseconds() noexcept {
     const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
@@ -356,21 +358,6 @@ void update_memory_stream_position(ThreadCtx& thread,
         static_cast<std::uint32_t>(stream.pos));
 }
 
-// ---------------------------------------------------------------------------
-// multimedia timers (minimal, callback-free management)
-// ---------------------------------------------------------------------------
-
-struct TimerRegistry {
-    std::mutex mutex;
-    std::unordered_map<std::uint32_t, const ProcessState*> timers;
-    std::uint32_t next_id = 1u;
-};
-
-TimerRegistry& timer_registry() {
-    static TimerRegistry registry;
-    return registry;
-}
-
 }  // namespace
 }  // namespace age::runtime::win32
 
@@ -413,8 +400,6 @@ std::uint32_t timeSetEvent(ThreadCtx& thread, std::uint32_t uDelay,
                            std::uint32_t uResolution,
                            std::uint32_t fptc, std::uint32_t dwUser,
                            std::uint32_t fuEvent) {
-    (void)uResolution;
-    (void)dwUser;
     if (thread.process == nullptr || uDelay == 0u || fptc == 0u) {
         return 0u;
     }
@@ -426,43 +411,15 @@ std::uint32_t timeSetEvent(ThreadCtx& thread, std::uint32_t uDelay,
     if ((fuEvent & (kTimeCallbackEventSet | kTimeCallbackEventPulse)) != 0u) {
         return 0u;
     }
-    TimerRegistry& registry = timer_registry();
-    std::lock_guard<std::mutex> lock(registry.mutex);
-    if (registry.timers.size() >= kMaxOutstandingTimers) {
-        return 0u;
-    }
-    std::uint32_t id = registry.next_id;
-    for (;;) {
-        ++registry.next_id;
-        if (registry.next_id == 0u) {
-            registry.next_id = 1u;
-        }
-        if (id == 0u) {
-            id = registry.next_id;
-            continue;
-        }
-        if (registry.timers.find(id) == registry.timers.end()) {
-            break;
-        }
-        id = registry.next_id;
-    }
-    registry.timers.emplace(id, thread.process);
-    // Recorded only: this runtime has no callback timer service yet.
-    return id;
+    return thread.process->winmm_timers().set_event(
+        thread, uDelay, uResolution, fptc, dwUser, fuEvent);
 }
 
 std::uint32_t timeKillEvent(ThreadCtx& thread, std::uint32_t uTimerID) {
     if (thread.process == nullptr) {
         return kMmsyserrInvalidParam;
     }
-    TimerRegistry& registry = timer_registry();
-    std::lock_guard<std::mutex> lock(registry.mutex);
-    const auto it = registry.timers.find(uTimerID);
-    if (it == registry.timers.end() || it->second != thread.process) {
-        return kMmsyserrInvalidParam;
-    }
-    registry.timers.erase(it);
-    return kMmsyserrNoError;
+    return thread.process->winmm_timers().kill_event(uTimerID);
 }
 
 // ---- joystick -------------------------------------------------------------

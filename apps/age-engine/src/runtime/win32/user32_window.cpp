@@ -39,23 +39,36 @@
 //     single 1280x720 primary monitor (HMONITOR 0x00030001).  There is no
 //     SetWindowsHookEx import, so UnhookWindowsHookEx is deterministic TRUE.
 //   * Timers are recorded per (HWND, id) (id 0 auto-allocates 0x00010000+n)
-//     and can be updated / killed; this runtime has no timer pump or guest
-//     callback service, so WM_TIMER is never synthesized.  Timer state is
-//     still real and independent from the message queue / input tables.
+//     and can be updated / killed.  PeekMessageA / GetMessageA / WaitMessage /
+//     GetQueueStatus pump due timers into the calling thread's queue as
+//     synthetic WM_TIMER(hwnd, wParam=id) messages (periodic timers
+//     reschedule; uElapse == 0 behaves as one-shot, matching lift's
+//     WindowManager::pumpTimers).  lpTimerFunc is recorded but not invoked:
+//     Win32 would call it instead of posting WM_TIMER, while lift (and this
+//     runtime) always posts WM_TIMER — the documented lift deviation.
+//   * CreateWindowExA synchronously sends WM_CREATE to the guest WndProc and
+//     destroys the window when the callback returns -1; DestroyWindow sends
+//     WM_DESTROY before removing the window; ShowWindow (nCmdShow != 0) sends
+//     WM_SIZE with the client size in lParam and still returns the previous
+//     visibility; UpdateWindow sends WM_PAINT when the update region is not
+//     empty.  Guest callbacks always run without any table lock held.
 //   * MsgWaitForMultipleObjects never blocks.  It uses GetQueueStatus (which
 //     scans the caller's message queue without consuming it) to decide
 //     WAIT_OBJECT_0 + nCount; otherwise a zero timeout is WAIT_TIMEOUT, a
 //     finite timeout is WAIT_TIMEOUT without sleeping, and INFINITE without a
 //     message is WAIT_FAILED + 87 instead of a host deadlock.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "user32_internal.h"
+#include "runtime/win32/gdi32_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::user32 {
@@ -109,6 +122,11 @@ constexpr std::uint32_t kWaitTimeout = 0x00000102u;
 constexpr std::uint32_t kWaitFailed = 0xFFFFFFFFu;
 constexpr std::uint32_t kInfinite = 0xFFFFFFFFu;
 
+constexpr std::uint32_t kWmCreate = 0x0001u;
+constexpr std::uint32_t kWmDestroy = 0x0002u;
+constexpr std::uint32_t kWmSize = 0x0005u;
+constexpr std::uint32_t kWmPaint = 0x000Fu;
+
 constexpr std::uint32_t kRgnError = 0u;
 constexpr std::uint32_t kRgnCopy = 5u;
 constexpr std::uint32_t kRgnOr = 2u;
@@ -160,6 +178,8 @@ struct TimerRecord {
     std::uint32_t id = 0;
     std::uint32_t elapse_ms = 0;
     std::uint32_t timer_proc = 0;
+    std::uint64_t due_ms = 0;
+    const ThreadCtx* owner = nullptr;
 };
 
 struct WindowTables {
@@ -180,6 +200,13 @@ WindowTables& window_tables() {
 
 std::uint64_t timer_key(std::uint32_t hwnd, std::uint32_t id) noexcept {
     return (static_cast<std::uint64_t>(hwnd) << 32) | id;
+}
+
+std::uint64_t steady_ms() noexcept {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count());
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +432,35 @@ bool window_exists(std::uint32_t hwnd) {
     return tables.windows.find(hwnd) != tables.windows.end();
 }
 
+// Removes the window record, its timers and its update region and destroys
+// the SDL host window.  Idempotent; never called with a table lock held.
+void remove_window_record(ThreadCtx& thread, std::uint32_t hwnd) {
+    std::uint32_t region = 0u;
+    {
+        WindowTables& tables = window_tables();
+        std::lock_guard<std::mutex> lock(tables.mutex);
+        const auto it = tables.windows.find(hwnd);
+        if (it != tables.windows.end()) {
+            region = it->second.update_region;
+            tables.windows.erase(it);
+        }
+        for (auto timer_it = tables.timers.begin();
+             timer_it != tables.timers.end();) {
+            if (timer_it->second.hwnd == hwnd) {
+                timer_it = tables.timers.erase(timer_it);
+            } else {
+                ++timer_it;
+            }
+        }
+    }
+    if (region != 0u) {
+        (void)::age::runtime::win32::gdi32::DeleteObject(thread, region);
+    }
+    if (thread.process != nullptr) {
+        thread.process->host().destroy_window(hwnd);
+    }
+}
+
 }  // namespace
 
 std::uint32_t window_proc_for(std::uint32_t hwnd) {
@@ -523,17 +579,31 @@ std::uint32_t CreateWindowExA(ThreadCtx& thread, std::uint32_t dwExStyle,
     }
 
     std::string class_name;
-    if (lpClassName != 0u && (lpClassName >> 16) == 0u) {
+    if (lpClassName != 0u) {
+        bool atom_found = false;
         WindowTables& tables = window_tables();
-        std::lock_guard<std::mutex> lock(tables.mutex);
-        const auto it = tables.class_atoms.find(lpClassName);
-        if (it != tables.class_atoms.end()) {
-            class_name = it->second;
+        {
+            std::lock_guard<std::mutex> lock(tables.mutex);
+            const auto it = tables.class_atoms.find(lpClassName);
+            if (it != tables.class_atoms.end()) {
+                class_name = it->second;
+                atom_found = true;
+            }
         }
-    } else if (lpClassName != 0u) {
-        if (!read_guest_ansi(thread, lpClassName, &class_name)) {
-            thread.last_error = kErrorInvalidParameter;
-            return 0u;
+        if (!atom_found) {
+            // Some deterministic class atoms (0x00011000+n) have bit 16 set,
+            // so the Win32 "high word zero" atom test alone would mistake a
+            // registered atom for a string pointer.  Resolve registered atoms
+            // first; a small integer that is not a known atom is an invalid
+            // class, anything larger is a guest ANSI class name.
+            if ((lpClassName >> 16) == 0u) {
+                thread.last_error = kErrorInvalidParameter;
+                return 0u;
+            }
+            if (!read_guest_ansi(thread, lpClassName, &class_name)) {
+                thread.last_error = kErrorInvalidParameter;
+                return 0u;
+            }
         }
     }
     std::string title;
@@ -623,42 +693,37 @@ std::uint32_t CreateWindowExA(ThreadCtx& thread, std::uint32_t dwExStyle,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    // Real Win32: CreateWindowEx synchronously sends WM_CREATE to the window
+    // procedure; a -1 result destroys the window and fails the call.
+    if (window_proc_for(hwnd) != 0u) {
+        const std::uint32_t result = dispatch_window_message(
+            thread, hwnd, kWmCreate, 0u, 0u, 0u);
+        if (result == 0xFFFFFFFFu) {
+            remove_window_record(thread, hwnd);
+            return 0u;
+        }
+    }
     return hwnd;
 }
 
 std::uint32_t DestroyWindow(ThreadCtx& thread, std::uint32_t hWnd) {
-    std::uint32_t region = 0u;
-    {
-        WindowTables& tables = window_tables();
-        std::lock_guard<std::mutex> lock(tables.mutex);
-        const auto it = tables.windows.find(hWnd);
-        if (it == tables.windows.end()) {
-            thread.last_error = kErrorInvalidWindowHandle;
-            return 0u;
-        }
-        region = it->second.update_region;
-        tables.windows.erase(it);
-        for (auto timer_it = tables.timers.begin();
-             timer_it != tables.timers.end();) {
-            if (timer_it->second.hwnd == hWnd) {
-                timer_it = tables.timers.erase(timer_it);
-            } else {
-                ++timer_it;
-            }
-        }
+    if (!window_exists(hWnd)) {
+        thread.last_error = kErrorInvalidWindowHandle;
+        return 0u;
     }
-    if (region != 0u) {
-        (void)::age::runtime::win32::gdi32::DeleteObject(thread, region);
+    if (window_proc_for(hWnd) != 0u) {
+        (void)dispatch_window_message(thread, hWnd, kWmDestroy, 0u, 0u, 0u);
     }
-    if (thread.process != nullptr) {
-        thread.process->host().destroy_window(hWnd);
-    }
+    remove_window_record(thread, hWnd);
     return 1u;
 }
 
 std::uint32_t ShowWindow(ThreadCtx& thread, std::uint32_t hWnd,
                          std::uint32_t nCmdShow) {
     bool was_visible = false;
+    std::int32_t client_w = 0;
+    std::int32_t client_h = 0;
+    std::uint32_t proc = 0u;
     {
         WindowTables& tables = window_tables();
         std::lock_guard<std::mutex> lock(tables.mutex);
@@ -669,6 +734,16 @@ std::uint32_t ShowWindow(ThreadCtx& thread, std::uint32_t hWnd,
         }
         was_visible = it->second.visible;
         it->second.visible = nCmdShow != 0u;
+        client_w = it->second.client_w;
+        client_h = it->second.client_h;
+        proc = it->second.proc;
+    }
+    if (proc != 0u && nCmdShow != 0u) {
+        const std::uint32_t lparam =
+            (static_cast<std::uint32_t>(static_cast<std::uint16_t>(client_h))
+             << 16) |
+            static_cast<std::uint32_t>(static_cast<std::uint16_t>(client_w));
+        (void)dispatch_window_message(thread, hWnd, kWmSize, 0u, lparam, 0u);
     }
     if (thread.process != nullptr) {
         thread.process->host().show_window(hWnd, nCmdShow);
@@ -678,6 +753,7 @@ std::uint32_t ShowWindow(ThreadCtx& thread, std::uint32_t hWnd,
 
 std::uint32_t UpdateWindow(ThreadCtx& thread, std::uint32_t hWnd) {
     std::uint32_t region = 0u;
+    std::uint32_t proc = 0u;
     {
         WindowTables& tables = window_tables();
         std::lock_guard<std::mutex> lock(tables.mutex);
@@ -687,8 +763,15 @@ std::uint32_t UpdateWindow(ThreadCtx& thread, std::uint32_t hWnd) {
             return 0u;
         }
         region = it->second.update_region;
+        proc = it->second.proc;
     }
-    if (region != 0u) {
+    const bool dirty =
+        region != 0u &&
+        !::age::runtime::win32::gdi32::region_is_empty(thread, region);
+    if (dirty && proc != 0u) {
+        (void)dispatch_window_message(thread, hWnd, kWmPaint, 0u, 0u, 0u);
+    }
+    if (dirty && region != 0u) {
         (void)clear_region(thread, region);
     }
     return 1u;
@@ -1044,7 +1127,7 @@ std::uint32_t LoadIconA(ThreadCtx&, std::uint32_t, std::uint32_t) {
 // Timers
 // ===========================================================================
 
-std::uint32_t SetTimer(ThreadCtx&, std::uint32_t hWnd,
+std::uint32_t SetTimer(ThreadCtx& thread, std::uint32_t hWnd,
                        std::uint32_t nIDEvent, std::uint32_t uElapse,
                        std::uint32_t lpTimerFunc) {
     WindowTables& tables = window_tables();
@@ -1062,6 +1145,8 @@ std::uint32_t SetTimer(ThreadCtx&, std::uint32_t hWnd,
     record.id = id;
     record.elapse_ms = uElapse;
     record.timer_proc = lpTimerFunc;
+    record.due_ms = steady_ms() + static_cast<std::uint64_t>(uElapse);
+    record.owner = &thread;
     tables.timers[timer_key(hWnd, id)] = record;
     return id;
 }
@@ -1076,6 +1161,38 @@ std::uint32_t KillTimer(ThreadCtx&, std::uint32_t hWnd,
     }
     tables.timers.erase(it);
     return 1u;
+}
+
+// ===========================================================================
+// Timer pump
+// ===========================================================================
+
+void pump_user32_timers(ThreadCtx& thread) {
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> fired;
+    {
+        WindowTables& tables = window_tables();
+        std::lock_guard<std::mutex> lock(tables.mutex);
+        if (tables.timers.empty()) return;
+        const std::uint64_t now = steady_ms();
+        for (auto it = tables.timers.begin(); it != tables.timers.end();) {
+            TimerRecord& timer = it->second;
+            if (timer.owner != &thread || timer.due_ms > now) {
+                ++it;
+                continue;
+            }
+            fired.emplace_back(timer.hwnd, timer.id);
+            if (timer.elapse_ms == 0u) {
+                it = tables.timers.erase(it);
+            } else {
+                timer.due_ms =
+                    now + static_cast<std::uint64_t>(timer.elapse_ms);
+                ++it;
+            }
+        }
+    }
+    for (const auto& entry : fired) {
+        enqueue_user32_message(thread, entry.first, 0x0113u, entry.second, 0u);
+    }
 }
 
 // ===========================================================================
@@ -1133,7 +1250,11 @@ std::uint32_t UnhookWindowsHookEx(ThreadCtx&, std::uint32_t) {
     return 1u;
 }
 
-std::uint32_t WaitMessage(ThreadCtx&) {
+std::uint32_t WaitMessage(ThreadCtx& thread) {
+    // Non-blocking wait (same non-blocking platform deviation as lift): pump
+    // SDL host events and due timers into the calling thread's queue.
+    pump_user32_host_events(thread);
+    pump_user32_timers(thread);
     return 1u;
 }
 

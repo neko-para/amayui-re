@@ -2934,6 +2934,55 @@ int main(int argc, char** argv) {
               call_v(process, b2_mesh, 0x64u) == kInvalidCall,
           "ID3DXMesh attribute buffer holds material id 0; unlock + double-unlock");
 
+    // ID3DXMesh::DrawSubset(+0x0C): binds FVF/stream/indices and draws each
+    // matching attribute range through the d3d9 pipeline.
+    // Restore the stage-0 texture stage state that an earlier device test set
+    // to an unmodeled op; the engine sets a valid stage before drawing.
+    for (std::uint32_t i = 0; i < 6u; ++i) {
+        static const std::uint32_t kDefaultStage[6] = {4u, 2u, 1u, 4u, 2u, 1u};
+        check(call_v(process, device, 0x10Cu, 0u, i + 1u, kDefaultStage[i]) ==
+                  kSOk,
+              "DrawSubset: restore default texture stage 0 state");
+    }
+    check(call_v(process, device, 0xA4u) == kSOk,
+          "DrawSubset: BeginScene before drawing");
+    (void)memory.wr32(b2_lock, 0u);
+    check(call_v(process, b2_mesh, 0x0Cu, 0u) == kSOk,
+          "ID3DXMesh DrawSubset(0): S_OK");
+    (void)memory.wr32(b2_lock, 0u);
+    check(call_v(process, device, 0x168u, b2_lock) == kSOk &&
+              guest_u32(process, b2_lock) == 0x002u,
+          "DrawSubset sets the device FVF to the mesh FVF");
+    (void)memory.wr32(b2_lock, 0u);
+    check(call_v(process, device, 0x1A4u, b2_lock) == kSOk &&
+              guest_u32(process, b2_lock) == b2_ib,
+          "DrawSubset binds the mesh index buffer");
+    (void)memory.wr32(b2_lock, 0u);
+    (void)memory.wr32(b2_lock + 4u, 0u);
+    (void)memory.wr32(b2_lock + 8u, 0u);
+    check(call_v(process, device, 0x194u, 0u, b2_lock, b2_lock + 4u,
+                 b2_lock + 8u) == kSOk &&
+              guest_u32(process, b2_lock) == b2_vb &&
+              guest_u32(process, b2_lock + 8u) == 12u,
+          "DrawSubset binds the mesh vertex buffer with stride 12");
+    // GetStreamSource/GetIndices take a reference each; release them
+    // unconditionally (the && short-circuit would hide a leak).
+    (void)call_v(process, b2_vb, 0x08u);
+    (void)call_v(process, b2_ib, 0x08u);
+    check(call_v(process, b2_mesh, 0x0Cu, 7u) == kSOk,
+          "DrawSubset(absent attribId): draws nothing and returns S_OK");
+    check(call_v(process, device, 0xA8u) == kSOk,
+          "DrawSubset: EndScene after drawing");
+    // Unbind the device-owned VB/IB references so the later mesh release
+    // heap-accounting checks see every buffer freed.
+    check(call_v(process, device, 0x190u, 0u, 0u, 0u, 0u) == kSOk,
+          "DrawSubset: unbind stream source");
+    check(call_v(process, device, 0x1A0u, 0u) == kSOk,
+          "DrawSubset: unbind indices");
+    check(process.com().ref_count(b2_vb) == 1u &&
+              process.com().ref_count(b2_ib) == 1u,
+          "DrawSubset: only the mesh holds VB/IB references again");
+
     (void)memory.wr32(b2_mesh_out, 0xDEADBEEFu);
     check(call_v(process, b2_mesh, 0x2Cu, 0u, 0x012u, device, b2_mesh_out) ==
               kSOk,

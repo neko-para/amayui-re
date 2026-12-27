@@ -22,9 +22,12 @@
 //   * DispatchMessageA / SendMessageA invoke the target window's guest
 //     WndProc(hwnd, msg, wparam, lparam) when it resolves through the
 //     signature-checked host->guest bridge; otherwise they return the
-//     deterministic DefWindowProcA default result.  TranslateMessage posts
-//     WM_CHAR / WM_SYSCHAR for the documented virtual-key table using the
-//     shadow Shift / CapsLock state (plus live SDL key state).
+//     deterministic DefWindowProcA default result.  CreateWindowExA /
+//     DestroyWindow / ShowWindow / UpdateWindow send WM_CREATE / WM_DESTROY /
+//     WM_SIZE / WM_PAINT through the same bridge (see user32_window.cpp).
+//     TranslateMessage posts WM_CHAR / WM_SYSCHAR for the documented
+//     virtual-key table using the shadow Shift / CapsLock state (plus live
+//     SDL key state).
 //   * Input is virtual state guarded by a second independent std::mutex:
 //     cursor position (initial 0,0), cursor handle, ShowCursor display count,
 //     and a 256-entry key table.  WM_KEYDOWN / WM_KEYUP and the SYS variants
@@ -749,6 +752,30 @@ void format_number(WsOut& out, std::uint64_t magnitude, bool negative,
 // USER32 semantic implementations
 // ===========================================================================
 
+std::uint32_t dispatch_window_message(ThreadCtx& thread, std::uint32_t hwnd,
+                                      std::uint32_t message,
+                                      std::uint32_t wparam,
+                                      std::uint32_t lparam,
+                                      std::uint32_t fallback) {
+    return call_guest_window_proc(thread, hwnd, message, wparam, lparam,
+                                  fallback);
+}
+
+void enqueue_user32_message(ThreadCtx& thread, std::uint32_t hwnd,
+                            std::uint32_t message, std::uint32_t wparam,
+                            std::uint32_t lparam) {
+    enqueue_message(thread, hwnd, message, wparam, lparam);
+}
+
+void pump_user32_host_events(ThreadCtx& thread) {
+    if (thread.process == nullptr) {
+        return;
+    }
+    SdlHost& host = thread.process->host();
+    host.pump_events(0);
+    drain_host_messages(thread);
+}
+
 std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut,
                         std::uint32_t lpFmt, ...) {
     if (thread.process == nullptr || lpOut == 0u || lpFmt == 0u) {
@@ -1036,6 +1063,7 @@ std::uint32_t PeekMessageA(ThreadCtx& thread, std::uint32_t lpMsg,
         SdlHost& host = thread.process->host();
         host.pump_events(0);
         drain_host_messages(thread);
+        pump_user32_timers(thread);
     }
     const MsgFilter filter{hWnd, wMsgFilterMin, wMsgFilterMax};
     const bool remove = (wRemoveMsg & kPmRemove) != 0u;
@@ -1065,6 +1093,7 @@ std::uint32_t GetMessageA(ThreadCtx& thread, std::uint32_t lpMsg,
         for (;;) {
             host.pump_events(0);
             drain_host_messages(thread);
+            pump_user32_timers(thread);
             if (take_message(thread, filter, true, &msg)) {
                 have_message = true;
                 break;
@@ -1077,6 +1106,7 @@ std::uint32_t GetMessageA(ThreadCtx& thread, std::uint32_t lpMsg,
             }
             host.pump_events(50);
             drain_host_messages(thread);
+            pump_user32_timers(thread);
             if (take_message(thread, filter, true, &msg)) {
                 have_message = true;
                 break;
@@ -1199,6 +1229,9 @@ std::uint32_t DefWindowProcA(ThreadCtx& thread, std::uint32_t hWnd,
 }
 
 std::uint32_t GetQueueStatus(ThreadCtx& thread, std::uint32_t flags) {
+    if (thread.process != nullptr) {
+        pump_user32_timers(thread);
+    }
     std::uint32_t status = 0u;
     {
         std::lock_guard<std::mutex> lock(g_msg_mutex);

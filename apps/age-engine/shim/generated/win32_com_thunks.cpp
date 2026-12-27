@@ -793,6 +793,10 @@ std::uint32_t com_method_ID3DXMesh_CloneMeshFVF(std::uint32_t self, std::uint32_
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_CloneMeshFVF(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
+std::uint32_t com_method_ID3DXMesh_DrawSubset(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_DrawSubset(::age::runtime::current_thread(), self, arg0);
+}
+
 std::uint32_t com_method_ID3DXMesh_GetAttributeTable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetAttributeTable(::age::runtime::current_thread(), self, arg0, arg1);
 }
@@ -867,13 +871,6 @@ std::uint32_t com_method_ID3DXMesh_UnlockIndexBuffer(std::uint32_t self) {
 
 std::uint32_t com_method_ID3DXMesh_UnlockVertexBuffer(std::uint32_t self) {
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_UnlockVertexBuffer(::age::runtime::current_thread(), self);
-}
-
-[[noreturn]] std::uint32_t com_trap_ID3DXMesh_0C(std::uint32_t self) {
-    (void)self;
-    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXMesh", "unsupported+0x0C", 0x0Cu);
-    std::fflush(stderr);
-    std::abort();
 }
 
 [[noreturn]] std::uint32_t com_trap_ID3DXMesh_30(std::uint32_t self) {
@@ -2142,6 +2139,367 @@ std::uint32_t com_method_IDirect3DVertexDeclaration9_Release(std::uint32_t self)
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
+std::uint32_t com_method_IDirectDraw2_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::ddraw::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectDraw2_CreateSurface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_CreateSurface(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IDirectDraw2_EnumDisplayModes(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_EnumDisplayModes(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IDirectDraw2_GetAvailableVidMem(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_GetAvailableVidMem(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IDirectDraw2_GetDisplayMode(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_GetDisplayMode(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectDraw2_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::ddraw::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectDraw2_Release(std::uint32_t self) {
+    return ::age::runtime::win32::ddraw::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectDraw2_SetCooperativeLevel(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_SetCooperativeLevel(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectDraw2_SetDisplayMode(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::ddraw::com_IDirectDraw2_SetDisplayMode(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_0C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x0C", 0x0Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_10(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x10", 0x10u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_14(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x14", 0x14u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_1C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x1C", 0x1Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_24(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x24", 0x24u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_28(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x28", 0x28u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_2C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x2C", 0x2Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_34(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x34", 0x34u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_38(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x38", 0x38u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_3C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x3C", 0x3Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_40(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x40", 0x40u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_44(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x44", 0x44u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_48(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x48", 0x48u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_4C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x4C", 0x4Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDraw2_58(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDraw2", "unsupported+0x58", 0x58u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::ddraw::com_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_Blt(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Blt(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_BltFast(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_BltFast(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_Flip(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Flip(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetCaps(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_GetDC(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetDC(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_GetSurfaceDesc(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetSurfaceDesc(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::ddraw::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_Release(std::uint32_t self) {
+    return ::age::runtime::win32::ddraw::com_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_ReleaseDC(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_ReleaseDC(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_SetColorKey(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_SetColorKey(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IDirectDrawSurface3_Unlock(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Unlock(::age::runtime::current_thread(), self, arg0);
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_0C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x0C", 0x0Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_10(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x10", 0x10u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_18(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x18", 0x18u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_20(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x20", 0x20u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_24(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x24", 0x24u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_28(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x28", 0x28u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_30(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x30", 0x30u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_34(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x34", 0x34u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_3C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x3C", 0x3Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_40(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x40", 0x40u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_48(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x48", 0x48u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_4C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x4C", 0x4Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_50(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x50", 0x50u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_54(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x54", 0x54u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_5C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x5C", 0x5Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_60(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x60", 0x60u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_6C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x6C", 0x6Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_70(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x70", 0x70u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_78(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x78", 0x78u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_7C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x7C", 0x7Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_84(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x84", 0x84u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_88(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x88", 0x88u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_8C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x8C", 0x8Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_IDirectDrawSurface3_90(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "IDirectDrawSurface3", "unsupported+0x90", 0x90u);
+    std::fflush(stderr);
+    std::abort();
+}
+
 std::uint32_t com_method_IDirectSound8_AddRef(std::uint32_t self) {
     return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
 }
@@ -3069,6 +3427,7 @@ const DynamicShimEntry kComShimEntries[] = {
     {"ID3DXEffect", "unsupported+0xF8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_F8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "CloneMeshFVF", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_CloneMeshFVF), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXMesh", "DrawSubset", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_DrawSubset), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetAttributeTable", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetAttributeTable), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetDeclaration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetDeclaration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetDevice", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetDevice), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
@@ -3088,7 +3447,6 @@ const DynamicShimEntry kComShimEntries[] = {
     {"ID3DXMesh", "UnlockAttributeBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockAttributeBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "UnlockIndexBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockIndexBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "UnlockVertexBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockVertexBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
-    {"ID3DXMesh", "unsupported+0x0C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_0C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x30", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_30), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x50", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_50), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x54", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_54), make_signature_tag(RetTag::U32, {ArgTag::U32})},
@@ -3335,6 +3693,67 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IDirect3DVertexDeclaration9", "GetDevice", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirect3DVertexDeclaration9_GetDevice), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"IDirect3DVertexDeclaration9", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirect3DVertexDeclaration9_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IDirect3DVertexDeclaration9", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirect3DVertexDeclaration9_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "CreateSurface", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_CreateSurface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "EnumDisplayModes", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_EnumDisplayModes), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "GetAvailableVidMem", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_GetAvailableVidMem), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "GetDisplayMode", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_GetDisplayMode), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "SetCooperativeLevel", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_SetCooperativeLevel), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "SetDisplayMode", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDraw2_SetDisplayMode), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x0C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_0C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x10", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_10), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x14", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_14), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x1C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_1C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x24", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_24), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x28", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_28), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x2C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_2C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x34", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_34), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x38", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_38), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x3C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_3C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x40", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_40), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x44", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_44), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x48", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_48), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x4C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_4C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDraw2", "unsupported+0x58", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDraw2_58), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "Blt", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_Blt), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "BltFast", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_BltFast), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "Flip", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_Flip), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "GetCaps", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_GetCaps), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "GetDC", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_GetDC), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "GetSurfaceDesc", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_GetSurfaceDesc), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "Lock", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_Lock), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "ReleaseDC", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_ReleaseDC), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "SetColorKey", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_SetColorKey), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "Unlock", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectDrawSurface3_Unlock), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x0C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_0C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x10", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_10), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x18", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_18), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x20", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_20), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x24", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_24), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x28", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_28), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x30", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_30), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x34", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_34), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x3C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_3C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x40", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_40), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x48", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_48), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x4C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_4C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x50", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_50), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x54", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_54), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x5C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_5C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x60", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_60), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x6C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_6C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x70", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_70), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x78", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_78), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x7C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_7C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x84", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_84), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x88", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_88), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x8C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_8C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IDirectDrawSurface3", "unsupported+0x90", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_IDirectDrawSurface3_90), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IDirectSound8", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IDirectSound8", "CreateSoundBuffer", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_CreateSoundBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IDirectSound8", "DuplicateSoundBuffer", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IDirectSound8_DuplicateSoundBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
@@ -3694,35 +4113,35 @@ const ::age::runtime::ComVtableSlot kComVtable_ID3DXEffect[] = {
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXMesh[] = {
-    {0x00u, 0x7E900A70u},
+    {0x00u, 0x7E900A80u},
     {0x04u, 0x7E900980u},
-    {0x08u, 0x7E900A80u},
-    {0x0Cu, 0x7E900AD0u},
-    {0x10u, 0x7E900A00u},
-    {0x14u, 0x7E900A10u},
-    {0x18u, 0x7E9009D0u},
-    {0x1Cu, 0x7E9009B0u},
-    {0x20u, 0x7E9009F0u},
-    {0x24u, 0x7E900A20u},
-    {0x28u, 0x7E9009C0u},
+    {0x08u, 0x7E900A90u},
+    {0x0Cu, 0x7E9009A0u},
+    {0x10u, 0x7E900A10u},
+    {0x14u, 0x7E900A20u},
+    {0x18u, 0x7E9009E0u},
+    {0x1Cu, 0x7E9009C0u},
+    {0x20u, 0x7E900A00u},
+    {0x24u, 0x7E900A30u},
+    {0x28u, 0x7E9009D0u},
     {0x2Cu, 0x7E900990u},
     {0x30u, 0x7E900AE0u},
-    {0x34u, 0x7E900A30u},
-    {0x38u, 0x7E9009E0u},
-    {0x3Cu, 0x7E900A60u},
-    {0x40u, 0x7E900AC0u},
-    {0x44u, 0x7E900A50u},
-    {0x48u, 0x7E900AB0u},
-    {0x4Cu, 0x7E9009A0u},
+    {0x34u, 0x7E900A40u},
+    {0x38u, 0x7E9009F0u},
+    {0x3Cu, 0x7E900A70u},
+    {0x40u, 0x7E900AD0u},
+    {0x44u, 0x7E900A60u},
+    {0x48u, 0x7E900AC0u},
+    {0x4Cu, 0x7E9009B0u},
     {0x50u, 0x7E900AF0u},
     {0x54u, 0x7E900B00u},
     {0x58u, 0x7E900B10u},
     {0x5Cu, 0x7E900B20u},
-    {0x60u, 0x7E900A40u},
-    {0x64u, 0x7E900AA0u},
+    {0x60u, 0x7E900A50u},
+    {0x64u, 0x7E900AB0u},
     {0x68u, 0x7E900B30u},
     {0x6Cu, 0x7E900B40u},
-    {0x70u, 0x7E900A90u},
+    {0x70u, 0x7E900AA0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXSprite[] = {
@@ -3994,224 +4413,291 @@ const ::age::runtime::ComVtableSlot kComVtable_IDirect3DVertexDeclaration9[] = {
     {0x10u, 0x7E901A00u},
 };
 
-const ::age::runtime::ComVtableSlot kComVtable_IDirectSound8[] = {
+const ::age::runtime::ComVtableSlot kComVtable_IDirectDraw2[] = {
     {0x00u, 0x7E901A90u},
     {0x04u, 0x7E901A40u},
     {0x08u, 0x7E901AA0u},
-    {0x0Cu, 0x7E901A50u},
-    {0x10u, 0x7E901A70u},
-    {0x14u, 0x7E901A60u},
-    {0x18u, 0x7E901AB0u},
-    {0x1Cu, 0x7E901A80u},
-    {0x20u, 0x7E901AC0u},
-    {0x24u, 0x7E901AD0u},
-    {0x28u, 0x7E901AE0u},
+    {0x0Cu, 0x7E901AD0u},
+    {0x10u, 0x7E901AE0u},
+    {0x14u, 0x7E901AF0u},
+    {0x18u, 0x7E901A50u},
+    {0x1Cu, 0x7E901B00u},
+    {0x20u, 0x7E901A60u},
+    {0x24u, 0x7E901B10u},
+    {0x28u, 0x7E901B20u},
+    {0x2Cu, 0x7E901B30u},
+    {0x30u, 0x7E901A80u},
+    {0x34u, 0x7E901B40u},
+    {0x38u, 0x7E901B50u},
+    {0x3Cu, 0x7E901B60u},
+    {0x40u, 0x7E901B70u},
+    {0x44u, 0x7E901B80u},
+    {0x48u, 0x7E901B90u},
+    {0x4Cu, 0x7E901BA0u},
+    {0x50u, 0x7E901AB0u},
+    {0x54u, 0x7E901AC0u},
+    {0x58u, 0x7E901BB0u},
+    {0x5Cu, 0x7E901A70u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IDirectDrawSurface3[] = {
+    {0x00u, 0x7E901C40u},
+    {0x04u, 0x7E901BC0u},
+    {0x08u, 0x7E901C50u},
+    {0x0Cu, 0x7E901C90u},
+    {0x10u, 0x7E901CA0u},
+    {0x14u, 0x7E901BD0u},
+    {0x18u, 0x7E901CB0u},
+    {0x1Cu, 0x7E901BE0u},
+    {0x20u, 0x7E901CC0u},
+    {0x24u, 0x7E901CD0u},
+    {0x28u, 0x7E901CE0u},
+    {0x2Cu, 0x7E901BF0u},
+    {0x30u, 0x7E901CF0u},
+    {0x34u, 0x7E901D00u},
+    {0x38u, 0x7E901C00u},
+    {0x3Cu, 0x7E901D10u},
+    {0x40u, 0x7E901D20u},
+    {0x44u, 0x7E901C10u},
+    {0x48u, 0x7E901D30u},
+    {0x4Cu, 0x7E901D40u},
+    {0x50u, 0x7E901D50u},
+    {0x54u, 0x7E901D60u},
+    {0x58u, 0x7E901C20u},
+    {0x5Cu, 0x7E901D70u},
+    {0x60u, 0x7E901D80u},
+    {0x64u, 0x7E901C30u},
+    {0x68u, 0x7E901C60u},
+    {0x6Cu, 0x7E901D90u},
+    {0x70u, 0x7E901DA0u},
+    {0x74u, 0x7E901C70u},
+    {0x78u, 0x7E901DB0u},
+    {0x7Cu, 0x7E901DC0u},
+    {0x80u, 0x7E901C80u},
+    {0x84u, 0x7E901DD0u},
+    {0x88u, 0x7E901DE0u},
+    {0x8Cu, 0x7E901DF0u},
+    {0x90u, 0x7E901E00u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IDirectSound8[] = {
+    {0x00u, 0x7E901E60u},
+    {0x04u, 0x7E901E10u},
+    {0x08u, 0x7E901E70u},
+    {0x0Cu, 0x7E901E20u},
+    {0x10u, 0x7E901E40u},
+    {0x14u, 0x7E901E30u},
+    {0x18u, 0x7E901E80u},
+    {0x1Cu, 0x7E901E50u},
+    {0x20u, 0x7E901E90u},
+    {0x24u, 0x7E901EA0u},
+    {0x28u, 0x7E901EB0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundBuffer8[] = {
-    {0x00u, 0x7E901B90u},
-    {0x04u, 0x7E901AF0u},
-    {0x08u, 0x7E901BA0u},
-    {0x0Cu, 0x7E901B00u},
-    {0x10u, 0x7E901B10u},
-    {0x14u, 0x7E901B20u},
-    {0x18u, 0x7E901B60u},
-    {0x1Cu, 0x7E901B40u},
-    {0x20u, 0x7E901B30u},
-    {0x24u, 0x7E901B50u},
-    {0x28u, 0x7E901C30u},
-    {0x2Cu, 0x7E901B70u},
-    {0x30u, 0x7E901B80u},
-    {0x34u, 0x7E901BC0u},
-    {0x38u, 0x7E901BD0u},
-    {0x3Cu, 0x7E901C00u},
-    {0x40u, 0x7E901BF0u},
-    {0x44u, 0x7E901BE0u},
-    {0x48u, 0x7E901C10u},
-    {0x4Cu, 0x7E901C20u},
-    {0x50u, 0x7E901BB0u},
-    {0x54u, 0x7E901C40u},
-    {0x58u, 0x7E901C50u},
-    {0x5Cu, 0x7E901C60u},
-};
-
-const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundNotify[] = {
-    {0x00u, 0x7E901C80u},
-    {0x04u, 0x7E901C70u},
-    {0x08u, 0x7E901C90u},
-    {0x0Cu, 0x7E901CA0u},
-};
-
-const ::age::runtime::ComVtableSlot kComVtable_IGraphBuilder[] = {
-    {0x00u, 0x7E901D40u},
-    {0x04u, 0x7E901CD0u},
-    {0x08u, 0x7E901D60u},
-    {0x0Cu, 0x7E901CC0u},
-    {0x10u, 0x7E901D70u},
-    {0x14u, 0x7E901D20u},
-    {0x18u, 0x7E901D30u},
-    {0x1Cu, 0x7E901D00u},
-    {0x20u, 0x7E901D50u},
-    {0x24u, 0x7E901D10u},
-    {0x28u, 0x7E901DA0u},
-    {0x2Cu, 0x7E901CF0u},
-    {0x30u, 0x7E901D80u},
-    {0x34u, 0x7E901D90u},
-    {0x38u, 0x7E901CE0u},
-    {0x3Cu, 0x7E901DB0u},
-    {0x40u, 0x7E901CB0u},
-    {0x44u, 0x7E901DC0u},
-};
-
-const ::age::runtime::ComVtableSlot kComVtable_IMediaControl[] = {
-    {0x00u, 0x7E901E60u},
-    {0x04u, 0x7E901DD0u},
-    {0x08u, 0x7E901E70u},
-    {0x0Cu, 0x7E901E30u},
-    {0x10u, 0x7E901E20u},
-    {0x14u, 0x7E901E00u},
-    {0x18u, 0x7E901E40u},
-    {0x1Cu, 0x7E901E90u},
-    {0x20u, 0x7E901E50u},
-    {0x24u, 0x7E901EB0u},
-    {0x28u, 0x7E901E10u},
-    {0x2Cu, 0x7E901E80u},
-    {0x30u, 0x7E901DE0u},
-    {0x34u, 0x7E901EA0u},
-    {0x38u, 0x7E901DF0u},
-};
-
-const ::age::runtime::ComVtableSlot kComVtable_IMediaEvent[] = {
     {0x00u, 0x7E901F60u},
     {0x04u, 0x7E901EC0u},
     {0x08u, 0x7E901F70u},
-    {0x0Cu, 0x7E901F40u},
-    {0x10u, 0x7E901F30u},
-    {0x14u, 0x7E901F10u},
-    {0x18u, 0x7E901F50u},
-    {0x1Cu, 0x7E901F00u},
-    {0x20u, 0x7E901EF0u},
-    {0x24u, 0x7E901FB0u},
-    {0x28u, 0x7E901ED0u},
-    {0x2Cu, 0x7E901F80u},
-    {0x30u, 0x7E901EE0u},
-    {0x34u, 0x7E901FA0u},
-    {0x38u, 0x7E901F90u},
-    {0x3Cu, 0x7E901F20u},
+    {0x0Cu, 0x7E901ED0u},
+    {0x10u, 0x7E901EE0u},
+    {0x14u, 0x7E901EF0u},
+    {0x18u, 0x7E901F30u},
+    {0x1Cu, 0x7E901F10u},
+    {0x20u, 0x7E901F00u},
+    {0x24u, 0x7E901F20u},
+    {0x28u, 0x7E902000u},
+    {0x2Cu, 0x7E901F40u},
+    {0x30u, 0x7E901F50u},
+    {0x34u, 0x7E901F90u},
+    {0x38u, 0x7E901FA0u},
+    {0x3Cu, 0x7E901FD0u},
+    {0x40u, 0x7E901FC0u},
+    {0x44u, 0x7E901FB0u},
+    {0x48u, 0x7E901FE0u},
+    {0x4Cu, 0x7E901FF0u},
+    {0x50u, 0x7E901F80u},
+    {0x54u, 0x7E902010u},
+    {0x58u, 0x7E902020u},
+    {0x5Cu, 0x7E902030u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IDirectSoundNotify[] = {
+    {0x00u, 0x7E902050u},
+    {0x04u, 0x7E902040u},
+    {0x08u, 0x7E902060u},
+    {0x0Cu, 0x7E902070u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IGraphBuilder[] = {
+    {0x00u, 0x7E902110u},
+    {0x04u, 0x7E9020A0u},
+    {0x08u, 0x7E902130u},
+    {0x0Cu, 0x7E902090u},
+    {0x10u, 0x7E902140u},
+    {0x14u, 0x7E9020F0u},
+    {0x18u, 0x7E902100u},
+    {0x1Cu, 0x7E9020D0u},
+    {0x20u, 0x7E902120u},
+    {0x24u, 0x7E9020E0u},
+    {0x28u, 0x7E902170u},
+    {0x2Cu, 0x7E9020C0u},
+    {0x30u, 0x7E902150u},
+    {0x34u, 0x7E902160u},
+    {0x38u, 0x7E9020B0u},
+    {0x3Cu, 0x7E902180u},
+    {0x40u, 0x7E902080u},
+    {0x44u, 0x7E902190u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaControl[] = {
+    {0x00u, 0x7E902230u},
+    {0x04u, 0x7E9021A0u},
+    {0x08u, 0x7E902240u},
+    {0x0Cu, 0x7E902200u},
+    {0x10u, 0x7E9021F0u},
+    {0x14u, 0x7E9021D0u},
+    {0x18u, 0x7E902210u},
+    {0x1Cu, 0x7E902260u},
+    {0x20u, 0x7E902220u},
+    {0x24u, 0x7E902280u},
+    {0x28u, 0x7E9021E0u},
+    {0x2Cu, 0x7E902250u},
+    {0x30u, 0x7E9021B0u},
+    {0x34u, 0x7E902270u},
+    {0x38u, 0x7E9021C0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaEvent[] = {
+    {0x00u, 0x7E902330u},
+    {0x04u, 0x7E902290u},
+    {0x08u, 0x7E902340u},
+    {0x0Cu, 0x7E902310u},
+    {0x10u, 0x7E902300u},
+    {0x14u, 0x7E9022E0u},
+    {0x18u, 0x7E902320u},
+    {0x1Cu, 0x7E9022D0u},
+    {0x20u, 0x7E9022C0u},
+    {0x24u, 0x7E902380u},
+    {0x28u, 0x7E9022A0u},
+    {0x2Cu, 0x7E902350u},
+    {0x30u, 0x7E9022B0u},
+    {0x34u, 0x7E902370u},
+    {0x38u, 0x7E902360u},
+    {0x3Cu, 0x7E9022F0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IMediaPosition[] = {
-    {0x00u, 0x7E902030u},
-    {0x04u, 0x7E901FC0u},
-    {0x08u, 0x7E902040u},
-    {0x0Cu, 0x7E902010u},
-    {0x10u, 0x7E902000u},
-    {0x14u, 0x7E901FF0u},
-    {0x18u, 0x7E902020u},
-    {0x1Cu, 0x7E902060u},
-    {0x20u, 0x7E9020A0u},
-    {0x24u, 0x7E902050u},
-    {0x28u, 0x7E902090u},
-    {0x2Cu, 0x7E9020D0u},
-    {0x30u, 0x7E902070u},
-    {0x34u, 0x7E9020B0u},
-    {0x38u, 0x7E9020C0u},
-    {0x3Cu, 0x7E902080u},
-    {0x40u, 0x7E901FE0u},
-    {0x44u, 0x7E901FD0u},
+    {0x00u, 0x7E902400u},
+    {0x04u, 0x7E902390u},
+    {0x08u, 0x7E902410u},
+    {0x0Cu, 0x7E9023E0u},
+    {0x10u, 0x7E9023D0u},
+    {0x14u, 0x7E9023C0u},
+    {0x18u, 0x7E9023F0u},
+    {0x1Cu, 0x7E902430u},
+    {0x20u, 0x7E902470u},
+    {0x24u, 0x7E902420u},
+    {0x28u, 0x7E902460u},
+    {0x2Cu, 0x7E9024A0u},
+    {0x30u, 0x7E902440u},
+    {0x34u, 0x7E902480u},
+    {0x38u, 0x7E902490u},
+    {0x3Cu, 0x7E902450u},
+    {0x40u, 0x7E9023B0u},
+    {0x44u, 0x7E9023A0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IMediaSeeking[] = {
-    {0x00u, 0x7E9021C0u},
-    {0x04u, 0x7E9020E0u},
-    {0x08u, 0x7E9021E0u},
-    {0x0Cu, 0x7E902120u},
-    {0x10u, 0x7E9020F0u},
-    {0x14u, 0x7E9021A0u},
-    {0x18u, 0x7E9021D0u},
-    {0x1Cu, 0x7E902190u},
-    {0x20u, 0x7E9021B0u},
-    {0x24u, 0x7E902210u},
-    {0x28u, 0x7E902140u},
-    {0x2Cu, 0x7E902180u},
-    {0x30u, 0x7E902130u},
-    {0x34u, 0x7E902100u},
-    {0x38u, 0x7E9021F0u},
-    {0x3Cu, 0x7E902150u},
-    {0x40u, 0x7E902110u},
-    {0x44u, 0x7E902200u},
-    {0x48u, 0x7E902170u},
-    {0x4Cu, 0x7E902160u},
+    {0x00u, 0x7E902590u},
+    {0x04u, 0x7E9024B0u},
+    {0x08u, 0x7E9025B0u},
+    {0x0Cu, 0x7E9024F0u},
+    {0x10u, 0x7E9024C0u},
+    {0x14u, 0x7E902570u},
+    {0x18u, 0x7E9025A0u},
+    {0x1Cu, 0x7E902560u},
+    {0x20u, 0x7E902580u},
+    {0x24u, 0x7E9025E0u},
+    {0x28u, 0x7E902510u},
+    {0x2Cu, 0x7E902550u},
+    {0x30u, 0x7E902500u},
+    {0x34u, 0x7E9024D0u},
+    {0x38u, 0x7E9025C0u},
+    {0x3Cu, 0x7E902520u},
+    {0x40u, 0x7E9024E0u},
+    {0x44u, 0x7E9025D0u},
+    {0x48u, 0x7E902540u},
+    {0x4Cu, 0x7E902530u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IMultiMediaStream[] = {
-    {0x00u, 0x7E9022A0u},
-    {0x04u, 0x7E902220u},
-    {0x08u, 0x7E9022B0u},
-    {0x0Cu, 0x7E902260u},
-    {0x10u, 0x7E902270u},
-    {0x14u, 0x7E902230u},
-    {0x18u, 0x7E902280u},
-    {0x1Cu, 0x7E9022D0u},
-    {0x20u, 0x7E902290u},
-    {0x24u, 0x7E902240u},
-    {0x28u, 0x7E9022C0u},
-    {0x2Cu, 0x7E902250u},
+    {0x00u, 0x7E902670u},
+    {0x04u, 0x7E9025F0u},
+    {0x08u, 0x7E902680u},
+    {0x0Cu, 0x7E902630u},
+    {0x10u, 0x7E902640u},
+    {0x14u, 0x7E902600u},
+    {0x18u, 0x7E902650u},
+    {0x1Cu, 0x7E9026A0u},
+    {0x20u, 0x7E902660u},
+    {0x24u, 0x7E902610u},
+    {0x28u, 0x7E902690u},
+    {0x2Cu, 0x7E902620u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
-    {0x00u, 0x7E9022F0u},
-    {0x04u, 0x7E9022E0u},
-    {0x08u, 0x7E902300u},
+    {0x00u, 0x7E9026C0u},
+    {0x04u, 0x7E9026B0u},
+    {0x08u, 0x7E9026D0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IVideoWindow[] = {
-    {0x00u, 0x7E9023D0u},
-    {0x04u, 0x7E902310u},
-    {0x08u, 0x7E9023E0u},
-    {0x0Cu, 0x7E902370u},
-    {0x10u, 0x7E902360u},
-    {0x14u, 0x7E902320u},
-    {0x18u, 0x7E9023A0u},
-    {0x1Cu, 0x7E902530u},
-    {0x20u, 0x7E902440u},
-    {0x24u, 0x7E9025D0u},
-    {0x28u, 0x7E9024E0u},
-    {0x2Cu, 0x7E9025E0u},
-    {0x30u, 0x7E9024F0u},
-    {0x34u, 0x7E902500u},
-    {0x38u, 0x7E902410u},
-    {0x3Cu, 0x7E9025C0u},
-    {0x40u, 0x7E9024D0u},
-    {0x44u, 0x7E902510u},
-    {0x48u, 0x7E902420u},
-    {0x4Cu, 0x7E9025A0u},
-    {0x50u, 0x7E9024B0u},
-    {0x54u, 0x7E902560u},
-    {0x58u, 0x7E902470u},
-    {0x5Cu, 0x7E9025B0u},
-    {0x60u, 0x7E9024C0u},
-    {0x64u, 0x7E902590u},
-    {0x68u, 0x7E9024A0u},
-    {0x6Cu, 0x7E902550u},
-    {0x70u, 0x7E902460u},
-    {0x74u, 0x7E902580u},
-    {0x78u, 0x7E902490u},
-    {0x7Cu, 0x7E902570u},
-    {0x80u, 0x7E902480u},
-    {0x84u, 0x7E902430u},
-    {0x88u, 0x7E902520u},
-    {0x8Cu, 0x7E902450u},
-    {0x90u, 0x7E902540u},
-    {0x94u, 0x7E9023F0u},
-    {0x98u, 0x7E9023C0u},
-    {0x9Cu, 0x7E902400u},
-    {0xA0u, 0x7E902380u},
-    {0xA4u, 0x7E902340u},
-    {0xA8u, 0x7E902330u},
-    {0xACu, 0x7E902350u},
-    {0xB0u, 0x7E902390u},
-    {0xB4u, 0x7E9023B0u},
+    {0x00u, 0x7E9027A0u},
+    {0x04u, 0x7E9026E0u},
+    {0x08u, 0x7E9027B0u},
+    {0x0Cu, 0x7E902740u},
+    {0x10u, 0x7E902730u},
+    {0x14u, 0x7E9026F0u},
+    {0x18u, 0x7E902770u},
+    {0x1Cu, 0x7E902900u},
+    {0x20u, 0x7E902810u},
+    {0x24u, 0x7E9029A0u},
+    {0x28u, 0x7E9028B0u},
+    {0x2Cu, 0x7E9029B0u},
+    {0x30u, 0x7E9028C0u},
+    {0x34u, 0x7E9028D0u},
+    {0x38u, 0x7E9027E0u},
+    {0x3Cu, 0x7E902990u},
+    {0x40u, 0x7E9028A0u},
+    {0x44u, 0x7E9028E0u},
+    {0x48u, 0x7E9027F0u},
+    {0x4Cu, 0x7E902970u},
+    {0x50u, 0x7E902880u},
+    {0x54u, 0x7E902930u},
+    {0x58u, 0x7E902840u},
+    {0x5Cu, 0x7E902980u},
+    {0x60u, 0x7E902890u},
+    {0x64u, 0x7E902960u},
+    {0x68u, 0x7E902870u},
+    {0x6Cu, 0x7E902920u},
+    {0x70u, 0x7E902830u},
+    {0x74u, 0x7E902950u},
+    {0x78u, 0x7E902860u},
+    {0x7Cu, 0x7E902940u},
+    {0x80u, 0x7E902850u},
+    {0x84u, 0x7E902800u},
+    {0x88u, 0x7E9028F0u},
+    {0x8Cu, 0x7E902820u},
+    {0x90u, 0x7E902910u},
+    {0x94u, 0x7E9027C0u},
+    {0x98u, 0x7E902790u},
+    {0x9Cu, 0x7E9027D0u},
+    {0xA0u, 0x7E902750u},
+    {0xA4u, 0x7E902710u},
+    {0xA8u, 0x7E902700u},
+    {0xACu, 0x7E902720u},
+    {0xB0u, 0x7E902760u},
+    {0xB4u, 0x7E902780u},
 };
 
 const ::age::runtime::ComVtableSpec kComVtableSpec_IAMMultiMediaStream = {"IAMMultiMediaStream", kComVtable_IAMMultiMediaStream, 19u};
@@ -4229,6 +4715,8 @@ const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DSwapChain9 = {"IDire
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DTexture9 = {"IDirect3DTexture9", kComVtable_IDirect3DTexture9, 22u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DVertexBuffer9 = {"IDirect3DVertexBuffer9", kComVtable_IDirect3DVertexBuffer9, 14u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DVertexDeclaration9 = {"IDirect3DVertexDeclaration9", kComVtable_IDirect3DVertexDeclaration9, 5u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectDraw2 = {"IDirectDraw2", kComVtable_IDirectDraw2, 24u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectDrawSurface3 = {"IDirectDrawSurface3", kComVtable_IDirectDrawSurface3, 37u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSound8 = {"IDirectSound8", kComVtable_IDirectSound8, 11u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundBuffer8 = {"IDirectSoundBuffer8", kComVtable_IDirectSoundBuffer8, 24u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirectSoundNotify = {"IDirectSoundNotify", kComVtable_IDirectSoundNotify, 4u};
@@ -4259,6 +4747,8 @@ const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept
         &kComVtableSpec_IDirect3DTexture9,
         &kComVtableSpec_IDirect3DVertexBuffer9,
         &kComVtableSpec_IDirect3DVertexDeclaration9,
+        &kComVtableSpec_IDirectDraw2,
+        &kComVtableSpec_IDirectDrawSurface3,
         &kComVtableSpec_IDirectSound8,
         &kComVtableSpec_IDirectSoundBuffer8,
         &kComVtableSpec_IDirectSoundNotify,

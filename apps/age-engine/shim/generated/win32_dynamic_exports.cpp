@@ -28,6 +28,10 @@ std::uint32_t dyn_shim__ShowDialog_12(std::uint32_t arg0, std::uint32_t arg1, st
     return ::age::runtime::win32::agerc::ShowDialog(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
+std::uint32_t dyn_shim_DirectDrawCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::ddraw::DirectDrawCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
+}
+
 std::uint32_t dyn_shim_DirectSoundCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
     return ::age::runtime::win32::dsound::DirectSoundCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
@@ -73,6 +77,7 @@ const DynamicShimEntry kDynamicShimEntries[] = {
     {"agerc", "_OperateMenu@16", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__OperateMenu_16), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"agerc", "_SetNameLenMax@20", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__SetNameLenMax_20), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"agerc", "_ShowDialog@12", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__ShowDialog_12), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ddraw", "DirectDrawCreate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_DirectDrawCreate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"dsound", "DirectSoundCreate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_DirectSoundCreate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"kernel32", "DecodePointer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_DecodePointer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"kernel32", "EncodePointer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_EncodePointer), make_signature_tag(RetTag::U32, {ArgTag::U32})},

@@ -73,7 +73,7 @@ MFPlat.DLL	MFStartup	S_OK no-op (does not initialize a real media stack; version
 MFPlat.DLL	MFCreateMediaType	E_FAIL + *ppMFType=0 (no fake COM object; media deferred)
 EVR.dll	MFCreateVideoSampleFromSurface	E_FAIL + *ppSample=0 (no fake COM object; video deferred)
 dxva2.dll	DXVA2CreateDirect3DDeviceManager9	zero *pResetToken; E_FAIL + *ppDeviceManager=0 (no fake COM object; video deferred)
-WINMM.dll	timeSetEvent	minimal callback-free timer table: valid TIME_CALLBACK_FUNCTION -> non-zero ID; no callbacks fired; invalid -> 0
+WINMM.dll	timeSetEvent	WinmmTimerService: valid TIME_CALLBACK_FUNCTION -> non-zero timer id; guest TimeProc (flat 5-arg ABI) runs on a dedicated host thread with its own ThreadCtx/TEB/arena HostStack; one-shot or TIME_PERIODIC; TIME_CALLBACK_EVENT_SET/PULSE and invalid params -> 0
 WINMM.dll	mciGetErrorStringA	FALSE (0); clears pszText; no MCI message table
 WINMM.dll	mciSendCommandA	MCIERR_UNSUPPORTED_FUNCTION (274); no MCI device/command engine
 WINMM.dll	mixerClose	MMSYSERR_INVALHANDLE (5); no mixer handle was ever issued
@@ -91,7 +91,7 @@ WINMM.dll	mmioAscend	seeks to chunk data offset + size + pad; invalid handle -> 
 WINMM.dll	mmioRead	reads from Vfs file or FOURCC_MEM guest-buffer stream; invalid/EOF -> 0 bytes
 WINMM.dll	mmioDescend	RIFF/LIST/chunk search with parent bound; writes MMCKINFO; not found -> MMIOERR_CHUNKNOTFOUND (265)
 WINMM.dll	mmioOpenA	Vfs read-only file or FOURCC_MEM stream; write/FHOPEN refused; NULL on failure
-WINMM.dll	timeKillEvent	removes recorded timer ID -> TIMERR_NOERROR (0); unknown -> MMSYSERR_INVALPARAM (11); no callbacks
+WINMM.dll	timeKillEvent	removes/cancels the timer -> TIMERR_NOERROR (0); unknown -> MMSYSERR_INVALPARAM (11); TIME_KILL_SYNCHRONOUS waits for the in-flight callback (5 s bound); stopped/failed/timeout -> MMSYSERR_ERROR (12)
 WINMM.dll	timeEndPeriod	TIMERR_NOERROR (0); accepts any period
 GDI32.dll	DeleteObject	O(1) object-table erase; stock/DC/fontmem/selected -> FALSE
 GDI32.dll	AddFontMemResourceEx	validates pNumFonts and readable image; opaque O(1) font token, *pNumFonts=1 (no FreeType parse)
@@ -104,7 +104,7 @@ GDI32.dll	PtInRegion	half-open canonical rectangle hit test; invalid region -> F
 GDI32.dll	RemoveFontMemResourceEx	O(1) erase of memory-font token; invalid/wrong kind -> FALSE
 GDI32.dll	DeleteDC	O(1) erase DC; decrements selected-object refcounts; invalid -> FALSE
 GDI32.dll	EnumFontFamiliesExA	resolves guest callback via guest_fn_lookup(); emits 16 CP932 family names with echoed lfCharSet and TRUETYPE_FONTTYPE(4), stops on 0
-GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely
+GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely; display DC is metrics-only (unbound) like lift
 GDI32.dll	GetRegionData	RGNDATA (32B header + 16B rects); NULL/short buffer -> required bytes; success -> 1
 GDI32.dll	GetRgnBox	writes bounds (empty -> 0,0,0,0) and returns NULL/SIMPLE/COMPLEX region type
 GDI32.dll	CreateRectRgn	canonical rectangle region; empty/degenerate still returns a handle
@@ -113,7 +113,7 @@ GDI32.dll	CreatePolygonRgn	integer pixel-centre odd-even scanlines; WINDING refu
 GDI32.dll	CombineRgn	AND/OR/XOR/DIFF/COPY via y-band rectangle algebra; COPY ignores src2
 GDI32.dll	CreateEllipticRgnIndirect	integer scanline ellipse inside RECT; invalid/out-of-range -> NULL
 GDI32.dll	SetBkMode	TRANSPARENT(1)/OPAQUE(2); returns previous mode; invalid mode -> 0
-GDI32.dll	TextOutA	validates DC/text and records text_calls/glyphs_drawn; no pixel surface yet
+GDI32.dll	TextOutA	lift gdiDrawText semantics: a DC bound to drawable guest pixels (DDraw IDirectDrawSurface3::GetDC) rasterizes FreeType glyph coverage (host font backend required; unavailable -> returns 0, no FontModel fallback) with COLORREF text/bk color, OPAQUE cell fill vs TRANSPARENT, CP932/UTF-8 decode, per-glyph advance/origin, clipping, 16/32bpp channel masks; unbound display DC keeps lift's accounting-only behavior; a bound-but-missing surface aborts loudly (lift surface_missing)
 GDI32.dll	GetCurrentObject	OBJ_FONT defaults to stock GUI font; returns current bitmap/pen/brush/palette handles
 GDI32.dll	SetTextColor	stores COLORREF and returns previous color; invalid DC -> 0
 KERNEL32.dll	CreateFileA	Vfs file open; access/append bits; dispositions; CREATE_ALWAYS/OPEN_ALWAYS existing sets last_error 183; bidirectional sharing; writes only in overlay
@@ -236,16 +236,16 @@ KERNEL32.dll	CreateTimerQueue	no timer-queue dispatcher; NULL + ERROR_CALL_NOT_I
 KERNEL32.dll	CreateTimerQueueTimer	validate output/callback/flags; zero *phNewTimer; NULL default queue only; FALSE + 120
 KERNEL32.dll	DeleteTimerQueueTimer	no timer handles issued; non-null queue/NULL timer reject; otherwise FALSE + 120; no callbacks
 USER32.dll	wsprintfA	ANSI cdecl varargs formatter (%d %i %u %o %x %X %s %c %p %% with flags/width/precision/h/hh/l/ll/I64/I32/w); va_list reads 32-bit guest words; lpOut capped at 1024 bytes incl NUL
-USER32.dll	PeekMessageA	empty-queue fast path O(1) with no heap allocation and POD filter; FIFO scan for first matching hwnd/range, non-matching messages stay queued; PM_REMOVE vs PM_NOREMOVE; NULL lpMsg -> 87
-USER32.dll	GetMessageA	removes first matching message; WM_QUIT writes MSG and returns 0; other messages return 1; empty queue returns -1 (no blocking event source); NULL lpMsg -> 87
+USER32.dll	PeekMessageA	empty-queue fast path O(1) with no heap allocation and POD filter; pumps due user32 timers as WM_TIMER before the scan; FIFO scan for first matching hwnd/range, non-matching messages stay queued; PM_REMOVE vs PM_NOREMOVE; NULL lpMsg -> 87
+USER32.dll	GetMessageA	removes first matching message; pumps due user32 timers into the queue on each pass; WM_QUIT writes MSG and returns 0; other messages return 1; empty queue returns -1 (no blocking event source); NULL lpMsg -> 87
 USER32.dll	TranslateMessage	WM_KEYDOWN/WM_SYSKEYDOWN -> WM_CHAR/WM_SYSCHAR for covered VK table using shadow Shift/CapsLock state; key messages return 1; other messages return 0
-USER32.dll	DispatchMessageA	reads guest MSG and returns DefWindowProc default result (no guest WndProc callback dispatch in this runtime)
+USER32.dll	DispatchMessageA	reads guest MSG and synchronously invokes the target window's guest WndProc via guest_fn_lookup; absent WndProc falls back to DefWindowProc default result
 USER32.dll	PostMessageA	appends message to current thread queue with steady-clock time; updates shadow key state for WM_KEYDOWN/UP and SYS variants; accepts any hwnd
 USER32.dll	PostThreadMessageA	single guest thread: idThread must equal current thread id (thread_id or 1) -> post hwnd=0 message; otherwise FALSE + ERROR_INVALID_THREAD_ID(1444)
 USER32.dll	PostQuitMessage	queues WM_QUIT(0x0012) with wParam=exit code on the current thread queue
-USER32.dll	SendMessageA	no guest WndProc dispatch: returns DefWindowProc default result for the message id
+USER32.dll	SendMessageA	synchronously invokes the target window's guest WndProc via guest_fn_lookup; absent WndProc falls back to DefWindowProc default result
 USER32.dll	DefWindowProcA	deterministic defaults: WM_NCCREATE/WM_ERASEBKGND/WM_SETCURSOR -> 1; all others including WM_CLOSE -> 0
-USER32.dll	GetQueueStatus	scans current queue for QS_KEY/QS_MOUSEMOVE/QS_MOUSEBUTTON/QS_TIMER/QS_PAINT/QS_POSTMESSAGE; returns (status & flags) << 16, low word changes=0
+USER32.dll	GetQueueStatus	pumps due user32 timers into the queue, then scans it for QS_KEY/QS_MOUSEMOVE/QS_MOUSEBUTTON/QS_TIMER/QS_PAINT/QS_POSTMESSAGE; returns (status & flags) << 16, low word changes=0
 USER32.dll	RegisterWindowMessageA	deterministic 0xC000 + low 12 bits of FNV-1a(guest ANSI name)
 USER32.dll	IsDialogMessageA	always FALSE (no Win32 dialog navigation model)
 USER32.dll	GetCursorPos	writes virtual cursor screen position (initial 0,0); NULL/unwritable lpPoint -> FALSE + 87
@@ -265,16 +265,16 @@ USER32.dll	ClientToScreen	validates non-zero HWND and 8-byte POINT; virtual full
 USER32.dll	GetForegroundWindow	always 0 (foreground/activation not modelled; avoids synthetic WM_ACTIVATEAPP)
 USER32.dll	IsIconic	always FALSE (no minimized state in headless runtime)
 USER32.dll	GetParent	always NULL (no parent/child window hierarchy in this batch)
-USER32.dll	UpdateWindow	valid HWND clears the GDI update region to empty and returns TRUE; no WndProc dispatch; invalid -> FALSE + 1400
+USER32.dll	UpdateWindow	valid HWND sends WM_PAINT when the update region is non-empty, then clears the GDI update region; returns TRUE; invalid -> FALSE + 1400
 USER32.dll	InvalidateRect	ORs client-space RECT (NULL = whole client) into the window GDI update region; bad args -> FALSE + 87/1400
 USER32.dll	ValidateRect	subtracts RECT from the window GDI update region; NULL clears the whole update region
 USER32.dll	GetWindowLongA	GWL_WNDPROC/GWL_STYLE/GWL_EXSTYLE/GWL_USERDATA from the O(1) window table; other index -> 0
-USER32.dll	DestroyWindow	erases HWND, kills its timers and frees its GDI update region; invalid HWND -> FALSE + 1400
-USER32.dll	ShowWindow	sets visible = (nCmdShow != 0) and returns the previous visibility; no window messages
+USER32.dll	DestroyWindow	sends WM_DESTROY to the guest WndProc, erases HWND, kills its timers and frees its GDI update region; invalid HWND -> FALSE + 1400
+USER32.dll	ShowWindow	sets visible = (nCmdShow != 0); nCmdShow != 0 sends WM_SIZE (client size in lParam); returns previous visibility
 USER32.dll	GetSystemMenu	valid HWND -> deterministic fake system-menu HMENU 0x00010003 (bRevert ignored); invalid -> NULL
 USER32.dll	RemoveMenu	deterministic TRUE no-op (fake menus have no real items)
-USER32.dll	CreateWindowExA	O(1) HWND table with style/exstyle/title/menu/userdata and real client/outer rects; zero/CW_USEDEFAULT size -> default 1280x720 client
-USER32.dll	SetTimer	per-(HWND,id) timer record (id 0 -> 0x00010000+n); recorded only, no WM_TIMER synthesis or guest callback pump
+USER32.dll	CreateWindowExA	O(1) HWND table with style/exstyle/title/menu/userdata and real client/outer rects; zero/CW_USEDEFAULT size -> default 1280x720 client; synchronously sends WM_CREATE and -1 destroys the window
+USER32.dll	SetTimer	per-(HWND,id) timer record with due time (id 0 -> 0x00010000+n); PeekMessageA/GetMessageA/WaitMessage/GetQueueStatus pump due timers as WM_TIMER (periodic reschedules; uElapse 0 = one-shot); lpTimerFunc recorded but never called (lift deviation)
 USER32.dll	GetMenu	returns the window's stored HMENU (CreateWindowExA hMenu / SetMenu) or NULL
 USER32.dll	RegisterClassExA	validates x86 WNDCLASSEXA + ANSI class name; first atom 0x00011000 step 4; duplicate name returns existing atom
 USER32.dll	MsgWaitForMultipleObjects	non-blocking: GetQueueStatus mask match -> WAIT_OBJECT_0+nCount; else WAIT_TIMEOUT (0 or finite), INFINITE -> WAIT_FAILED + 87
@@ -295,7 +295,7 @@ USER32.dll	SetWindowLongA	updates GWL_WNDPROC/STYLE/EXSTYLE/USERDATA and returns
 USER32.dll	SetMenu	records HMENU on a valid window and returns TRUE (also TRUE for unknown HWND, lift no-op contract)
 USER32.dll	LoadMenuA	deterministic fake HMENU 0x00010001 (no menu resource parsing)
 USER32.dll	DrawMenuBar	valid HWND -> TRUE; invalid -> FALSE + 1400
-USER32.dll	WaitMessage	non-blocking deterministic TRUE (no host event source)
+USER32.dll	WaitMessage	non-blocking deterministic TRUE; pumps SDL host events (pump_events(0)+drain) and due user32 timers into the queue
 USER32.dll	GetWindowRect	writes outer rect (x,y,x+outer_w,y+outer_h); bad pointer -> FALSE + 87/1400
 d3dx9_43.dll	D3DXMatrixTranslation	row-vector D3DXMATRIX translation (flat 12/13/14); returns pOut
 d3dx9_43.dll	D3DXMatrixRotationYawPitchRoll	roll->pitch->yaw row-vector rotation Rz*Rx*Ry with double intermediates; returns pOut

@@ -21,6 +21,7 @@ namespace age::runtime {
 
 class ProcessState;
 class AudioEngine;
+class WinmmTimerService;
 struct MessageQueue;
 struct ThreadCtx;
 
@@ -205,12 +206,24 @@ public:
     bool agerc_loaded = false;
     std::uint32_t name_len_max = 0x12u;
 
+    // DirectDraw device state block (guest heap EA, 0 = not created yet).
+    // One per process; every IDirectDraw2 object shares it, matching the
+    // single virtual display device.  Owned by the guest heap.
+    std::uint32_t ddraw_device_state = 0u;
+
     // Audio host layer (SDL3 audio subsystem + DirectSound feeder / mixer).
     // Does not touch SDL or start threads until begin() is called; pure
     // in-memory callers see an inert engine.  ~ProcessState shuts it down
     // before any other member is destroyed.
     AudioEngine& audio() noexcept { return *audio_; }
     const AudioEngine& audio() const noexcept { return *audio_; }
+
+    // Multimedia timer service (host thread + private guest context that runs
+    // the guest TimeProc callback).  Created lazily on the first timeSetEvent.
+    WinmmTimerService& winmm_timers() noexcept { return *winmm_timers_; }
+    const WinmmTimerService& winmm_timers() const noexcept {
+        return *winmm_timers_;
+    }
 
     // Per-process TLS/FLS slot registries.  Each registry has its own lock.
     // These functions never call guest code.
@@ -223,6 +236,11 @@ public:
     bool fls_free(std::uint32_t index);
     std::uint32_t fls_slot_count() const;
     bool fls_in_use(std::uint32_t index) const;
+
+    // Allocates the next guest thread id (0x1008 + 4n, skipping 0).  Shared by
+    // kernel32!CreateThread and host-created guest threads (audio feeder,
+    // winmm timer callback) so ids never collide.
+    std::uint32_t alloc_guest_thread_id();
 
     // Per-process standard handles (STD_INPUT/OUTPUT/ERROR = slots 0/1/2),
     // initialized to the fixed pseudo console handles.
@@ -273,6 +291,8 @@ private:
                                                   0xFFFFF014u};
     dynamic_dispatch::GuestFnLookup guest_fn_lookup_ = nullptr;
     std::unique_ptr<AudioEngine> audio_;
+    std::unique_ptr<WinmmTimerService> winmm_timers_;
+    std::atomic<std::uint32_t> next_guest_thread_id_{0x1008u};
 };
 
 }  // namespace age::runtime

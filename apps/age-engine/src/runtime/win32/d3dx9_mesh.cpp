@@ -8,7 +8,9 @@
 // Everything is headless: mesh state, vertex/index buffers and attribute data
 // live in guest memory and the ID3DXMesh object is an ordinary ComRegistry
 // object.  Vertex data is opaque bytes here; D3DXComputeNormals interprets the
-// FVF layout.  DrawSubset and the other unimplemented slots stay auto-traps.
+// FVF layout.  DrawSubset binds the mesh FVF/stream/indices and issues one
+// IDirect3DDevice9::DrawIndexedPrimitive per matching D3DXATTRIBUTERANGE
+// through the age-engine d3d9 pipeline; unimplemented slots stay auto-traps.
 //
 // Ownership: an ID3DXMesh state block owns one reference to its VB and IB
 // objects.  On refcount zero the ComRegistry calls destroy_mesh_state outside
@@ -1505,6 +1507,67 @@ std::uint32_t com_ID3DXMesh_GetDeclaration(ThreadCtx& thread,
     const std::uint32_t hr = mesh_declaration(thread, state, out_ea, &why);
     if (hr != kSOk) mesh_warn("ID3DXMesh::GetDeclaration", "%s", why.c_str());
     return hr;
+}
+
+std::uint32_t com_ID3DXMesh_DrawSubset(ThreadCtx& thread,
+                                       std::uint32_t self,
+                                       std::uint32_t attrib_id) {
+    std::string why;
+    const std::uint32_t state =
+        require_mesh_state(thread, self, "ID3DXMesh::DrawSubset", nullptr);
+    if (!mesh_state_ok(thread, state, &why)) {
+        mesh_abort("ID3DXMesh::DrawSubset", "mesh state is invalid", self);
+    }
+    MeshInfo info;
+    if (!mesh_info_of_state(thread, state, &info, &why)) {
+        mesh_warn("ID3DXMesh::DrawSubset", "%s", why.c_str());
+        return kInvalidCall;
+    }
+    std::vector<AttributeRange> ranges;
+    if (!read_ranges(thread, state, &ranges, &why)) {
+        mesh_warn("ID3DXMesh::DrawSubset", "%s", why.c_str());
+        return kFail;
+    }
+    bool any = false;
+    for (const AttributeRange& range : ranges) {
+        if (range.attrib_id == attrib_id && range.face_count != 0u) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) {
+        // D3DX contract: an attribId without a range draws nothing, S_OK.
+        return kSOk;
+    }
+    if (!thread.process->com().is_interface(info.device, "IDirect3DDevice9")) {
+        mesh_warn("ID3DXMesh::DrawSubset",
+                  "mesh device 0x%08X is not a live IDirect3DDevice9",
+                  info.device);
+        return kInvalidCall;
+    }
+    constexpr std::uint32_t kPrimTriangleList = 4u;  // D3DPT_TRIANGLELIST
+    std::uint32_t hr =
+        d3d9::com_IDirect3DDevice9_SetFVF(thread, info.device, info.fvf);
+    if (hr != kSOk) return hr;
+    hr = d3d9::com_IDirect3DDevice9_SetStreamSource(
+        thread, info.device, 0u, info.vertex_buffer, 0u, info.stride);
+    if (hr != kSOk) return hr;
+    hr = d3d9::com_IDirect3DDevice9_SetIndices(thread, info.device,
+                                               info.index_buffer);
+    if (hr != kSOk) return hr;
+    for (const AttributeRange& range : ranges) {
+        if (range.attrib_id != attrib_id || range.face_count == 0u) continue;
+        hr = d3d9::com_IDirect3DDevice9_DrawIndexedPrimitive(
+            thread, info.device, kPrimTriangleList, 0u, 0u, info.num_vertices,
+            range.face_start * 3u, range.face_count);
+        if (hr != kSOk) {
+            mesh_warn("ID3DXMesh::DrawSubset",
+                      "DrawIndexedPrimitive for attribId=%u failed (0x%08X)",
+                      attrib_id, hr);
+            return hr;
+        }
+    }
+    return kSOk;
 }
 
 std::uint32_t com_ID3DXMesh_GetNumBytesPerVertex(ThreadCtx& thread,
