@@ -862,6 +862,115 @@ void guard_variable_shift() {
     }
 }
 
+// 6c) Static 8/16-bit shifts: a nonzero count defines ZF/SF/PF, CF when the
+// count is within the operand width, and OF only for a 1-bit shift. A count
+// past the width leaves CF undefined; variable counts stay conservative.
+void guard_static_shift_flags() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    {
+        // shl byte ptr [eax],1; jnz: 8-bit memory shift defines ZF.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD0, 0x20, 0x75, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl8 mem jnz");
+        check(r.definition.find("rt::rd8(eax)") != std::string::npos &&
+                  r.definition.find("& 0x000000ffu") != std::string::npos,
+              "static shift shl8 mem jnz: 8-bit shift lowers");
+        check(r.definition.find("if (!(t0 == 0x00000000u)) {") !=
+                  std::string::npos,
+              "static shift shl8 mem jnz: jnz condition comes from shl result");
+        remember("static shift shl8 mem jnz", r.definition);
+    }
+    {
+        // shl byte ptr [eax],1; jo: OF is defined for a 1-bit 8-bit shift.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD0, 0x20, 0x70, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl8 mem jo");
+        check(r.definition.find("t1 ^ t0") != std::string::npos &&
+                  r.definition.find("& 0x00000080u") != std::string::npos,
+              "static shift shl8 mem jo: 8-bit OF compares sign bits");
+        remember("static shift shl8 mem jo", r.definition);
+    }
+    {
+        // shl byte ptr [eax],2; jb: CF is bit (8-2)=6 of the original value.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC0, 0x20, 0x02, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl8 count2 jb");
+        check(r.definition.find("t0 >> 0x00000006u") != std::string::npos,
+              "static shift shl8 count2 jb: CF uses width-count bit");
+        remember("static shift shl8 count2 jb", r.definition);
+    }
+    {
+        // shl byte ptr [eax],2; jo: OF is undefined for a multi-bit shift.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC0, 0x20, 0x02, 0x70, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401003u, Reason::FlagPrevNoProduce),
+              "static shift shl8 count2 jo: OF undefined blocks jo");
+        remember("static shift shl8 count2 jo", r.definition);
+    }
+    {
+        // shl byte ptr [eax],9; jz: count > width still defines ZF.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC0, 0x20, 0x09, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl8 count9 jz");
+        check(r.definition.find("if (t0 == 0x00000000u) {") !=
+                  std::string::npos,
+              "static shift shl8 count9 jz: ZF is formed from the result");
+        remember("static shift shl8 count9 jz", r.definition);
+    }
+    {
+        // shl byte ptr [eax],9; jb: count > width leaves CF undefined.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xC0, 0x20, 0x09, 0x72, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401003u, Reason::FlagPrevNoProduce),
+              "static shift shl8 count9 jb: undefined CF blocks jb");
+        check(r.definition.find("if (false) {}") != std::string::npos,
+              "static shift shl8 count9 jb: no static CF condition");
+        remember("static shift shl8 count9 jb", r.definition);
+    }
+    {
+        // shl ax,1; jz: 16-bit shift result mask and ZF.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD1, 0xE0, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl16 jz");
+        check(r.definition.find("& 0x0000ffffu") != std::string::npos &&
+                  r.definition.find("if (t0 == 0x00000000u) {") !=
+                      std::string::npos,
+              "static shift shl16 jz: 16-bit mask and ZF condition");
+        remember("static shift shl16 jz", r.definition);
+    }
+    {
+        // shl ax,1; jb: CF is bit (16-1)=15 of the original value.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD1, 0xE0, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shl16 jb");
+        check(r.definition.find("t0 >> 0x0000000fu") != std::string::npos,
+              "static shift shl16 jb: CF uses width-count bit");
+        remember("static shift shl16 jb", r.definition);
+    }
+    {
+        // shr ax,2; jz: 16-bit SHR still defines ZF.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xC1, 0xE8, 0x02, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "static shift shr16 jz");
+        check(r.definition.find(">> 0x00000002u") != std::string::npos,
+              "static shift shr16 jz: 16-bit logical shift lowers");
+        remember("static shift shr16 jz", r.definition);
+    }
+    {
+        // shl byte ptr [eax],cl; jz: variable counts stay conservative.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0x20, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FlagPrevNoProduce),
+              "static shift variable 8-bit: jz still fails closed");
+        check(r.definition.find("if (false) {}") != std::string::npos,
+              "static shift variable 8-bit: no static ZF condition");
+        remember("static shift variable 8-bit", r.definition);
+    }
+}
+
 // 7) §15 flag scan: skip pure instructions, per-bit writers, label/boundary
 // blocking, and fallthrough across unlabeled blocks.
 void guard_flag_scan() {
@@ -19754,6 +19863,7 @@ int main() {
     guard_width_flags();
     guard_sar_signedness();
     guard_variable_shift();
+    guard_static_shift_flags();
     guard_flag_scan();
     guard_direct_call();
     guard_import_shim();

@@ -12420,10 +12420,12 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
             set_zsp();
             break;
         case FlagKind::Shl:
-            bits.has_cf = true;
-            bits.cf = "(((" + lhs + " >> " +
-                      hex_u32(info.count == 0 ? 0u : 32u - info.count) +
-                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count != 0 && info.count <= info.width) {
+                bits.has_cf = true;
+                bits.cf = "(((" + lhs + " >> " +
+                          hex_u32(info.width - info.count) +
+                          ") & 0x00000001u) != 0x00000000u)";
+            }
             if (info.count == 1) {
                 bits.has_of = true;
                 bits.of = "(((" + result + " ^ " + lhs + ") & " + sign +
@@ -12433,10 +12435,12 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
             break;
         case FlagKind::Shr:
         case FlagKind::Sar:
-            bits.has_cf = true;
-            bits.cf = "(((" + lhs + " >> " +
-                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
-                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count != 0 && info.count <= info.width) {
+                bits.has_cf = true;
+                bits.cf = "(((" + lhs + " >> " +
+                          hex_u32(info.count - 1) +
+                          ") & 0x00000001u) != 0x00000000u)";
+            }
             if (info.count == 1) {
                 bits.has_of = true;
                 bits.of = info.kind == FlagKind::Shr
@@ -12858,17 +12862,25 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
             case FlagKind::Shl:
             case FlagKind::Shr:
             case FlagKind::Sar:
-                if (meta.variable_count || meta.width != 32) {
+                if (meta.variable_count) {
                     // CL may be zero (flags untouched) or nonzero (flags
-                    // overwritten); 8/16-bit shift flag corner cases differ
-                    // from the 32-bit formulas. Conservatively write every
-                    // flag bit without defining any static expression.
+                    // overwritten); conservatively write every flag bit
+                    // without defining any static expression.
                     effect.writes = kFlagAll;
                     return effect;
                 }
                 if (meta.count == 0) return effect;
+                if (meta.width != 8 && meta.width != 16 && meta.width != 32) {
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
+                // A nonzero count defines ZF/SF/PF from the width-masked
+                // result. CF is the last bit shifted out, defined only while
+                // the count is within the operand width. OF is defined only
+                // for a 1-bit shift.
                 effect.writes = kFlagAll;
-                effect.defines = kFlagCf | kFlagZf | kFlagSf | kFlagPf;
+                effect.defines = kFlagZf | kFlagSf | kFlagPf;
+                if (meta.count <= meta.width) effect.defines |= kFlagCf;
                 if (meta.count == 1) effect.defines |= kFlagOf;
                 return effect;
             case FlagKind::Rol:
@@ -22036,17 +22048,19 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     return false;
                 }
             }
-            // Variable and 8/16-bit shifts deliberately provide no static
-            // flag expressions (flag_effect_for writes all bits with no
-            // defines), so only the statically-known 32-bit forms record a
-            // producer that a consumer could ever reference.
-            if (!variable && width == 32) {
+            // Variable shifts deliberately provide no static flag expressions
+            // (flag_effect_for writes all bits with no defines). Static shifts
+            // record the width-masked lhs/result so 8/16/32-bit consumers can
+            // reference the defined bits.
+            if (!variable &&
+                (width == 32 || insn.op == Op::Shl || insn.op == Op::Shr ||
+                 insn.op == Op::Sar)) {
                 FlagKind kind = FlagKind::Shl;
                 if (insn.op == Op::Shr) kind = FlagKind::Shr;
                 if (insn.op == Op::Sar) kind = FlagKind::Sar;
                 if (insn.op == Op::Rol) kind = FlagKind::Rol;
                 if (insn.op == Op::Ror) kind = FlagKind::Ror;
-                store_info(kind, 32, count,
+                store_info(kind, width, count,
                            plan.need_lhs ? plan.lhs_temp : std::string(),
                            std::string(), result, std::string());
             }
