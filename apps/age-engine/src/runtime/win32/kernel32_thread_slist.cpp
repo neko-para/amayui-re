@@ -449,17 +449,8 @@ struct GuestThreadState {
     std::uint64_t creation_filetime = 0u;
 };
 
-std::mutex g_thread_id_mutex;
-std::unordered_map<ProcessState*, std::uint32_t> g_next_thread_id;
-
 std::uint32_t alloc_guest_thread_id(ProcessState* process) {
-    std::lock_guard<std::mutex> lock(g_thread_id_mutex);
-    std::uint32_t& next = g_next_thread_id[process];
-    if (next == 0u) next = 0x1008u;
-    const std::uint32_t id = next;
-    next += 4u;
-    if (next == 0u) next = 4u;
-    return id;
+    return process != nullptr ? process->alloc_guest_thread_id() : 0u;
 }
 
 std::shared_ptr<GuestThreadState> lookup_thread(

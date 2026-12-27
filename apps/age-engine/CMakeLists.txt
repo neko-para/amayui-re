@@ -305,6 +305,7 @@ add_library(age_engine_runtime STATIC
     src/runtime/sdl_gpu_raster.cpp
     src/runtime/critical_sections.cpp
     src/runtime/audio.cpp
+    src/runtime/winmm_timers.cpp
     src/runtime/font_engine.cpp
     src/runtime/clipboard.cpp
 )
