@@ -113,7 +113,7 @@ GDI32.dll	CreatePolygonRgn	integer pixel-centre odd-even scanlines; WINDING refu
 GDI32.dll	CombineRgn	AND/OR/XOR/DIFF/COPY via y-band rectangle algebra; COPY ignores src2
 GDI32.dll	CreateEllipticRgnIndirect	integer scanline ellipse inside RECT; invalid/out-of-range -> NULL
 GDI32.dll	SetBkMode	TRANSPARENT(1)/OPAQUE(2); returns previous mode; invalid mode -> 0
-GDI32.dll	TextOutA	lift gdiDrawText semantics: a DC bound to drawable guest pixels (DDraw IDirectDrawSurface3::GetDC) rasterizes FreeType glyph coverage (deterministic FontModel fallback when the host font is unavailable) with COLORREF text/bk color, OPAQUE cell fill vs TRANSPARENT, CP932/UTF-8 decode, per-glyph advance/origin, clipping, 16/32bpp channel masks; unbound display DC keeps lift's accounting-only behavior (text_calls/glyphs_drawn/pixels_written, no pixels written)
+GDI32.dll	TextOutA	lift gdiDrawText semantics: a DC bound to drawable guest pixels (DDraw IDirectDrawSurface3::GetDC) rasterizes FreeType glyph coverage (host font backend required; unavailable -> returns 0, no FontModel fallback) with COLORREF text/bk color, OPAQUE cell fill vs TRANSPARENT, CP932/UTF-8 decode, per-glyph advance/origin, clipping, 16/32bpp channel masks; unbound display DC keeps lift's accounting-only behavior; a bound-but-missing surface aborts loudly (lift surface_missing)
 GDI32.dll	GetCurrentObject	OBJ_FONT defaults to stock GUI font; returns current bitmap/pen/brush/palette handles
 GDI32.dll	SetTextColor	stores COLORREF and returns previous color; invalid DC -> 0
 KERNEL32.dll	CreateFileA	Vfs file open; access/append bits; dispositions; CREATE_ALWAYS/OPEN_ALWAYS existing sets last_error 183; bidirectional sharing; writes only in overlay

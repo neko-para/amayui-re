@@ -28,14 +28,16 @@
 //   * TextOutA follows emulator-lift's gdiDrawText exactly: a DC bound to a
 //     drawable guest surface (DirectDraw IDirectDrawSurface3::GetDC binds the
 //     DC to the surface pixel block via gdi32::bind_dc_surface) really
-//     rasterizes the same FreeType coverage used by GetGlyphOutlineA (or the
-//     deterministic fallback model when the host font backend is unavailable)
-//     into the surface: text color / background color, OPAQUE cell fill vs
+//     rasterizes the same FreeType coverage used by GetGlyphOutlineA into the
+//     surface: text color / background color, OPAQUE cell fill vs
 //     TRANSPARENT, CP932/UTF-8 decoding, per-glyph advance/origin, clipping,
-//     16/32bpp channel masks.  An unbound DC (CreateICA's DISPLAY DC) keeps
+//     16/32bpp channel masks.  As in lift, the host font backend is required:
+//     when it is unavailable TextOutA returns 0 (no deterministic FontModel
+//     fallback, no pixels).  An unbound DC (CreateICA's DISPLAY DC) keeps
 //     lift's accounting-only behavior: the same glyph/pixel counts are
 //     recorded (text_calls / glyphs_drawn / pixels_written) and no pixels are
-//     written.
+//     written.  A DC whose bound surface no longer exists aborts loudly like
+//     lift's surface_missing path.
 //   * Region construction / boolean operations use the same canonical
 //     integer rectangle representation as emulator-lift (pixel-centre
 //     ellipse and odd-even polygon scanlines, y-band boolean algebra,
@@ -1492,23 +1494,29 @@ void blend_surface_pixel(std::uint8_t* base, const GdiDcSurfaceDesc& s, int x,
 }
 
 // Renders one TextOutA string into the bound surface (surface != nullptr), or
-// performs lift's screen-DC accounting (surface == nullptr).  FontEngine glyph
-// coverage is authoritative when the backend is available; otherwise the
-// deterministic FontModel fallback (filled glyph boxes) is used, exactly like
-// GetGlyphOutlineA's fallback.  Never called with the GDI table lock held.
+// performs lift's screen-DC accounting (surface == nullptr).  The host font
+// backend is required (lift's gdiDrawText returns not-ok when gdiTextMetrics
+// fails); glyph coverage comes from FontEngine, never from the deterministic
+// FontModel fallback.  Never called with the GDI table lock held.
 bool paint_text(ThreadCtx& thread, const FontDesc& desc,
                 std::uint32_t text_color, std::uint32_t bk_color,
                 std::int32_t bk_mode, const GdiDcSurface* surface, int x, int y,
                 const std::string& text, std::uint32_t* glyphs_out,
-                std::uint32_t* pixels_out) {
+                std::uint32_t* pixels_out, bool* surface_missing) {
     if (glyphs_out != nullptr) *glyphs_out = 0u;
     if (pixels_out != nullptr) *pixels_out = 0u;
+    if (surface_missing != nullptr) *surface_missing = false;
     if (thread.process == nullptr) {
         return false;
     }
     std::uint8_t* base = nullptr;
     if (surface != nullptr) {
         if (!surface->bound() || !surface_format_supported(surface->desc)) {
+            return false;
+        }
+        if (surface->desc.alive != nullptr &&
+            !surface->desc.alive(thread, surface->desc.token)) {
+            if (surface_missing != nullptr) *surface_missing = true;
             return false;
         }
         MemoryArena& memory = thread.process->memory();
@@ -1523,14 +1531,9 @@ bool paint_text(ThreadCtx& thread, const FontDesc& desc,
     }
 
     FontEngine* fonts = font_engine_if_available(thread);
+    if (fonts == nullptr) return false;  // lift: no host font -> TextOutA 0
     FontModel model;
-    bool have_model = false;
-    if (fonts != nullptr) {
-        have_model = real_text_metrics(*fonts, desc, &model);
-    }
-    if (!have_model) {
-        model = metrics_cache().model(desc);
-    }
+    if (!real_text_metrics(*fonts, desc, &model)) return false;
     const int cell_height = std::max(0, model.height);
     const int baseline = y + model.ascent;
     const RgbColor fg = decode_colorref(text_color);
@@ -1542,32 +1545,21 @@ bool paint_text(ThreadCtx& thread, const FontDesc& desc,
     std::uint32_t pixels = 0u;
     for (const char32_t cp : codepoints) {
         GlyphModel glyph;
-        bool used_engine = false;
-        if (fonts != nullptr) {
-            used_engine = real_glyph(*fonts, desc, cp, &glyph);
-        }
-        if (!used_engine) {
-            glyph = metrics_cache().glyph(desc, cp);
-        }
+        if (!real_glyph(*fonts, desc, cp, &glyph)) return false;
         const std::uint32_t bw = glyph.black_box_x;
         const std::uint32_t bh = glyph.black_box_y;
         if (bw > 8192u || bh > 8192u) return false;
         const std::size_t needed =
             static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh);
-        const bool have_coverage = used_engine &&
-                                   glyph.coverage.size() >= needed;
+        if (glyph.coverage.size() < needed) return false;
         if (surface != nullptr && bk_mode == kOpaque) {
             fill_surface_rect(base, surface->desc, pen, y, glyph.advance,
                               cell_height, bg);
         }
         for (std::uint32_t row = 0; row < bh; ++row) {
             for (std::uint32_t col = 0; col < bw; ++col) {
-                const int coverage =
-                    have_coverage
-                        ? static_cast<int>(
-                              glyph.coverage[static_cast<std::size_t>(row) * bw +
-                                             col])
-                        : 255;
+                const int coverage = static_cast<int>(
+                    glyph.coverage[static_cast<std::size_t>(row) * bw + col]);
                 if (coverage <= 0) continue;
                 if (surface != nullptr) {
                     blend_surface_pixel(
@@ -2852,14 +2844,29 @@ std::uint32_t TextOutA(ThreadCtx& thread, std::uint32_t arg0,
     }
     std::uint32_t glyphs = 0u;
     std::uint32_t pixels = 0u;
+    bool surface_missing = false;
     const GdiDcSurface* target = surface.bound() ? &surface : nullptr;
     if (!paint_text(thread, desc, text_color, bk_color, bk_mode, target,
                     static_cast<int>(arg1), static_cast<int>(arg2), text,
-                    &glyphs, &pixels)) {
+                    &glyphs, &pixels, &surface_missing)) {
+        if (surface_missing) {
+            // Lift gdiDrawText returns surface_missing when the bound surface
+            // is no longer in SurfaceArena; shimTextOutA aborts loudly with
+            // this diagnostic instead of writing freed/reused pixels.
+            std::fprintf(stderr,
+                         "age-engine win32 shim: gdi32!TextOutA: DC 0x%08X is "
+                         "bound to surface 0x%08X which no longer exists in "
+                         "the surface arena (surface_missing; P1 GetDC/"
+                         "ReleaseDC wiring problem)\n",
+                         static_cast<unsigned>(arg0),
+                         static_cast<unsigned>(surface.desc.token));
+            std::fflush(stderr);
+            std::abort();
+        }
         std::fprintf(stderr,
                      "age-engine win32 shim: gdi32!TextOutA: rasterizing into "
-                     "the DC target failed (unsupported format, missing "
-                     "surface or unwritable pixels)\n");
+                     "the DC target failed (unsupported format or unwritable "
+                     "pixels; no host font backend also returns 0)\n");
         std::fflush(stderr);
         return 0u;
     }

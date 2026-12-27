@@ -19,9 +19,11 @@
 // bits) abort loudly instead of silently succeeding.  GetDC returns a real
 // GDI DC handle (gdi32::create_memory_dc) bound to this surface's pixel block
 // (format/dimensions/pitch/masks); GDI TextOutA rasterizes glyph coverage
-// into those same pixels, and ReleaseDC unbinds/deletes the DC.  Destroying a
-// surface with an outstanding DC unbinds and deletes that DC so no dangling
-// binding can write freed guest pixels.
+// into those same pixels, and ReleaseDC unbinds/deletes the DC.  As in lift,
+// destroying a surface does not reclaim an outstanding DC: the DC stays bound
+// to the now-missing surface pixels, TextOutA on it aborts loudly through the
+// binding's liveness check (lift's surface_missing path), and ReleaseDC on it
+// fails with DDERR_INVALIDOBJECT because find_state_by_dc finds no surface.
 
 #include <algorithm>
 #include <cstdarg>
@@ -504,6 +506,30 @@ bool surface_info(ThreadCtx& thread, std::uint32_t object, SurfaceInfo* out,
     return read_surface_state(thread, st, out, why);
 }
 
+// Lift's gdiDrawText resolves dc.surface_ea (the pixel arena EA) in
+// SurfaceArena and reports surface_missing when it is gone.  The age-engine
+// binding uses the same surface identity (pixel block EA) and this predicate
+// walks the live surface chain instead of a host arena.  It never writes.
+bool surface_alive(ThreadCtx& thread, std::uint32_t pixels_ea) {
+    if (thread.process == nullptr || pixels_ea == 0u) return false;
+    const std::uint32_t d = thread.process->ddraw_device_state;
+    if (d == 0u || !readable(thread, d, kDevBytes) ||
+        state_rd(thread, d, kDevMagicOff) != kDevMagic) {
+        return false;
+    }
+    std::uint32_t cur = state_rd(thread, d, kDevSurfaceHead);
+    std::uint32_t guard = 0u;
+    while (cur != 0u && guard++ < 256u) {
+        if (!readable(thread, cur, kSfBytes) ||
+            state_rd(thread, cur, kSfMagicOff) != kSfMagic) {
+            break;
+        }
+        if (state_rd(thread, cur, kSfArena) == pixels_ea) return true;
+        cur = state_rd(thread, cur, kSfNext);
+    }
+    return false;
+}
+
 std::uint32_t find_state_by_dc(ThreadCtx& thread, std::uint32_t hdc,
                                std::uint32_t* dev) {
     const std::uint32_t d = get_device_state(thread, nullptr);
@@ -723,7 +749,6 @@ void destroy_surface_state(ThreadCtx& thread, std::uint32_t st) {
     }
     const std::uint32_t d = get_device_state(thread, nullptr);
     const std::uint32_t pixels = state_rd(thread, st, kSfArena);
-    const std::uint32_t hdc = state_rd(thread, st, kSfHdc);
     if (d != 0u) {
         std::uint32_t prev = 0u;
         std::uint32_t cur = state_rd(thread, d, kDevSurfaceHead);
@@ -749,10 +774,6 @@ void destroy_surface_state(ThreadCtx& thread, std::uint32_t st) {
             static_cast<std::uint64_t>(state_rd(thread, st, kSfHeight)) *
             state_rd(thread, st, kSfPitch));
         (void)state_wr(thread, d, kDevBytesUsed, used > own ? used - own : 0u);
-    }
-    if (hdc != 0u) {
-        (void)::age::runtime::win32::gdi32::unbind_dc_surface(thread, hdc);
-        (void)::age::runtime::win32::gdi32::DeleteDC(thread, hdc);
     }
     (void)state_wr(thread, st, kSfMagicOff, 0u);
     if (pixels != 0u) guest_free(thread, pixels);
@@ -1388,6 +1409,8 @@ std::uint32_t com_IDirectDrawSurface3_GetDC(ThreadCtx& thread,
         bound.gmask = s.format.gmask;
         bound.bmask = s.format.bmask;
         bound.amask = s.format.amask;
+        bound.token = s.arena;  // lift: DC surface identity is the pixel EA
+        bound.alive = &surface_alive;
         if (!::age::runtime::win32::gdi32::bind_dc_surface(thread, hdc,
                                                            bound)) {
             ddraw_log("GetDC",

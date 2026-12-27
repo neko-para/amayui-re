@@ -12,6 +12,13 @@ struct ThreadCtx;
 
 namespace age::runtime::win32::gdi32 {
 
+// Optional liveness predicate for the bound surface (DirectDraw passes one
+// that looks up the surface's pixel block in its live surface chain; lift's
+// gdiDrawText resolves the surface in SurfaceArena and reports surface_missing
+// when it is gone).
+using DcSurfaceAliveFn = bool (*)(::age::runtime::ThreadCtx& thread,
+                                  std::uint32_t token);
+
 // A DC can be bound to one guest pixel buffer (for example a DirectDraw
 // surface).  The binding is copied into the DC at GetDC time and is used by
 // TextOutA to rasterize glyph coverage into those pixels.  Guest memory is
@@ -27,6 +34,10 @@ struct GdiDcSurfaceDesc {
     std::uint32_t gmask = 0;
     std::uint32_t bmask = 0;
     std::uint32_t amask = 0;
+    // Surface identity + liveness check (token = guest surface pixel EA;
+    // alive == nullptr means the binder has no liveness model).
+    std::uint32_t token = 0;
+    DcSurfaceAliveFn alive = nullptr;
 };
 
 struct GdiDcSurface {

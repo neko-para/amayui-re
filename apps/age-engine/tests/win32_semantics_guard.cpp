@@ -14,7 +14,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +60,7 @@ constexpr std::uint32_t kPrimaryAlreadyExists = 0x88760234u;
 constexpr std::uint32_t kNotLocked = 0x88760248u;
 constexpr std::uint32_t kSurfaceBusy = 0x887601AEu;
 constexpr std::uint32_t kNotFlippable = 0x88760246u;
+constexpr std::uint32_t kInvalidObject = 0x88760082u;
 
 constexpr std::uint32_t kWndProcEa = 0x00400100u;
 constexpr std::uint32_t kTimeProcEa = 0x00400200u;
@@ -64,6 +68,7 @@ constexpr std::uint32_t kEnumModesCbEa = 0x00400300u;
 constexpr std::uint32_t kTimerProcEa = 0x00400400u;
 
 int g_failures = 0;
+std::string g_exe_path;
 
 void check(bool condition, const std::string& label) {
     if (condition) return;
@@ -252,6 +257,76 @@ constexpr std::uint8_t kIidUnknown[16] = {
 bool same_heap_usage(const GuestHeap::Stats& a, const GuestHeap::Stats& b) {
     return a.allocated_bytes == b.allocated_bytes &&
            a.allocated_blocks == b.allocated_blocks;
+}
+
+// Child-process fixture for the lift-aligned surface_missing abort: a DC bound
+// to a surface that has been released must make TextOutA abort loudly (lift's
+// shimAbort) instead of returning 0 or writing freed pixels.
+int run_death_surface_missing() {
+    ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+    process.set_guest_fn_lookup(&synthetic_lookup);
+    (void)setup_process(process, "death");
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    const std::uint32_t index =
+        dynamic_dispatch::find_dynamic_export("ddraw", "DirectDrawCreate");
+    if (index == dynamic_dispatch::kNoDynamicExport) return 2;
+    const std::uint32_t target =
+        layout::kDynamicShimBase + index * layout::kDynamicShimStride;
+    auto* create = dynamic_dispatch::resolve_fn<
+        std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t)>(target);
+    const std::uint32_t device_out = kScratch + 0x00u;
+    if (create(0u, device_out, 0u) != kSOk) return 3;
+    const std::uint32_t device = guest_u32(process, device_out);
+    if (device == 0u) return 4;
+    const std::uint32_t desc = kScratch + 0x100u;
+    const std::uint32_t surf_out = kScratch + 0x180u;
+    for (std::uint32_t i = 0; i < 108u; ++i) {
+        (void)process.memory().wr8(desc + i, 0u);
+    }
+    (void)process.memory().wr32(desc + 0u, 108u);
+    (void)process.memory().wr32(desc + 4u, 7u);
+    (void)process.memory().wr32(desc + 8u, 16u);
+    (void)process.memory().wr32(desc + 12u, 16u);
+    (void)process.memory().wr32(desc + 104u, 0x40u);
+    if (call_v(process, device, 0x18u, desc, surf_out, 0u) != kSOk) return 5;
+    const std::uint32_t surface = guest_u32(process, surf_out);
+    if (surface == 0u) return 6;
+    const std::uint32_t hdc_out = kScratch + 0x200u;
+    if (call_v(process, surface, 0x44u, hdc_out) != kSOk) return 7;
+    const std::uint32_t hdc = guest_u32(process, hdc_out);
+    // Release the surface while its DC is outstanding (lift keeps the DC
+    // bound to the now-missing surface).
+    if (call_v(process, surface, 0x08u) != 0u) return 8;
+    const std::uint32_t text_ea = kScratch + 0x300u;
+    (void)process.memory().wr8(text_ea, static_cast<std::uint8_t>('A'));
+    (void)win32::gdi32::TextOutA(*thread, hdc, 0u, 0u, text_ea, 1u);
+    return 0;  // reaching here means the expected abort did not happen
+}
+
+void check_death_surface_missing(const char* exe_path) {
+    const std::filesystem::path log =
+        std::filesystem::temp_directory_path() /
+        "age_engine_win32_semantics_surface_missing.log";
+    std::error_code ec;
+    std::filesystem::remove(log, ec);
+    const std::string inner = "\"" + std::string(exe_path) +
+                              "\" --death-surface-missing 2> \"" +
+                              log.string() + "\"";
+#ifdef _WIN32
+    const std::string command = "\"" + inner + "\"";
+#else
+    const std::string command = inner;
+#endif
+    const int rc = std::system(command.c_str());
+    check(rc != 0,
+          "ddraw: TextOutA on a stale surface DC aborts the child process");
+    std::ifstream in(log, std::ios::binary);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    check(buffer.str().find("surface_missing") != std::string::npos,
+          "ddraw: surface_missing diagnostic is printed before the abort");
+    std::filesystem::remove(log, ec);
 }
 
 void guard_ddraw() {
@@ -512,6 +587,10 @@ void guard_ddraw() {
           "ddraw: fill 32bpp surface sentinel");
     const std::uint32_t text_hdc = get_surface_dc(offscreen);
     check(text_hdc != 0u, "ddraw: GetDC for TextOutA returns a DC");
+    (void)process.memory().wr32(text_lock_desc, 108u);
+    check(call_v(process, offscreen, 0x64u, 0u, text_lock_desc, 0u, 0u) ==
+              kSurfaceBusy,
+          "ddraw: Lock with an outstanding DC -> DDERR_SURFACEBUSY");
     check(win32::gdi32::SetBkMode(*thread, text_hdc, 1u) == 2u,
           "ddraw: SetBkMode(TRANSPARENT) returns the old OPAQUE mode");
     check(win32::gdi32::SetTextColor(*thread, text_hdc, 0x000000FFu) ==
@@ -652,8 +731,11 @@ void guard_ddraw() {
     check(call_v(process, dead_surface, 0x08u) == 0u &&
               !process.com().find(dead_surface),
           "ddraw: release surface with an outstanding DC");
-    check(win32::gdi32::TextOutA(*thread, dead_hdc, 0u, 0u, text_ea, 1u) == 0u,
-          "ddraw: stale surface HDC is invalid after surface release");
+    check(call_v(process, offscreen, 0x68u, dead_hdc) == kInvalidObject,
+          "ddraw: ReleaseDC on a destroyed surface -> DDERR_INVALIDOBJECT");
+    if (!g_exe_path.empty()) {
+        check_death_surface_missing(g_exe_path.c_str());
+    }
 
     // Flip: primary present succeeds, offscreen is not flippable.
     check(call_v(process, primary, 0x2Cu, 0u, 0u) == kSOk,
@@ -935,7 +1017,11 @@ void guard_winmm() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 0 && argv[0] != nullptr) g_exe_path = argv[0];
+    if (argc == 2 && std::string(argv[1]) == "--death-surface-missing") {
+        return run_death_surface_missing();
+    }
     // Pure guard: keep the user32 window tests independent of a host display.
 #if defined(_WIN32)
     _putenv_s("SDL_VIDEODRIVER", "dummy");

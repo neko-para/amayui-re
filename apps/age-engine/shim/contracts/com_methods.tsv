@@ -469,15 +469,15 @@ IDirectDraw2	0x54	SetDisplayMode	5	u32	ddraw::com_IDirectDraw2_SetDisplayMode	5-
 IDirectDraw2	0x5C	GetAvailableVidMem	3	u32	ddraw::com_IDirectDraw2_GetAvailableVidMem	256MiB video / 512MiB system budget minus surface pixel bytes
 IDirectDrawSurface3	0x00	QueryInterface	2	u32	ddraw::com_QueryInterface	accepts IID_IDirectDrawSurface3/IUnknown
 IDirectDrawSurface3	0x04	AddRef	0	u32	ddraw::com_AddRef	IUnknown AddRef returns new refcount
-IDirectDrawSurface3	0x08	Release	0	u32	ddraw::com_Release	IUnknown Release; destroys surface state/pixels at zero and unbinds/deletes any outstanding surface DC
+IDirectDrawSurface3	0x08	Release	0	u32	ddraw::com_Release	IUnknown Release; destroys surface state/pixels at zero; outstanding surface DC is left bound as in lift (TextOutA then aborts surface_missing, ReleaseDC returns DDERR_INVALIDOBJECT)
 IDirectDrawSurface3	0x14	Blt	5	u32	ddraw::com_IDirectDrawSurface3_Blt	guest pixel copy/nearest stretch + DDBLT_KEYSRC; unsupported flags/lpDDBltFx trap
 IDirectDrawSurface3	0x1C	BltFast	5	u32	ddraw::com_IDirectDrawSurface3_BltFast	1:1 copy + source color key; DESTCOLORKEY traps
 IDirectDrawSurface3	0x2C	Flip	2	u32	ddraw::com_IDirectDrawSurface3_Flip	primary only; presents pixels via SdlHost::present_argb32
 IDirectDrawSurface3	0x38	GetCaps	1	u32	ddraw::com_IDirectDrawSurface3_GetCaps	DDSCAPS (primary surfaces add PRIMARYSURFACE/VISIBLE)
-IDirectDrawSurface3	0x44	GetDC	1	u32	ddraw::com_IDirectDrawSurface3_GetDC	real GDI DC bound (pixels/pitch/dims/16-32bpp masks) to this surface so TextOutA draws into it; locked surface -> DDERR_SURFACEBUSY
+IDirectDrawSurface3	0x44	GetDC	1	u32	ddraw::com_IDirectDrawSurface3_GetDC	real GDI DC bound (pixels/pitch/dims/16-32bpp masks + pixel-EA surface identity) to this surface so TextOutA draws into it; locked surface -> DDERR_SURFACEBUSY
 IDirectDrawSurface3	0x58	GetSurfaceDesc	1	u32	ddraw::com_IDirectDrawSurface3_GetSurfaceDesc	DDSURFACEDESC2 incl. color keys; lpSurface only while locked
 IDirectDrawSurface3	0x64	Lock	4	u32	ddraw::com_IDirectDrawSurface3_Lock	returns guest pixel address (nested lock stack; no DC held); WAIT/READONLY/NOSYSLOCK only
-IDirectDrawSurface3	0x68	ReleaseDC	1	u32	ddraw::com_IDirectDrawSurface3_ReleaseDC	balances GetDC; last release unbinds and destroys the GDI DC
+IDirectDrawSurface3	0x68	ReleaseDC	1	u32	ddraw::com_IDirectDrawSurface3_ReleaseDC	balances GetDC; last release unbinds and destroys the GDI DC; HDC of an already-destroyed surface -> DDERR_INVALIDOBJECT
 IDirectDrawSurface3	0x74	SetColorKey	2	u32	ddraw::com_IDirectDrawSurface3_SetColorKey	records DDCKEY_SRCBLT/DESTBLT low..high
 IDirectDrawSurface3	0x80	Unlock	1	u32	ddraw::com_IDirectDrawSurface3_Unlock	validates lpSurface against the active lock level; not locked -> DDERR_NOTLOCKED
 ID3DXMesh	0x0C	DrawSubset	1	u32	d3dx9_43::com_ID3DXMesh_DrawSubset	sets FVF/stream/indices then draws each matching D3DXATTRIBUTERANGE via the d3d9 pipeline; absent attribId draws nothing and returns S_OK
