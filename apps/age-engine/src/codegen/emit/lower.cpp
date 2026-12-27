@@ -17127,7 +17127,21 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                : abi_->stack_params.size();
         }
         if (caller_slots != 0) {
-            if (index != entry_index_) {
+            bool stack_neutral_prefix = (index == entry_index_);
+            if (!stack_neutral_prefix && index > entry_index_) {
+                stack_neutral_prefix = true;
+                for (std::size_t k = entry_index_;
+                     stack_neutral_prefix && k < index; ++k) {
+                    const DecodedInsn& p = insns_[k];
+                    if (p.op != Op::Mov || p.operands.empty() ||
+                        p.operands[0].kind != OperandKind::Reg ||
+                        p.operands[0].reg.cls != RegClass::Gpr32 ||
+                        p.operands[0].reg.index == 4) {
+                        stack_neutral_prefix = false;
+                    }
+                }
+            }
+            if (!stack_neutral_prefix) {
                 ambiguous.push_back(
                     {Reason::IndirectSignatureAmbiguous,
                      "no pending stack args for tail jmp stack args " +
@@ -18437,10 +18451,24 @@ void Lowerer::analyze_indirect_tail_jumps() {
                     }
                     if (plan.stack_args == 0) return true;
                     if (i != entry_index_) {
-                        finish_manual(
-                            "no pending stack args for tail jmp stack args " +
-                            std::to_string(plan.stack_args));
-                        return false;
+                        bool stack_neutral_prefix = (i > entry_index_);
+                        for (std::size_t k = entry_index_;
+                             stack_neutral_prefix && k < i; ++k) {
+                            const DecodedInsn& p = insns_[k];
+                            if (p.op != Op::Mov ||
+                                p.operands.empty() ||
+                                p.operands[0].kind != OperandKind::Reg ||
+                                p.operands[0].reg.cls != RegClass::Gpr32 ||
+                                p.operands[0].reg.index == 4) {
+                                stack_neutral_prefix = false;
+                            }
+                        }
+                        if (!stack_neutral_prefix) {
+                            finish_manual(
+                                "no pending stack args for tail jmp stack args " +
+                                std::to_string(plan.stack_args));
+                            return false;
+                        }
                     }
                     if (!(i < esp_delta_known_.size() &&
                           esp_delta_known_[i] &&
