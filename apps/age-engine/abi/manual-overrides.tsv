@@ -1393,3 +1393,88 @@ GROUP	ecx_this_004FCA84	1	0	0	Callee	4	true	SchedulerBase::StartupNewVirtualProc
 MEMBER	ecx_this_004FCA84	0x004FCA84
 GROUP	ecx_this_00509EC4	1	0	0	Callee	4	false	ExternalContextBase::Free: calls 0x00509D2F(ecx)
 MEMBER	ecx_this_00509EC4	0x00509EC4
+# Batch 6: verified missing eax (LTCG usercall) parameters on abi=auto functions
+GROUP	eax_00480030	0	0	-	Caller	0	false	sub_480030: atomic_xadd32(eax+8, 1)
+REGS	eax_00480030	eax
+MEMBER	eax_00480030	0x00480030
+GROUP	eax_0048EB30	1	0	0,4,8	Callee	12	false	sub_48EB30: writes [eax], [eax+4], [eax+8]
+REGS	eax_0048EB30	eax
+MEMBER	eax_0048EB30	0x0048EB30
+GROUP	eax_004D9EC0	1	0	-	Caller	0	true	sub_4D9EC0: edi=eax, edx=eax+0xc
+REGS	eax_004D9EC0	eax
+MEMBER	eax_004D9EC0	0x004D9EC0
+GROUP	eax_004D9F30	1	0	-	Caller	0	true	sub_4D9F30: edi=eax, edx=eax+0xc
+REGS	eax_004D9F30	eax
+MEMBER	eax_004D9F30	0x004D9F30
+GROUP	eax_004D9FA0	1	0	0	Caller	0	false	sub_4D9FA0: eax=eax+8
+REGS	eax_004D9FA0	eax
+MEMBER	eax_004D9FA0	0x004D9FA0
+GROUP	eax_004E0230	0	0	-	Caller	0	true	sub_4E0230: reads [eax+0x18], [eax+8], [eax], [eax+0x10]
+REGS	eax_004E0230	eax
+MEMBER	eax_004E0230	0x004E0230
+GROUP	eax_004E02E0	0	0	-	Caller	0	false	sub_4E02E0: reads [eax+4], [eax+0x24], [eax], [eax+0x20]
+REGS	eax_004E02E0	eax
+MEMBER	eax_004E02E0	0x004E02E0
+GROUP	eax_004E03E0	1	0	-	Caller	0	false	sub_4E03E0: reads [eax+0x78], [eax+0x38]
+REGS	eax_004E03E0	eax
+MEMBER	eax_004E03E0	0x004E03E0
+GROUP	eax_004E08D0	1	0	0,4	Caller	0	false	sub_4E08D0: reads [eax+8], [eax+4]
+REGS	eax_004E08D0	eax
+MEMBER	eax_004E08D0	0x004E08D0
+GROUP	eax_004E09D0	1	0	-	Caller	0	false	sub_4E09D0: reads [eax], [eax+0xc], [eax+8]
+REGS	eax_004E09D0	eax
+MEMBER	eax_004E09D0	0x004E09D0
+GROUP	eax_004E2100	0	0	-	Caller	0	false	sub_4E2100: reads [eax]
+REGS	eax_004E2100	eax
+MEMBER	eax_004E2100	0x004E2100
+GROUP	eax_004E33D0	1	0	0	Caller	0	false	sub_4E33D0: ebx=eax
+REGS	eax_004E33D0	eax
+MEMBER	eax_004E33D0	0x004E33D0
+GROUP	eax_004E3780	1	0	0,4,8	Caller	0	true	sub_4E3780: ebx=eax
+REGS	eax_004E3780	eax
+MEMBER	eax_004E3780	0x004E3780
+GROUP	eax_004E3940	1	0	0,4,8	Caller	0	false	sub_4E3940: edi=eax
+REGS	eax_004E3940	eax
+MEMBER	eax_004E3940	0x004E3940
+GROUP	eax_004E4E40	1	1	0,4	Caller	0	false	sub_4E4E40: eax=eax&0x7fff
+REGS	eax_004E4E40	eax
+MEMBER	eax_004E4E40	0x004E4E40
+GROUP	eax_004E4E90	1	0	-	Caller	0	false	sub_4E4E90: reads [eax]
+REGS	eax_004E4E90	eax
+MEMBER	eax_004E4E90	0x004E4E90
+GROUP	eax_004E5020	1	0	0,4,8	Caller	0	false	sub_4E5020: edi=eax
+REGS	eax_004E5020	eax
+MEMBER	eax_004E5020	0x004E5020
+GROUP	eax_004E6760	0	0	0,4	Caller	0	true	sub_4E6760: edi=[eax+0x1c]
+REGS	eax_004E6760	eax
+MEMBER	eax_004E6760	0x004E6760
+GROUP	eax_004E7094	0	0	0,4,8,12	Caller	0	false	___CxxFrameHandler3: FuncInfo* in eax
+REGS	eax_004E7094	eax
+MEMBER	eax_004E7094	0x004E7094
+GROUP	eax_004ED530	0	0	0,4,8	Caller	0	true	_shortsort: edi=eax
+REGS	eax_004ED530	eax
+MEMBER	eax_004ED530	0x004ED530
+GROUP	eax_004EE523	0	0	0	Caller	0	false	PMDtoOffset: reads [eax+4]
+REGS	eax_004EE523	eax
+MEMBER	eax_004EE523	0x004EE523
+GROUP	eax_004EE547	1	0	0,4,8,12	Caller	0	false	FindMITargetTypeInstance: reads [eax+0x10]
+REGS	eax_004EE547	eax
+MEMBER	eax_004EE547	0x004EE547
+GROUP	eax_004EE64F	0	0	0,4,8,12	Caller	0	false	FindVITargetTypeInstance: reads [eax+0x10]
+REGS	eax_004EE64F	eax
+MEMBER	eax_004EE64F	0x004EE64F
+GROUP	eax_004EFE14	0	0	-	Caller	0	false	ExFilterRethrow: reads [eax]
+REGS	eax_004EFE14	eax
+MEMBER	eax_004EFE14	0x004EFE14
+GROUP	eax_004F37FC	1	0	-	Caller	0	false	_CPtoLCID: eax-0x3a4
+REGS	eax_004F37FC	eax
+MEMBER	eax_004F37FC	0x004F37FC
+GROUP	eax_004F382B	0	0	-	Caller	0	false	setSBCS: esi=eax
+REGS	eax_004F382B	eax
+MEMBER	eax_004F382B	0x004F382B
+GROUP	eax_004F661F	1	0	-	Caller	0	false	__get_lc_time: reads [eax+0x42], [eax+0x44]
+REGS	eax_004F661F	eax
+MEMBER	eax_004F661F	0x004F661F
+GROUP	eax_004F7EB4	1	0	0,4	Caller	0	false	_TestDefaultLanguage: esi=eax
+REGS	eax_004F7EB4	eax
+MEMBER	eax_004F7EB4	0x004F7EB4
