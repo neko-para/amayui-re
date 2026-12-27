@@ -57,6 +57,17 @@ inline constexpr std::uint32_t kHostStackUsableBytes = 4u * 1024u * 1024u;
 // 4 MiB usable plus at most one 16 KiB host OS guard page.
 inline constexpr std::uint32_t kHostStackRegionEnd = 0x7E800000u;
 
+// Arena-backed host stack for the winmm timer callback guest thread.  The
+// callback runs on a dedicated host thread (WinmmTimerService) whose guest
+// code takes the address of frame locals (rt::addr32) and therefore needs its
+// host stack inside the 4 GiB guest arena.  Fixed hint so the layout is
+// deterministic; the region lies between the dynamic window and the main
+// thread stack.
+inline constexpr std::uint32_t kWinmmStackHint = 0x7D000000u;
+inline constexpr std::uint32_t kWinmmStackUsableBytes = 4u * 1024u * 1024u;
+// 4 MiB usable plus at most one 16 KiB host OS guard page.
+inline constexpr std::uint32_t kWinmmStackRegionEnd = 0x7D800000u;
+
 // COM vtable method thunk handles: opaque 32-bit code-pointer-shaped tokens
 // decoded back to a generated flat boundary wrapper by rt::resolve_fn<Fn>.
 // Never dereferenced as guest memory.
@@ -113,6 +124,9 @@ static_assert(!ranges_overlap(kImageBase, kImageRegionEnd, kGuestHeapBase,
                               kGuestHeapBase + kGuestHeapSize));
 static_assert(kDynamicEnd <= kHostStackHint);
 static_assert(kAgercEnd <= kHostStackHint);
+static_assert(kDynamicEnd <= kWinmmStackHint);
+static_assert(kWinmmStackHint + kWinmmStackUsableBytes < kWinmmStackRegionEnd);
+static_assert(kWinmmStackRegionEnd <= kHostStackHint);
 static_assert(!ranges_overlap(kAgercBase, kAgercEnd, kHostStackHint,
                               kHostStackRegionEnd));
 static_assert(kHostStackHint + kHostStackUsableBytes < kHostStackRegionEnd);
