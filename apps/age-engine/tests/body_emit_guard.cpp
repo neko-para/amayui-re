@@ -3898,6 +3898,18 @@ void guard_support_header() {
     check(header.find("FrameScope(FrameScope&&) = delete;") !=
               std::string::npos,
           "support: FrameScope stub move deleted");
+    {
+        const std::size_t frame_ptr_stub = header.find(
+            "inline std::uint8_t* frame_buf_ptr(std::uint32_t) { return nullptr; }");
+        const std::size_t frame_ptr_uninit_stub = header.find(
+            "inline std::uint8_t* frame_buf_ptr_uninit(std::uint32_t) { return nullptr; }");
+        check(frame_ptr_stub != std::string::npos &&
+                  frame_ptr_uninit_stub != std::string::npos &&
+                  else_branch < frame_ptr_stub &&
+                  frame_ptr_stub < frame_ptr_uninit_stub &&
+                  frame_ptr_uninit_stub < endif_branch,
+              "support: frame_buf_ptr and frame_buf_ptr_uninit stubs live in the non-runtime branch");
+    }
     check(header.find("shim_50000008(std::uint32_t a0,") !=
               std::string::npos,
           "support: arity 2 shim has two parameters");
@@ -13012,6 +13024,118 @@ void guard_unified_stack_anchors() {
               "unified anchors call [ebp-4]: no frame image / helper");
         remember("unified anchors call through local", r.definition);
     }
+
+    // Negative (B1): an indirect call has an unknown stack effect, so the
+    // following [esp+4] must not be normalized to an EBP frame local; the
+    // call itself and the post-call access stay fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0xFF, 0xD2,
+                      0x8B, 0x44, 0x24, 0x04, 0xC9, 0xC3}),
+            facts, abi);
+        bool call_spot = false;
+        for (const ManualSpot& spot : r.spots) {
+            if (spot.ea == kEntry + 6) call_spot = true;
+        }
+        check(r.status == EmitStatus::EmittedLocalManual && call_spot,
+              "unified anchors indirect call: call edx stays manual");
+        check(has_spot_at(r, kEntry + 8, Reason::EspRelative),
+              "unified anchors indirect call: [esp+4] stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors indirect call: no frame_buf / helper");
+        remember("unified anchors indirect call", r.definition);
+    }
+
+    // Negative (B2): ESP value materialization with an un-materialized
+    // pending slot (push eax / mov ebx,esp / mov ecx,[ebx]) must fail closed;
+    // the pending value must not be read back from zeroed frame memory.
+    {
+        constexpr guest_ea kCallee = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = CleanupOwner::Callee;
+        callee.ret_imm_bytes = 4;
+        BodyStackArg arg{};
+        arg.stack_off = 0;
+        arg.width_bits = 32;
+        callee.stack_params.push_back(arg);
+        callee.stack_offsets.push_back(0);
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{kCallee, &callee, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,
+            0xB8, 0x78, 0x56, 0x34, 0x12,        // mov eax, 0x12345678
+            0x50,                                // push eax (pending, non-addr-slot)
+            0x89, 0xE3,                          // mov ebx, esp
+            0x8B, 0x0B,                          // mov ecx, [ebx]
+        };
+        append_call(code, kCallee);
+        code.insert(code.end(), {0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi, &idx);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(r, kEntry + 9, Reason::FrameRegisterRead),
+              "unified anchors pending ESP value: mov ebx,esp fails closed");
+        check(!has(r, "ebx = (rt::addr32(frame_buf") &&
+                  !has(r, "frame_buf"),
+              "unified anchors pending ESP value: no ESP anchor materialized / frame_buf");
+        remember("unified anchors pending ESP value", r.definition);
+    }
+
+    // Negative (S2): a pending-slot read after push is rejected at emission
+    // (the check pass is optimistic until the pending flow exists).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x50, 0x8B, 0x0C, 0x24, 0xC9,
+                      0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 4, Reason::EspRelative),
+              "unified anchors pending read: [esp] stays EspRelative");
+        check(!has(r, "frame_buf"),
+              "unified anchors pending read: no frame_buf");
+        remember("unified anchors pending read", r.definition);
+    }
+
+    // Negative (S6): a clobbered-ESP write shape must not keep feasible=true
+    // and enable the frame image for the indexed access.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x44, 0x8D, 0xF0, 0x89,
+                      0xC4, 0x89, 0x44, 0x24, 0x04, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::FrameIndexed),
+              "unified anchors clobbered write shape: indexed read stays FrameIndexed");
+        check(has_spot_at(r, kEntry + 9, Reason::EspRelative),
+              "unified anchors clobbered write shape: [esp+4] stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors clobbered write shape: no frame_buf / helper");
+        remember("unified anchors clobbered write shape", r.definition);
+    }
+
+    // Positive (S3): a large non-dyn frame image with frame_base anchors
+    // declares exactly one FrameScope / one frame_buf pointer, and keeps the
+    // legacy non-zero FrameScope semantics via frame_buf_ptr_uninit.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x81, 0xEC, 0x10, 0x00, 0x01,
+                      0x00, 0x8D, 0x55, 0xF0, 0x8B, 0xC4, 0x8B, 0xCD,
+                      0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "unified anchors large non-dyn frame image");
+        check(count(r.definition, "rt::FrameScope frame_scope(") == 1 &&
+                  count(r.definition, "frame_buf_ptr_uninit(") == 1,
+              "unified anchors large non-dyn frame image: single FrameScope / frame_buf_ptr_uninit");
+        check(has(r, "rt::FrameScope frame_scope(0x00010010u);") &&
+                  has(r, "frame_buf_ptr_uninit(0x00010010u)"),
+              "unified anchors large non-dyn frame image: D=0x10010");
+        check(!has(r, "alignas(16) std::uint8_t frame_buf") &&
+                  has(r, "rt::addr32(&frame_buf[0x10000])"),
+              "unified anchors large non-dyn frame image: guest frame storage");
+        check(has(r, "rt::frame_base()"),
+              "unified anchors large non-dyn frame image: frame_base anchor preserved");
+        remember("unified anchors large non-dyn frame image", r.definition);
+    }
 }
 
 // String instructions: movs/stos lower directly to rt::rdN/wrN with forward
@@ -19492,8 +19616,9 @@ void guard_esp_slot_mov_to_ebp_local() {
               "esp_slot mov [ebp-4], esp StandardEbp 3a: ESP anchor value written to the local");
     }
 
-    // 3b) Same, with a non-addr-slot pending top (push eax): the pending
-    // bridge is preserved but the ESP read itself is a legal anchor value.
+    // 3b) Negative fail-closed: the pending top is a non-addr-slot push
+    // (push eax), so ESP points at an un-materialized pending stack slot and
+    // must not be materialized as an ordinary anchor value.
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19508,13 +19633,11 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
-        check(!has_spot(res, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp-4], esp StandardEbp 3b: no frame_register_read");
-        check(res.definition.find(
-                  "rt::wr32(rt::addr32(frame_buf + 0x40) + 0xfffffffcu, "
-                  "(rt::addr32(frame_buf + 0x40) + 0xffffffc0u));") !=
-                  std::string::npos,
-              "esp_slot mov [ebp-4], esp StandardEbp 3b: push-adjusted ESP anchor written to the local");
+        check(res.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(res, kEntry + 12, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp-4], esp StandardEbp 3b: unmaterialized pending slot stays fail-closed");
+        check(res.definition.find("rt::addr32(frame_buf") == std::string::npos,
+              "esp_slot mov [ebp-4], esp StandardEbp 3b: no ESP anchor materialized");
         remember("esp_slot_mov_to_ebp_local_3b", res.definition);
     }
 

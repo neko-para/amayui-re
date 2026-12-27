@@ -2860,6 +2860,7 @@ private:
         std::int64_t delta = 0;
     };
     std::vector<StackRelation> stack_rel_before_;
+    bool stack_rel_valid_ = false;
     // Must-defined GPR mask (full 32-bit body definitions on all reachable
     // paths) before each instruction; guards tail register-input forwarding.
     std::vector<u8> gpr_def_before_;
@@ -3715,6 +3716,18 @@ void Lowerer::plan_frame_usage() {
                     // pending/reserve/alias shape bridges may claim it. Any
                     // other clobbered or dynamic ESP access vetoes the frame
                     // image so the old fail-closed path is preserved.
+                    // A clobbered/unknown or pre-frame anchor must not use a
+                    // write-shape to keep feasible=true; only the dynamic
+                    // alloca anchor (dyn_esp with a known delta) keeps the
+                    // pending-shape bridge.
+                    const StackRelation rel =
+                        i < stack_rel_before_.size()
+                            ? stack_rel_before_[i]
+                            : StackRelation{};
+                    if (rel.anchor != 3) {
+                        feasible = false;
+                        continue;
+                    }
                     u8 shape_width = 0;
                     std::size_t owner = kNpos;
                     std::int64_t push_bytes = 0;
@@ -9276,6 +9289,7 @@ bool Lowerer::std_stack_anchors_active() const {
     return in_.facts != nullptr &&
            in_.facts->frame == abi::BodyFrameKind::StandardEbp &&
            in_.facts->frame_recognized && !fuzzy_sp_aligned() &&
+           stack_rel_valid_ &&
            stack_rel_before_.size() == insns_.size();
 }
 
@@ -9322,6 +9336,7 @@ bool Lowerer::std_esp_mem_to_ebp(std::size_t index, const MemOperand& mem,
 // but never feeds the frame size D.
 void Lowerer::analyze_stack_relations() {
     stack_rel_before_.clear();
+    stack_rel_valid_ = false;
     if (in_.facts == nullptr ||
         in_.facts->frame != abi::BodyFrameKind::StandardEbp ||
         !in_.facts->frame_recognized || fuzzy_sp_aligned()) {
@@ -9408,8 +9423,13 @@ void Lowerer::analyze_stack_relations() {
             state.delta = 0;
             return state;
         }
-        if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
-            insn.branch_target) {
+        if (insn.op == Op::Call) {
+            if (insn.branch != BranchKind::Direct || !insn.branch_target) {
+                // Indirect calls (and calls without a resolved direct
+                // target) have an unknown stack effect until the indirect
+                // call ABI is proven.
+                return unknown_state();
+            }
             const guest_ea target = *insn.branch_target;
             if (target == kAllocaProbe16Ea) {
                 state.anchor = 3;
@@ -9553,8 +9573,8 @@ void Lowerer::analyze_stack_relations() {
         }
         converged = !changed;
     }
-    stack_rel_before_.assign(n, StackRelation{});
     if (!converged) return;
+    stack_rel_before_.assign(n, StackRelation{});
     for (std::size_t b = 0; b < nb; ++b) {
         if (!blocks_[b].reachable) continue;
         RelState state = block_in[b];
@@ -9567,6 +9587,7 @@ void Lowerer::analyze_stack_relations() {
             state = transfer(i, state);
         }
     }
+    stack_rel_valid_ = true;
 }
 
 // Must-defined GPR analysis over the decoded CFG: gpr_def_before_[i] is the
@@ -10153,6 +10174,11 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         // Indexed LEA computes a pointer only (width_bytes == 0) and reuses
         // the checked indexed frame offset.  Fail-closed for every form that
         // is not a clean negative-displacement GPR32 EBP index.
+        // The check pass runs before the pending flow (pending_ is empty), so
+        // it is optimistic about relation-known ESP operands; emission
+        // re-checks pending_ and rejects the instruction (EspRelative/
+        // ArgAddressTaken) instead of aliasing an un-materialized pending
+        // slot. The final output therefore never silently lowers such a case.
         if (base_esp && std_stack_anchors_active() && !index_esp &&
             !index_ebp && !is_fsgs_segment(insn.seg_override) &&
             !is_fsgs_segment(mem.segment) &&
@@ -12550,7 +12576,13 @@ ReadResult Lowerer::read_operand(const Operand& operand,
             std_stack_anchors_active()) {
             const auto idx_it = index_by_ea_.find(insn.ea);
             std::int64_t esp_delta = 0;
-            if (idx_it != index_by_ea_.end() &&
+            // Exposing the ESP address while an un-materialized pending
+            // stack slot is live would let later general memory accesses
+            // alias that C++ local with guest frame memory. Only the
+            // existing pending/EspSlot bridges may materialize such values.
+            const bool pending_blocks =
+                !pending_.empty() && !pending_.back().is_addr_slot;
+            if (!pending_blocks && idx_it != index_by_ea_.end() &&
                 std_esp_relation_known(idx_it->second, &esp_delta)) {
                 std::string base = "rt::frame_base()";
                 if (esp_delta != 0) {
@@ -23194,7 +23226,7 @@ void Lowerer::emit_body(std::string* body) {
         // The dual host-frame_buf + FrameScope(0) shape of dyn-alloca frame
         // images is unified into one guest frame storage declared once in
         // run() (FrameScope(D) + frame_buf + dyn_esp).
-        if (!uses_dyn_alloca_16_) {
+        if (!(uses_dyn_alloca_16_ && std_stack_anchors_active())) {
             const std::uint64_t buf_size =
                 frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
                                                   : frame_bytes_;
@@ -23208,7 +23240,10 @@ void Lowerer::emit_body(std::string* body) {
                 *body += kIndent + "rt::FrameScope frame_scope(" +
                          hex_u32(static_cast<u32>(buf_size)) + ");\n";
                 *body += kIndent +
-                         "std::uint8_t* const frame_buf = rt::frame_buf_ptr(" +
+                         "std::uint8_t* const frame_buf = " +
+                         (legacy_frame_buffer_mode_
+                              ? std::string("rt::frame_buf_ptr(")
+                              : std::string("rt::frame_buf_ptr_uninit(")) +
                          hex_u32(static_cast<u32>(buf_size)) + ");\n";
             }
         }
@@ -24030,7 +24065,8 @@ EmitResult Lowerer::run() {
                 body.replace(pos, kFrameBase.size(), replacement);
                 pos += replacement.size();
             }
-        } else if (uses_dyn_alloca_16_ && frame_buffer_mode_) {
+        } else if (uses_dyn_alloca_16_ && frame_buffer_mode_ &&
+                   std_stack_anchors_active()) {
             // One guest frame storage for the fixed frame image and the
             // dynamic alloca region: FrameScope(D) tops at EBP and
             // frame_buf_ptr(D) points at [EBP-D, EBP). Keep the original
@@ -24046,6 +24082,10 @@ EmitResult Lowerer::run() {
                          : std::string("rt::frame_buf_ptr_uninit(")) +
                     hex_u32(buf_bytes) + ");\n";
             text += kIndent + "std::uint32_t dyn_esp = 0;\n";
+        } else if (!uses_dyn_alloca_16_ && frame_buffer_mode_) {
+            // Large non-dyn frame image: emit_body already declared the single
+            // FrameScope(D) + frame_buf. A remaining frame_base() anchor in
+            // the body is valid (FrameScope keeps EBP == frame_base()).
         } else {
             text += kIndent + "rt::FrameScope frame_scope(" +
                     hex_u32(frame_usage.frame_bytes) + ");\n";

@@ -220,6 +220,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "}\n";
     text += "inline std::uint32_t frame_base() { return {}; }\n";
     text += "inline std::uint8_t* frame_buf_ptr(std::uint32_t) { return nullptr; }\n";
+    text += "inline std::uint8_t* frame_buf_ptr_uninit(std::uint32_t) { return nullptr; }\n";
     text += "inline std::uint32_t addr32(const void* ptr) {\n";
     text += "    (void)ptr;\n";
     text += "    return {};\n";
