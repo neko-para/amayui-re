@@ -1387,3 +1387,9 @@ GROUP	ecx_this_0050CED8	1	0	0,4	Callee	8	false	HillClimbing::CalculateThroughput
 MEMBER	ecx_this_0050CED8	0x0050CED8
 GROUP	ecx_this_0050EA3A	1	0	-	Caller	0	false	UMSSchedulerProxy::GetUnblockNotifications(void): calls 0x0050E78A(ecx)
 MEMBER	ecx_this_0050EA3A	0x0050EA3A
+GROUP	ecx_this_004EC90E	1	0	0,4	Caller	0	true	CurrentScheduler::ScheduleTask: calls 0x004FC51D(ecx)
+MEMBER	ecx_this_004EC90E	0x004EC90E
+GROUP	ecx_this_004FCA84	1	0	0	Callee	4	true	SchedulerBase::StartupNewVirtualProcessor: calls 0x004FCA38(ecx, arg0, 0)
+MEMBER	ecx_this_004FCA84	0x004FCA84
+GROUP	ecx_this_00509EC4	1	0	0	Callee	4	false	ExternalContextBase::Free: calls 0x00509D2F(ecx)
+MEMBER	ecx_this_00509EC4	0x00509EC4
