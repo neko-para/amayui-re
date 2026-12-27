@@ -16219,7 +16219,18 @@ bool Lowerer::push_is_save_like(std::size_t push_index) const {
     }
     const u8 reg = src.reg.index;
     if (reg != 3 && reg != 6 && reg != 7) return false;  // ebx/esi/edi
-    return !visible_reg_written_before(push_index, reg);
+    if (visible_reg_written_before(push_index, reg)) return false;
+    bool has_pop = false;
+    for (const DecodedInsn& other : insns_) {
+        if (other.op == Op::Pop && other.operand_count > 0 &&
+            other.operands[0].kind == OperandKind::Reg &&
+            other.operands[0].reg.cls == RegClass::Gpr32 &&
+            other.operands[0].reg.index == reg) {
+            has_pop = true;
+            break;
+        }
+    }
+    return has_pop;
 }
 
 bool Lowerer::indirect_target_ok(const DecodedInsn& insn, std::string* expr,
@@ -17423,7 +17434,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
     }
     const std::size_t arg_window = non_save_pending_count(pending);
     std::size_t effective_stack_args = arg_window;
-    if (!tail_jump && arg_window > 0) {
+    if (!tail_jump && !pending.empty()) {
         const std::size_t block_end = blocks_[block].end;
         const auto find_same_block_add_esp = [&](std::size_t call_idx,
                                                  std::size_t* words_out) -> bool {
