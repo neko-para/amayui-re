@@ -302,4 +302,56 @@ std::uint32_t guest_fn_004E73EB(std::uint32_t ecx) {
     return guest_fn_004F0F4F(ecx, 0u, 0u, 0u, 0u, 0u);
 }
 
+// Explicit fail-closed stubs for core MSVC CRT SEH/EH runtime primitives
+// (crt_eh_runtime). Any call aborts loudly with reason=seh_unimplemented.
+namespace {
+[[noreturn]] void seh_unimplemented(std::uint32_t ea, const char* name) {
+    std::fprintf(stderr, "func=0x%08X name=%s reason=seh_unimplemented\n",
+                 static_cast<unsigned>(ea), name);
+    std::fflush(stderr);
+    std::abort();
+}
+}  // namespace
+
+std::uint32_t guest_fn_00505AF0(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x00505AF0u, "__except1");
+}
+
+std::uint32_t guest_fn_004F1230() {
+    seh_unimplemented(0x004F1230u, "__SEH_prolog4");
+}
+
+std::uint32_t guest_fn_00505F40() {
+    seh_unimplemented(0x00505F40u, "__local_unwind4");
+}
+
+std::uint32_t guest_fn_004EFAF5() {
+    seh_unimplemented(0x004EFAF5u, "__EH_prolog3_catch_GS");
+}
+
+std::uint32_t guest_fn_00506935() {
+    seh_unimplemented(0x00506935u, "__local_unwind2");
+}
+
+std::uint32_t guest_fn_004EFABF() {
+    seh_unimplemented(0x004EFABFu, "__EH_prolog3_GS");
+}
+
+std::uint32_t guest_fn_004EFA89() {
+    seh_unimplemented(0x004EFA89u, "__EH_prolog3_catch");
+}
+
+std::uint32_t guest_fn_004EFA56() {
+    seh_unimplemented(0x004EFA56u, "__EH_prolog3");
+}
+
+std::uint32_t guest_fn_004EFB2E() {
+    seh_unimplemented(0x004EFB2Eu, "__EH_epilog3");
+}
+
+std::uint32_t guest_fn_004F1275() {
+    seh_unimplemented(0x004F1275u, "__SEH_epilog4");
+}
+
 }  // namespace age::generated
