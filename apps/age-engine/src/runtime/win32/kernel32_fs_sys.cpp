@@ -2203,4 +2203,32 @@ bool read_file_handle_at(ThreadCtx& thread, std::uint32_t handle,
     return true;
 }
 
+bool read_file_handle(ThreadCtx& thread, std::uint32_t handle,
+                      std::uint8_t* out, std::size_t size,
+                      std::size_t* bytes_read) {
+    if (bytes_read != nullptr) {
+        *bytes_read = 0u;
+    }
+    if (thread.process == nullptr || (size > 0u && out == nullptr)) {
+        return false;
+    }
+    const std::shared_ptr<FileState> state =
+        thread.process->handles().lookup<FileState>(handle, HandleTag::File);
+    if (!state || state->fp == nullptr || !state->readable) {
+        return false;
+    }
+    if (size == 0u) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(state->io_mutex);
+    const std::size_t got = std::fread(out, 1u, size, state->fp);
+    if (got < size && std::ferror(state->fp) != 0) {
+        return false;
+    }
+    if (bytes_read != nullptr) {
+        *bytes_read = got;
+    }
+    return true;
+}
+
 } // namespace age::runtime::win32::kernel32

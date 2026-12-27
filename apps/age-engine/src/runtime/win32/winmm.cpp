@@ -738,6 +738,29 @@ std::uint32_t mmioRead(ThreadCtx& thread, std::uint32_t hmmio,
     if (pch == 0u || cch == 0u) {
         return 0u;
     }
+    auto& memory = thread.process->memory();
+    if (stream.borrowed_file_handle != 0u) {
+        const std::size_t wanted = static_cast<std::size_t>(cch);
+        if (!guest_range_readable(thread, pch, wanted)) {
+            return 0u;
+        }
+        std::vector<std::uint8_t> buf(wanted);
+        std::size_t got = 0u;
+        if (!kernel32::read_file_handle(thread, stream.borrowed_file_handle,
+                                        buf.data(), wanted, &got)) {
+            return 0u;
+        }
+        std::size_t written = 0u;
+        while (written < got) {
+            if (!memory.wr8(pch + static_cast<std::uint32_t>(written),
+                            buf[written])) {
+                break;
+            }
+            ++written;
+        }
+        stream.pos += written;
+        return static_cast<std::uint32_t>(written);
+    }
     const std::size_t end = mmio_stream_readable_end(thread, stream);
     if (stream.pos >= end) {
         return 0u;
@@ -748,21 +771,21 @@ std::uint32_t mmioRead(ThreadCtx& thread, std::uint32_t hmmio,
     if (!guest_range_readable(thread, pch, wanted)) {
         return 0u;
     }
-    auto& memory = thread.process->memory();
-    std::size_t got = 0u;
-    while (got < wanted) {
-        std::uint8_t byte = 0u;
-        if (!mmio_stream_read(thread, stream, stream.pos + got, &byte, 1u)) {
-            break;
-        }
-        if (!memory.wr8(pch + static_cast<std::uint32_t>(got), byte)) {
-            break;
-        }
-        ++got;
+    std::vector<std::uint8_t> buf(wanted);
+    if (!mmio_stream_read(thread, stream, stream.pos, buf.data(), wanted)) {
+        return 0u;
     }
-    stream.pos += got;
+    std::size_t written = 0u;
+    while (written < wanted) {
+        if (!memory.wr8(pch + static_cast<std::uint32_t>(written),
+                        buf[written])) {
+            break;
+        }
+        ++written;
+    }
+    stream.pos += written;
     update_memory_stream_position(thread, stream);
-    return static_cast<std::uint32_t>(got);
+    return static_cast<std::uint32_t>(written);
 }
 
 std::uint32_t mmioDescend(ThreadCtx& thread, std::uint32_t hmmio,

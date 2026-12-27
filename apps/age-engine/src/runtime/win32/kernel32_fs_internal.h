@@ -31,4 +31,10 @@ bool read_file_handle_at(ThreadCtx& thread, std::uint32_t handle,
                          std::uint64_t offset, std::uint8_t* out,
                          std::size_t size, std::size_t* bytes_read);
 
+// Reads up to `size` bytes from a live readable HandleTag::File handle at
+// its current file pointer, advancing it by `*bytes_read`.
+bool read_file_handle(ThreadCtx& thread, std::uint32_t handle,
+                      std::uint8_t* out, std::size_t size,
+                      std::size_t* bytes_read);
+
 }  // namespace age::runtime::win32::kernel32
