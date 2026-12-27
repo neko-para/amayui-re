@@ -391,6 +391,22 @@ set_target_properties(age_engine_d3d9_com_guard PROPERTIES
 add_test(NAME age-engine-d3d9-com
          COMMAND $<TARGET_FILE:age_engine_d3d9_com_guard>)
 
+# Pure Win32 semantics guard: DirectDraw COM/dynamic-export surface state,
+# user32 window message / timer pump, and the winmm timer callback service
+# (synthetic guest callbacks; no generated guest body).
+add_executable(age_engine_win32_semantics_guard
+    tests/win32_semantics_guard.cpp
+)
+target_link_libraries(age_engine_win32_semantics_guard PRIVATE
+    age_engine_win32_shims
+    age_engine_runtime
+)
+set_target_properties(age_engine_win32_semantics_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME age-engine-win32-semantics
+         COMMAND $<TARGET_FILE:age_engine_win32_semantics_guard>)
+
 # Generated body partition + L0 leaf runtime guard.  Generated/ is local
 # (not tracked), so these targets exist only after scripts/regenerate.sh has
 # produced the 16 partitions (assets tier: the CTest lives inside this if()).
