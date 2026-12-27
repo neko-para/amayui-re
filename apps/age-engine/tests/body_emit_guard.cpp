@@ -13101,13 +13101,14 @@ void guard_unified_stack_anchors() {
     // and enable the frame image for the indexed access.
     {
         const EmitResult r = emit_bytes(
-            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x44, 0x8D, 0xF0, 0x89,
-                      0xC4, 0x89, 0x44, 0x24, 0x04, 0xC9, 0xC3}),
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x8D, 0xF0, 0x89, 0xC4, 0xD9, 0xE8, 0xD9, 0x5C,
+                      0x24, 0x04, 0xC9, 0xC3}),
             facts, abi);
-        check(has_spot_at(r, kEntry + 3, Reason::FrameIndexed),
+        check(has_spot_at(r, kEntry + 6, Reason::FrameIndexed),
               "unified anchors clobbered write shape: indexed read stays FrameIndexed");
-        check(has_spot_at(r, kEntry + 9, Reason::EspRelative),
-              "unified anchors clobbered write shape: [esp+4] stays EspRelative");
+        check(has_spot_at(r, kEntry + 14, Reason::EspRelative),
+              "unified anchors clobbered write shape: fstp [esp+4] stays EspRelative");
         check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
               "unified anchors clobbered write shape: no frame_buf / helper");
         remember("unified anchors clobbered write shape", r.definition);
