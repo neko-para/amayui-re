@@ -400,6 +400,7 @@ add_executable(age_engine_win32_semantics_guard
 target_link_libraries(age_engine_win32_semantics_guard PRIVATE
     age_engine_win32_shims
     age_engine_runtime
+    SDL3::SDL3
 )
 set_target_properties(age_engine_win32_semantics_guard PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

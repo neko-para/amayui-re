@@ -19,6 +19,8 @@
 #include <thread>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
 #include "runtime/address_layout.h"
 #include "runtime/com.h"
 #include "runtime/dynamic_dispatch.h"
@@ -59,6 +61,7 @@ constexpr std::uint32_t kNotFlippable = 0x88760246u;
 constexpr std::uint32_t kWndProcEa = 0x00400100u;
 constexpr std::uint32_t kTimeProcEa = 0x00400200u;
 constexpr std::uint32_t kEnumModesCbEa = 0x00400300u;
+constexpr std::uint32_t kTimerProcEa = 0x00400400u;
 
 int g_failures = 0;
 
@@ -464,6 +467,194 @@ void guard_ddraw() {
     check(call_v(process, offscreen, 0x68u, hdc) == kSOk,
           "ddraw: ReleaseDC balances GetDC");
 
+    // GetDC -> GDI TextOutA -> ReleaseDC: the bound DC rasterizes glyph
+    // coverage into the same pixels that Lock/Blt/Flip see.  OPAQUE fills the
+    // glyph cell background; TRANSPARENT blends with the current pixels.
+    const std::uint32_t text_ea = kScratch + 0x700u;
+    const std::uint32_t text_lock_desc = kScratch + 0x740u;
+    (void)process.memory().wr8(text_ea, static_cast<std::uint8_t>('A'));
+    const auto fill_surface = [&](std::uint32_t surface, std::uint32_t w,
+                                  std::uint32_t h, std::uint32_t bpp,
+                                  std::uint32_t value) -> bool {
+        for (std::uint32_t i = 0; i < 108u; ++i) {
+            (void)process.memory().wr8(text_lock_desc + i, 0u);
+        }
+        (void)process.memory().wr32(text_lock_desc, 108u);
+        if (call_v(process, surface, 0x64u, 0u, text_lock_desc, 0u, 0u) !=
+            kSOk) {
+            return false;
+        }
+        const std::uint32_t ptr = guest_u32(process, text_lock_desc + 36u);
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                if (bpp == 32u) {
+                    (void)process.memory().wr32(ptr + (y * w + x) * 4u, value);
+                } else {
+                    (void)process.memory().wr16(
+                        ptr + (y * w + x) * 2u,
+                        static_cast<std::uint16_t>(value));
+                }
+            }
+        }
+        return call_v(process, surface, 0x80u, ptr) == kSOk;
+    };
+    const auto get_surface_dc = [&](std::uint32_t surface) -> std::uint32_t {
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            (void)process.memory().wr8(hdc_out + i, 0u);
+        }
+        if (call_v(process, surface, 0x44u, hdc_out) != kSOk) return 0u;
+        return guest_u32(process, hdc_out);
+    };
+
+    // TRANSPARENT: glyph coverage blends red into the sentinel pixels and
+    // leaves the rest untouched.
+    check(fill_surface(offscreen, 64u, 64u, 32u, 0x11223344u),
+          "ddraw: fill 32bpp surface sentinel");
+    const std::uint32_t text_hdc = get_surface_dc(offscreen);
+    check(text_hdc != 0u, "ddraw: GetDC for TextOutA returns a DC");
+    check(win32::gdi32::SetBkMode(*thread, text_hdc, 1u) == 2u,
+          "ddraw: SetBkMode(TRANSPARENT) returns the old OPAQUE mode");
+    check(win32::gdi32::SetTextColor(*thread, text_hdc, 0x000000FFu) ==
+              0x00FFFFFFu,
+          "ddraw: SetTextColor returns the old white color");
+    check(win32::gdi32::TextOutA(*thread, text_hdc, 0u, 0u, text_ea, 1u) == 1u,
+          "ddraw: TextOutA on the surface-bound DC succeeds");
+    check(call_v(process, offscreen, 0x68u, text_hdc) == kSOk,
+          "ddraw: ReleaseDC after TextOutA");
+    (void)process.memory().wr32(text_lock_desc, 108u);
+    check(call_v(process, offscreen, 0x64u, 0u, text_lock_desc, 0u, 0u) ==
+              kSOk,
+          "ddraw: Lock surface to inspect TextOutA pixels");
+    {
+        const std::uint32_t ptr = guest_u32(process, text_lock_desc + 36u);
+        std::uint32_t changed = 0u;
+        std::uint32_t red_strong = 0u;
+        std::uint32_t bad = 0u;
+        for (std::uint32_t y = 0; y < 64u; ++y) {
+            for (std::uint32_t x = 0; x < 64u; ++x) {
+                const std::uint32_t p =
+                    guest_u32(process, ptr + (y * 64u + x) * 4u);
+                if (p == 0x11223344u) continue;
+                ++changed;
+                const std::uint32_t r = (p >> 16) & 0xFFu;
+                const std::uint32_t g = (p >> 8) & 0xFFu;
+                const std::uint32_t b = p & 0xFFu;
+                if (r < 0x22u || g > 0x33u || b > 0x44u) ++bad;
+                if (r >= 0x80u) ++red_strong;
+            }
+        }
+        check(changed > 0u && red_strong > 0u && bad == 0u,
+              "ddraw: TextOutA(TRANSPARENT) blends red glyph coverage into pixels");
+        check(guest_u32(process, ptr + (63u * 64u + 63u) * 4u) == 0x11223344u,
+              "ddraw: transparent TextOutA leaves untouched pixels unchanged");
+        check(call_v(process, offscreen, 0x80u, ptr) == kSOk,
+              "ddraw: Unlock after transparent TextOutA");
+    }
+
+    // OPAQUE: the glyph cell background is painted with bk_color (black), and
+    // the glyph is blended on top.
+    check(fill_surface(offscreen, 64u, 64u, 32u, 0x11223344u),
+          "ddraw: refill 32bpp surface sentinel");
+    const std::uint32_t opaque_hdc = get_surface_dc(offscreen);
+    check(opaque_hdc != 0u, "ddraw: GetDC for OPAQUE TextOutA");
+    check(win32::gdi32::SetBkMode(*thread, opaque_hdc, 2u) == 2u,
+          "ddraw: fresh surface DC defaults to OPAQUE background mode");
+    check(win32::gdi32::SetTextColor(*thread, opaque_hdc, 0x000000FFu) != 0u,
+          "ddraw: SetTextColor(red) for opaque text");
+    check(win32::gdi32::TextOutA(*thread, opaque_hdc, 2u, 3u, text_ea, 1u) ==
+              1u,
+          "ddraw: TextOutA(OPAQUE) succeeds");
+    check(call_v(process, offscreen, 0x68u, opaque_hdc) == kSOk,
+          "ddraw: ReleaseDC after opaque TextOutA");
+    (void)process.memory().wr32(text_lock_desc, 108u);
+    check(call_v(process, offscreen, 0x64u, 0u, text_lock_desc, 0u, 0u) ==
+              kSOk,
+          "ddraw: Lock surface after opaque TextOutA");
+    {
+        const std::uint32_t ptr = guest_u32(process, text_lock_desc + 36u);
+        std::uint32_t changed = 0u;
+        std::uint32_t black_bg = 0u;
+        std::uint32_t red_strong = 0u;
+        for (std::uint32_t y = 0; y < 64u; ++y) {
+            for (std::uint32_t x = 0; x < 64u; ++x) {
+                const std::uint32_t p =
+                    guest_u32(process, ptr + (y * 64u + x) * 4u);
+                if (p == 0x11223344u) continue;
+                ++changed;
+                if ((p & 0x00FFFFFFu) == 0u) ++black_bg;
+                if (((p >> 16) & 0xFFu) >= 0x80u) ++red_strong;
+            }
+        }
+        check(changed > 0u && black_bg > 0u && red_strong > 0u,
+              "ddraw: TextOutA(OPAQUE) fills the cell background and blends the glyph");
+        check(guest_u32(process, ptr) == 0x11223344u,
+              "ddraw: opaque TextOutA at (2,3) leaves pixel (0,0) untouched");
+        check(call_v(process, offscreen, 0x80u, ptr) == kSOk,
+              "ddraw: Unlock after opaque TextOutA");
+    }
+
+    // 16bpp RGB565 surface: the same DC binding packs channels through the
+    // surface masks.
+    const std::uint32_t surf16_desc = kScratch + 0x7C0u;
+    const std::uint32_t surf16_out = kScratch + 0x830u;
+    make_desc(surf16_desc, 32u, 32u, 0x00000040u);
+    (void)process.memory().wr32(surf16_desc + 4u, 7u | 0x1000u);
+    (void)process.memory().wr32(surf16_desc + 72u + 12u, 16u);
+    check(call_v(process, device, 0x18u, surf16_desc, surf16_out, 0u) == kSOk,
+          "ddraw: CreateSurface(16bpp offscreen) succeeds");
+    const std::uint32_t surf16 = guest_u32(process, surf16_out);
+    check(surf16 != 0u && fill_surface(surf16, 32u, 32u, 16u, 0x1234u),
+          "ddraw: fill 16bpp surface sentinel");
+    const std::uint32_t hdc16 = get_surface_dc(surf16);
+    check(hdc16 != 0u, "ddraw: GetDC for 16bpp surface");
+    check(win32::gdi32::SetBkMode(*thread, hdc16, 2u) == 2u &&
+              win32::gdi32::TextOutA(*thread, hdc16, 0u, 0u, text_ea, 1u) ==
+                  1u,
+          "ddraw: TextOutA on 16bpp surface DC");
+    check(call_v(process, surf16, 0x68u, hdc16) == kSOk,
+          "ddraw: ReleaseDC after 16bpp TextOutA");
+    (void)process.memory().wr32(text_lock_desc, 108u);
+    check(call_v(process, surf16, 0x64u, 0u, text_lock_desc, 0u, 0u) == kSOk,
+          "ddraw: Lock 16bpp surface after TextOutA");
+    {
+        const std::uint32_t ptr = guest_u32(process, text_lock_desc + 36u);
+        std::uint32_t changed = 0u;
+        std::uint32_t red_strong = 0u;
+        std::uint32_t black_bg = 0u;
+        for (std::uint32_t i = 0; i < 32u * 32u; ++i) {
+            const auto word = process.memory().rd16(ptr + i * 2u);
+            const std::uint32_t p = word.value_or(0x1234u);
+            if (p == 0x1234u) continue;
+            ++changed;
+            if ((p & 0xF800u) >= 0x8000u) ++red_strong;
+            if ((p & 0x7FFFu) == 0u) ++black_bg;
+        }
+        check(changed > 0u && red_strong > 0u && black_bg > 0u,
+              "ddraw: 16bpp TextOutA writes RGB565 glyph/background pixels");
+        check(call_v(process, surf16, 0x80u, ptr) == kSOk,
+              "ddraw: Unlock 16bpp surface");
+    }
+    check(call_v(process, surf16, 0x08u) == 0u &&
+              !process.com().find(surf16),
+          "ddraw: 16bpp surface release");
+
+    // Destroying a surface with an outstanding GetDC unbinds/deletes the DC;
+    // later TextOutA on that stale HDC fails instead of writing freed pixels.
+    const std::uint32_t dead_desc = kScratch + 0x860u;
+    const std::uint32_t dead_out = kScratch + 0x8E0u;
+    make_desc(dead_desc, 16u, 16u, 0x00000040u);
+    check(call_v(process, device, 0x18u, dead_desc, dead_out, 0u) == kSOk,
+          "ddraw: CreateSurface(extra) succeeds");
+    const std::uint32_t dead_surface = guest_u32(process, dead_out);
+    check(dead_surface != 0u, "ddraw: extra surface object");
+    const std::uint32_t dead_hdc = get_surface_dc(dead_surface);
+    check(dead_hdc != 0u, "ddraw: GetDC on extra surface");
+    check(call_v(process, dead_surface, 0x08u) == 0u &&
+              !process.com().find(dead_surface),
+          "ddraw: release surface with an outstanding DC");
+    check(win32::gdi32::TextOutA(*thread, dead_hdc, 0u, 0u, text_ea, 1u) == 0u,
+          "ddraw: stale surface HDC is invalid after surface release");
+
     // Flip: primary present succeeds, offscreen is not flippable.
     check(call_v(process, primary, 0x2Cu, 0u, 0u) == kSOk,
           "ddraw: Flip(primary) succeeds");
@@ -607,6 +798,49 @@ void guard_user32() {
           "user32: one-shot timer fires on the next pump");
     check(win32::user32::PeekMessageA(*thread, msg_ea, hwnd, 0u, 0u, 1u) == 0u,
           "user32: one-shot timer does not reschedule");
+
+    // lift semantics: a non-NULL lpTimerFunc is ignored (not resolved or
+    // called) and the pump still posts WM_TIMER.
+    check(win32::user32::SetTimer(*thread, hwnd, 99u, 15u, kTimerProcEa) == 99u,
+          "user32: SetTimer with non-NULL lpTimerFunc records the timer");
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    check(win32::user32::PeekMessageA(*thread, msg_ea, hwnd, 0u, 0u, 1u) == 1u &&
+              guest_u32(process, msg_ea + 4u) == 0x0113u &&
+              guest_u32(process, msg_ea + 8u) == 99u,
+          "user32: non-NULL lpTimerFunc still posts WM_TIMER (lift deviation)");
+    check(win32::user32::KillTimer(*thread, hwnd, 99u) == 1u,
+          "user32: KillTimer removes the lpTimerFunc timer");
+
+    // WaitMessage pumps non-blocking SDL host events and due timers.  Push an
+    // SDL quit event and verify it reaches the thread queue through
+    // WaitMessage alone (GetQueueStatus does not pump SDL events).
+    check(win32::user32::GetQueueStatus(*thread, 0x0008u) == 0u,
+          "user32: queue is empty before SDL_PushEvent");
+    SDL_Event quit_event{};
+    quit_event.type = SDL_EVENT_QUIT;
+    check(SDL_PushEvent(&quit_event),
+          "user32: SDL_PushEvent(QUIT) queues a host event");
+    check(win32::user32::WaitMessage(*thread) == 1u,
+          "user32: WaitMessage returns TRUE");
+    check(win32::user32::GetQueueStatus(*thread, 0x0008u) == 0x00080000u,
+          "user32: WaitMessage pumped the SDL event into the thread queue");
+    check(win32::user32::PeekMessageA(*thread, msg_ea, 0u, 0u, 0u, 1u) == 1u &&
+              guest_u32(process, msg_ea) == 0u &&
+              guest_u32(process, msg_ea + 4u) == 0x0012u,
+          "user32: WaitMessage-pumped SDL quit becomes WM_QUIT");
+    check(win32::user32::SetTimer(*thread, hwnd, 66u, 15u, 0u) == 66u,
+          "user32: SetTimer for WaitMessage timer observation");
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    check(win32::user32::WaitMessage(*thread) == 1u,
+          "user32: WaitMessage returns TRUE with a due timer");
+    check((win32::user32::GetQueueStatus(*thread, 0x0010u) & 0x00100000u) != 0u,
+          "user32: WaitMessage pumped the due timer into the queue");
+    check(win32::user32::PeekMessageA(*thread, msg_ea, hwnd, 0u, 0u, 1u) == 1u &&
+              guest_u32(process, msg_ea + 4u) == 0x0113u &&
+              guest_u32(process, msg_ea + 8u) == 66u,
+          "user32: WaitMessage-pumped timer is WM_TIMER(hwnd,id)");
+    check(win32::user32::KillTimer(*thread, hwnd, 66u) == 1u,
+          "user32: KillTimer removes the WaitMessage timer");
 
     // DestroyWindow sends WM_DESTROY before removing the window.
     g_wnd_events.clear();
