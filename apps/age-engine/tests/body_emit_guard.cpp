@@ -878,7 +878,7 @@ void guard_static_shift_flags() {
         check(r.definition.find("rt::rd8(eax)") != std::string::npos &&
                   r.definition.find("& 0x000000ffu") != std::string::npos,
               "static shift shl8 mem jnz: 8-bit shift lowers");
-        check(r.definition.find("if (!(t0 == 0x00000000u)) {") !=
+        check(r.definition.find("if (!((t0 == 0x00000000u))) {") !=
                   std::string::npos,
               "static shift shl8 mem jnz: jnz condition comes from shl result");
         remember("static shift shl8 mem jnz", r.definition);
@@ -5574,23 +5574,25 @@ void guard_s2c_indirect_calls() {
     }
 
     // 10) save-like pending (saved EBX/ESI/EDI pushed before any explicit
-    // write) is manual_ambiguous; an explicit write beforehand clears it.
+    // write, with a matching pop) is not counted as a stack argument; an
+    // explicit write beforehand clears save-like status.
     {
         const struct {
             unsigned push_op;
+            unsigned pop_op;
             const char* reg;
             unsigned mov_op;
         } saves[] = {
-            {0x53u, "ebx", 0xBBu},
-            {0x56u, "esi", 0xBEu},
-            {0x57u, "edi", 0xBFu},
+            {0x53u, 0x5Bu, "ebx", 0xBBu},
+            {0x56u, 0x5Eu, "esi", 0xBEu},
+            {0x57u, 0x5Fu, "edi", 0xBFu},
         };
         for (const auto& save : saves) {
             const std::string label =
                 std::string("s2c indirect save-like ") + save.reg;
             const EmitResult r = emit_bytes(
                 bytes_of({save.push_op, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
-                          0xC3}),
+                          save.pop_op, 0xC3}),
                 frameless, abi);
             check(has(r, "rt::resolve_fn<"),
                   label + ": live call");
