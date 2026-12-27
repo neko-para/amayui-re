@@ -20143,22 +20143,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                                code, true);
             return;
         }
-        if (resolution_st0_inputs(*gate.target.abi) != 0) {
-            const std::string detail =
-                "tail call to callee with hidden st0 argument is unsupported";
-            IncompatibleCall record;
-            record.site_ea = insn.ea;
-            record.target_ea = target.target_ea;
-            record.tail = true;
-            record.mnemonic = insn.mnemonic;
-            record.form = instruction_form(insn);
-            record.reason = Reason::CalleeAbiUnsupported;
-            record.detail = detail;
-            result_.incompatible.push_back(record);
-            handle_manual_call(index, Reason::CalleeAbiUnsupported, detail,
-                               code, true);
-            return;
-        }
+        const u8 st0_in = resolution_st0_inputs(*gate.target.abi);
         std::vector<std::string> args;
         std::string va_setup;
         if (entry_fill) {
@@ -20179,11 +20164,36 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
         for (const std::string& arg : args) {
             if (arg.empty()) ready = false;
         }
+        if (ready && st0_in != 0 &&
+            cur_x87_depth_ < static_cast<int>(st0_in)) {
+            const std::string detail =
+                cur_x87_depth_ < 0
+                    ? "x87 stack height not statically determined for st0 "
+                      "tail call argument"
+                    : "x87 stack height out of range for st0 tail call "
+                      "argument";
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target.target_ea;
+            record.tail = true;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = Reason::FpOrVector;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, Reason::FpOrVector, detail, code, true);
+            return;
+        }
         if (ready) {
             std::string arg_text;
             for (const std::string& arg : args) {
                 if (!arg_text.empty()) arg_text += ", ";
                 arg_text += arg;
+            }
+            for (u8 j = 0; j < st0_in; ++j) {
+                if (!arg_text.empty()) arg_text += ", ";
+                arg_text += "fp" +
+                            std::to_string(cur_x87_depth_ - st0_in + j);
             }
             if (!va_setup.empty()) code += va_setup;
             code += kIndent + "return guest_fn_" +
