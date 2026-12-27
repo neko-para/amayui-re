@@ -10,19 +10,19 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x00405783	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00406798	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004067B5	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x004067D1	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
+0x004067D1	1	0	0	0	0	0	1	sub_406730 edi+0xaa514 vt+0x04 __thiscall retn 4
 0x004067EA	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00406930	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00406949	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004069A1	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004069BA	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004069D3	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406A33	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406A4A	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406A61	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406A78	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406A8F	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x00406AA6	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
+0x00406A33	1	0	0	0	0	0	1	sub_406730 edi+0xaa514 vt+0x04 __thiscall retn 4
+0x00406A4A	1	0	0	0	0	0	2	sub_406730 edi+0xaa514 vt+0x04 __thiscall
+0x00406A61	1	0	0	0	0	0	2	sub_406730 edi+0xaa514 vt+0x04 __thiscall
+0x00406A78	1	0	0	0	0	0	2	sub_406730 edi+0xaa514 vt+0x04 __thiscall
+0x00406A8F	1	0	0	0	0	0	2	sub_406730 edi+0xaa514 vt+0x04 __thiscall
+0x00406AA6	1	0	0	0	0	0	2	sub_406730 edi+0xaa514 vt+0x04 __thiscall
 0x00406ACB	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00406B12	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x00406D1A	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
