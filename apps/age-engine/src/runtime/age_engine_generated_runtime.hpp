@@ -153,6 +153,32 @@ inline std::uint8_t* frame_buf_ptr(std::uint32_t frame_bytes) {
     return ptr;
 }
 
+// Same guest-frame pointer as frame_buf_ptr(), but leaves the frame bytes
+// untouched. A function whose fixed locals originally lived in a non-zeroed
+// FrameScope keeps that uninitialized semantics after the frame image is
+// unified onto a single storage.
+inline std::uint8_t* frame_buf_ptr_uninit(std::uint32_t frame_bytes) {
+    ::age::runtime::ThreadCtx* thread = ::age::runtime::try_current_thread();
+    if (thread == nullptr || thread->frame_base == 0) {
+        detail::generated_runtime_abort(
+            "frame_buf_ptr_uninit() without an active FrameScope");
+    }
+    if (frame_bytes > thread->frame_base) {
+        detail::generated_runtime_abort("frame_buf_ptr_uninit() underflow");
+    }
+    const std::uint32_t guest_addr = thread->frame_base - frame_bytes;
+    if (guest_addr < thread->frame_stack_base) {
+        detail::generated_runtime_abort(
+            "frame_buf_ptr_uninit() below frame_stack_base");
+    }
+    std::uint8_t* const base = ::age::runtime::current_process().memory().base();
+    if (base == nullptr) {
+        detail::generated_runtime_abort(
+            "frame_buf_ptr_uninit() without guest arena");
+    }
+    return base + guest_addr;
+}
+
 inline std::uint32_t addr32(const void* ptr) noexcept {
     // Prevent optimizing compilers (e.g. clang-cl -O2) from assuming ptr never
     // aliases memory().base() and dead-store-eliminating prior writes to *ptr

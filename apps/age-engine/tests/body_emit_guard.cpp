@@ -3496,9 +3496,10 @@ void guard_frame_checks() {
     BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
     const EmitResult esp_read = emit_bytes(
         bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC4, 0xC9, 0xC3}), std_facts, none);
-    check(esp_read.status == EmitStatus::EmittedLocalManual &&
-              has_spot(esp_read, Reason::FrameRegisterRead),
-          "esp value read: local manual frame_register_read");
+    require_no_manual(esp_read, "esp value read (StandardEbp relation known)");
+    check(esp_read.definition.find("eax = rt::addr32(frame_buf + 0x10);") !=
+              std::string::npos,
+          "esp value read: relation-known ESP anchor value emitted");
     remember("frameless access", ebp_read.definition);
     remember("frame read", frame_read.definition);
     remember("esp read", esp_read.definition);
@@ -10817,8 +10818,9 @@ void guard_frame_register_saved_esp_store() {
         remember("frame reg saved-esp store indexed positive", r.definition);
     }
 
-    // Negative 1a: the same store in a StandardEbp frame (prologue is
-    // recognized, so the only frame violation is the ESP read at the store).
+    // Positive 1a: the same store in a StandardEbp frame now lowers: the
+    // prologue + sub esp,0x10 give a known ESP = EBP-0x10 relation (unified
+    // stack anchors), so the ESP value store is a normal frame local write.
     {
         const std::vector<u8> code = bytes_of({
             0x55,              // push ebp
@@ -10829,11 +10831,15 @@ void guard_frame_register_saved_esp_store() {
             0xC3,              // ret
         });
         const EmitResult r = emit_bytes(code, standard, abi);
-        check(r.status == EmitStatus::EmittedLocalManual &&
-                  has_spot(r, Reason::FrameRegisterRead),
-              "frame reg saved-esp store: StandardEbp stays FrameRegisterRead");
-        check(r.definition.find(hex_ea(kEntry + 6)) != std::string::npos,
-              "frame reg saved-esp store: StandardEbp points at the store");
+        require_no_manual(r,
+                          "frame reg saved-esp store: StandardEbp anchor store");
+        check(!has_spot(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: StandardEbp no frame_register_read");
+        check(r.definition.find(
+                  "rt::wr32(rt::addr32(frame_buf + 0x10) + 0xfffffff0u, "
+                  "(rt::addr32(frame_buf + 0x10) + 0xfffffff0u));") !=
+                  std::string::npos,
+              "frame reg saved-esp store: StandardEbp ESP value store emitted");
         remember("frame reg saved-esp store standard", r.definition);
     }
 
@@ -12049,7 +12055,8 @@ void guard_frame_buffer_layout() {
 // Dynamic indexed [ebp + index*scale + disp] frame accesses share the
 // contiguous frame_buf with fixed [ebp-d] accesses and compute their offset
 // through the runtime-checked rt::frame_indexed_offset helper.  Malformed
-// forms (disp>=0, frameless, non-clean, index=EBP, FS/GS) remain fail-closed.
+// forms (disp>=0, frameless, index=EBP, FS/GS) remain fail-closed; a bare
+// EBP read is a legal anchor value under the unified stack model.
 void guard_frame_indexed_buffer() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
     const BodyAbiResolution abi = make_abi();
@@ -12208,15 +12215,22 @@ void guard_frame_indexed_buffer() {
         remember("frame indexed frameless manual", r.definition);
     }
     {
+        // A bare EBP read is a legal anchor value under the unified stack
+        // model; together with the indexed access it shares the frame_buf.
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xE8,
                       0x8B, 0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
             facts, abi);
-        check(has_spot_at(r, kEntry + 8, Reason::FrameIndexed),
-              "frame indexed non-clean: stays FrameIndexed");
-        check(!has(r, "FrameScope") && !has(r, "frame_indexed_offset"),
-              "frame indexed non-clean: no frame_buf / helper");
-        remember("frame indexed non-clean manual", r.definition);
+        require_no_manual(r, "frame indexed bare EBP anchor");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed bare EBP anchor: frame_buf declaration");
+        check(has(r, "rt::frame_rd32(frame_buf, rt::frame_indexed_offset("),
+              "frame indexed bare EBP anchor: indexed read uses helper");
+        check(has(r, "eax = rt::addr32(frame_buf + 0x20);"),
+              "frame indexed bare EBP anchor: EBP value is the buffer top");
+        check(!has_spot(r, Reason::FrameIndexed),
+              "frame indexed bare EBP anchor: no FrameIndexed spot");
+        remember("frame indexed bare EBP anchor", r.definition);
     }
     {
         const EmitResult r = emit_bytes(
@@ -12497,8 +12511,10 @@ void guard_frame_lea_lowering() {
 // rt::addr32(&frame_buf[rt::frame_indexed_offset(D, idx, disp, scale, 0)]).
 // The width-0 argument marks a pointer-only computation.  Every indexed LEA
 // whose form is not a clean negative-displacement GPR32 base=EBP access stays
-// ArgAddressTaken fail-closed: disp>=0, index=EBP, ESP base, FS/GS, non-clean
-// frames and frameless bodies never enter the frame_buf path.
+// ArgAddressTaken fail-closed: disp>=0, index=EBP, FS/GS, empty frames and
+// frameless bodies never enter the frame_buf path. A relation-known ESP base
+// is normalized to the same EBP coordinate instead of being rejected by
+// register identity.
 void guard_frame_indexed_lea() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
     const BodyAbiResolution abi = make_abi();
@@ -12593,17 +12609,24 @@ void guard_frame_indexed_lea() {
               "frame indexed lea index=ebp: no frame_buf / helper");
         remember("frame indexed lea index=ebp manual", r.definition);
     }
-    // ESP as the base register stays ArgAddressTaken.
+    // ESP base with a known relation normalizes to the same EBP coordinate
+    // and uses the runtime-checked indexed offset; the old ESP-base rejection
+    // was a register-identity proxy, not a region proof.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
                       0x8C, 0xFC, 0xC9, 0xC3}),
             facts, abi);
-        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
-              "frame indexed lea esp base: stays ArgAddressTaken");
-        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
-              "frame indexed lea esp base: no frame_buf / helper");
-        remember("frame indexed lea esp base manual", r.definition);
+        require_no_manual(r, "frame indexed lea esp base");
+        check(has(r,
+                  "eax = rt::addr32(&frame_buf["
+                  "rt::frame_indexed_offset(0x00000020u, ecx, "
+                  "static_cast<std::int32_t>(0xffffffdcu), 0x00000004u, "
+                  "0x00000000u)]);"),
+              "frame indexed lea esp base: ESP EBP-0x20 normalized indexed LEA");
+        check(!has_spot(r, Reason::ArgAddressTaken),
+              "frame indexed lea esp base: no ArgAddressTaken spot");
+        remember("frame indexed lea esp base lowered", r.definition);
     }
     // Stack-neutral alignment NOP `lea esp, [esp+0]` (8D 64 24 00) must not
     // disable frame_buffer_mode_ or reject indexed [ebp+idx-disp] accesses.
@@ -12641,17 +12664,23 @@ void guard_frame_indexed_lea() {
               "frame indexed lea " + seg + ": no frame_buf / helper");
         remember("frame indexed lea " + seg + " manual", r.definition);
     }
-    // A bare EBP read makes the frame non-clean: indexed LEA stays fail-closed.
+    // A bare EBP read is a legal anchor value and no longer vetoes the frame
+    // image; the indexed LEA shares the buffer with the anchor.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xE8,
                       0x8D, 0x44, 0x8D, 0xF0, 0xC9, 0xC3}),
             facts, abi);
-        check(has_spot_at(r, kEntry + 8, Reason::ArgAddressTaken),
-              "frame indexed lea non-clean: stays ArgAddressTaken");
-        check(!has(r, "FrameScope") && !has(r, "frame_indexed_offset"),
-              "frame indexed lea non-clean: no frame_buf / helper");
-        remember("frame indexed lea non-clean manual", r.definition);
+        require_no_manual(r, "frame indexed lea bare EBP anchor");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame indexed lea bare EBP anchor: frame_buf declaration");
+        check(has(r, "eax = rt::addr32(frame_buf + 0x20);"),
+              "frame indexed lea bare EBP anchor: EBP value is buffer top");
+        check(has(r, "rt::frame_indexed_offset(0x00000020u, ecx, "
+                     "static_cast<std::int32_t>(0xfffffff0u), 0x00000004u, "
+                     "0x00000000u)"),
+              "frame indexed lea bare EBP anchor: indexed LEA uses helper");
+        remember("frame indexed lea bare EBP anchor", r.definition);
     }
     // Frameless body: no frame exists to map the indexed LEA onto.
     {
@@ -12664,6 +12693,324 @@ void guard_frame_indexed_lea() {
         check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
               "frame indexed lea frameless: no frame_buf / helper");
         remember("frame indexed lea frameless manual", r.definition);
+    }
+}
+
+// Unified StandardEbp stack anchors: ESP and EBP are both relation-decorated
+// frame addresses. Relation-known ESP-relative operands share the EBP frame
+// coordinate (FrameLocal/FrameIndexed/StackParam); truly unknown/clobbered
+// ESP, stack-register indices, cross-region widths, segment overrides,
+// pending address-taking, dynamic-alloca non-pending accesses and
+// call-through-local stay fail-closed. Static __alloca_probe allocation is
+// part of the relation but never feeds the frame size D.
+void guard_unified_stack_anchors() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const auto count = [](const std::string& s, const std::string& needle) {
+        std::size_t n = 0;
+        std::size_t pos = 0;
+        while ((pos = s.find(needle, pos)) != std::string::npos) {
+            ++n;
+            pos += needle.size();
+        }
+        return n;
+    };
+    const auto append_call = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+
+    // Positive A (sub_4DA000 shape): StandardEbp + prologue frame +
+    // __alloca_probe_16 + indexed [ebp+ecx*4-0x20] fstp/fld/lea + an ESP call
+    // argument write reserved with `sub esp,8; fstp qword [esp]; call f(2)`.
+    // One FrameScope(D), one frame_buf pointer and one dyn_esp declaration;
+    // fixed locals and indexed accesses share that buffer.
+    {
+        constexpr guest_ea kCallee = 0x00401100u;
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = CleanupOwner::Caller;
+        callee.ret_imm_bytes = 0;
+        for (u32 k = 0; k < 2; ++k) {
+            BodyStackArg arg{};
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            callee.stack_params.push_back(arg);
+            callee.stack_offsets.push_back(k * 4u);
+        }
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{kCallee, &callee, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,                    // sub esp, 0x20
+            0xB8, 0x10, 0x00, 0x00, 0x00,        // mov eax, 0x10
+        };
+        append_call(code, 0x004EEB20u);          // __alloca_probe_16
+        code.insert(code.end(), {
+            0xD9, 0xE8,                          // fld1
+            0xD9, 0x5C, 0x8D, 0xE0,              // fstp dword [ebp+ecx*4-0x20]
+            0xD9, 0x44, 0x8D, 0xE0,              // fld dword [ebp+ecx*4-0x20]
+            0xDD, 0xD8,                          // fstp st(0)
+            0x8D, 0x54, 0x8D, 0xE0,              // lea edx, [ebp+ecx*4-0x20]
+            0x83, 0xEC, 0x08,                    // sub esp, 8
+            0xD9, 0xE8,                          // fld1
+            0xDD, 0x1C, 0x24,                    // fstp qword [esp]
+        });
+        append_call(code, kCallee);
+        code.insert(code.end(), {0x83, 0xC4, 0x08, 0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi, &idx);
+        require_no_manual(r, "unified anchors sub_4DA000 shape");
+        check(has(r, "rt::FrameScope frame_scope(0x00000030u);") &&
+                  has(r, "rt::frame_buf_ptr_uninit(0x00000030u)"),
+              "unified anchors sub_4DA000 shape: one FrameScope(D) + uninitialized frame_buf");
+        check(count(r.definition, "rt::FrameScope frame_scope(") == 1 &&
+                  count(r.definition, "frame_buf_ptr") == 1 &&
+                  count(r.definition,
+                        "std::uint32_t dyn_esp = 0;") == 1 &&
+                  count(r.definition, "frame_scope.alloca_16(") == 1,
+              "unified anchors sub_4DA000 shape: unique frame storage and dyn_esp");
+        check(!has(r, "alignas(16) std::uint8_t frame_buf") &&
+                  !has(r, "MANUAL @"),
+              "unified anchors sub_4DA000 shape: no host frame_buf / manual spot");
+        check(has(r, "rt::frame_indexed_offset(0x00000030u, ecx, "
+                     "static_cast<std::int32_t>(0xffffffe0u), 0x00000004u, "
+                     "0x00000000u)"),
+              "unified anchors sub_4DA000 shape: indexed LEA uses checked offset");
+        check(has(r, "rt::frame_rd32(frame_buf, "
+                     "rt::frame_indexed_offset(0x00000030u, ecx, "
+                     "static_cast<std::int32_t>(0xffffffe0u), 0x00000004u, "
+                     "0x00000004u))"),
+              "unified anchors sub_4DA000 shape: indexed fld uses checked offset");
+        remember("unified anchors sub_4DA000 shape", r.definition);
+    }
+
+    // Positive B: [ebp-0x10] and the relation-known ESP coordinate ESP+0x10
+    // (ESP = EBP-0x20) resolve to the same frame_buf byte.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0x45,
+                      0xF0, 0x8D, 0x55, 0xF0, 0x8B, 0x44, 0x24, 0x10,
+                      0x8B, 0x4D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "unified anchors ebp/esp same coordinate");
+        check(has(r, "rt::frame_wr32(frame_buf, 0x10, eax);") &&
+                  has(r, "edx = rt::addr32(&frame_buf[0x10]);"),
+              "unified anchors ebp/esp same coordinate: write/LEA share offset");
+        check(count(r.definition, "rt::frame_rd32(frame_buf, 0x10)") == 2,
+              "unified anchors ebp/esp same coordinate: both reads share offset");
+        check(!has(r, "rt::frame_base()") && !has(r, "esp"),
+              "unified anchors ebp/esp same coordinate: no frame_base / esp text");
+        remember("unified anchors ebp/esp same coordinate", r.definition);
+    }
+
+    // Positive C: framed ESP access into the declared argument region maps to
+    // the same StackParam as the EBP argument access.
+    {
+        const BodyAbiResolution stack_abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8B, 0x44,
+                      0x24, 0x28, 0x8D, 0x4C, 0x24, 0x28, 0xC9, 0xC3}),
+            facts, stack_abi);
+        require_no_manual(r, "unified anchors framed esp stack arg");
+        check(has(r, "eax = arg0;") && has(r, "ecx = rt::addr32(&arg0);"),
+              "unified anchors framed esp stack arg: maps to arg0");
+        check(!has_spot(r, Reason::EspRelative) &&
+                  !has_spot(r, Reason::FrameSlotUnknown),
+              "unified anchors framed esp stack arg: no esp_relative/frame_slot_unknown");
+        remember("unified anchors framed esp stack arg", r.definition);
+    }
+
+    // Positive D: static __alloca_probe contributes to the ESP relation but
+    // not to D; the post-probe [esp+4] lands at EBP-0xC.
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,
+            0xB8, 0x00, 0x01, 0x00, 0x00,        // mov eax, 0x100
+        };
+        append_call(code, 0x004E7480u);          // __alloca_probe
+        code.insert(code.end(), {0x8D, 0x45, 0xF0, 0xC9, 0xC3});
+        const EmitResult d = emit_bytes(code, facts, abi);
+        require_no_manual(d, "unified anchors probe not in D");
+        check(has(d, "alignas(16) std::uint8_t frame_buf[0x10] = {};") &&
+                  !has(d, "frame_buf[0x110]") &&
+                  !has(d, "FrameScope"),
+              "unified anchors probe not in D: D stays 0x10 (probe 0x100 excluded)");
+        check(has(d, "rt::addr32(&frame_buf[0x0])"),
+              "unified anchors probe not in D: fixed LEA maps to frame_buf");
+        remember("unified anchors probe not in D", d.definition);
+    }
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,
+            0xB8, 0x10, 0x00, 0x00, 0x00,        // mov eax, 0x10
+        };
+        append_call(code, 0x004E7480u);          // __alloca_probe
+        code.insert(code.end(), {0x8B, 0x44, 0x24, 0x04, 0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi);
+        require_no_manual(r, "unified anchors static probe esp coordinate");
+        check(has(r, "rt::rd32(rt::addr32(frame_buf + 0x10) + 0xfffffff4u)") &&
+                  has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};"),
+              "unified anchors static probe esp coordinate: [esp+4] == EBP-0xC");
+        remember("unified anchors static probe esp coordinate", r.definition);
+    }
+
+    // Negative: an unknown/clobbered ESP read stays fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x89, 0xC4, 0x8B, 0x44, 0x24,
+                      0x08, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 5, Reason::EspRelative),
+              "unified anchors clobbered esp: [esp+8] stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors clobbered esp: no frame_buf / helper");
+        remember("unified anchors clobbered esp", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x89, 0xC4, 0x8B, 0x44, 0x8C,
+                      0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 5, Reason::EspRelative),
+              "unified anchors clobbered esp indexed: [esp+ecx*4-0x10] stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors clobbered esp indexed: no frame_buf / helper");
+        remember("unified anchors clobbered esp indexed", r.definition);
+    }
+
+    // Negative: a direct call with unknown stack effect makes the following
+    // non-pending [esp+8] fail closed.
+    {
+        std::vector<u8> code = {0x55, 0x89, 0xE5};
+        append_call(code, 0x00401100u);
+        code.insert(code.end(), {0x8B, 0x44, 0x24, 0x08, 0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi);
+        check(has_spot_at(r, kEntry + 8, Reason::EspRelative),
+              "unified anchors unknown call effect: [esp+8] stays EspRelative");
+        check(!has(r, "frame_buf"),
+              "unified anchors unknown call effect: no frame_buf");
+        remember("unified anchors unknown call effect", r.definition);
+    }
+
+    // Negative: anchor registers used as an index ([esp+ebp*4], [eax+ebp*4]).
+    {
+        const EmitResult esp_idx = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x04, 0xAC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(esp_idx, kEntry + 3, Reason::EspRelative),
+              "unified anchors esp+ebp*4: stays EspRelative");
+        check(!has(esp_idx, "frame_buf") &&
+                  !has(esp_idx, "frame_indexed_offset"),
+              "unified anchors esp+ebp*4: no frame_buf / helper");
+        remember("unified anchors eax esp index", esp_idx.definition);
+        const EmitResult ebp_idx = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x04, 0xA8, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(ebp_idx, kEntry + 3, Reason::FrameIndexed),
+              "unified anchors eax+ebp*4: stays FrameIndexed");
+        check(!has(ebp_idx, "frame_buf") &&
+                  !has(ebp_idx, "frame_indexed_offset"),
+              "unified anchors eax+ebp*4: no frame_buf / helper");
+        remember("unified anchors eax ebp index", ebp_idx.definition);
+    }
+
+    // Negative: a dword at [ESP-2] crosses EBP (width > d) and the frame
+    // region; an FS-prefixed ESP stack access keeps segment semantics.
+    {
+        const EmitResult cross = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x8B, 0x44,
+                      0x24, 0x0E, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(cross, kEntry + 6, Reason::FrameSlotUnknown),
+              "unified anchors cross-EBP ESP dword: FrameSlotUnknown");
+        check(!has(cross, "frame_buf"),
+              "unified anchors cross-EBP ESP dword: no frame_buf");
+        remember("unified anchors cross-EBP ESP dword", cross.definition);
+    }
+    for (const unsigned prefix : {0x64u, 0x65u}) {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, prefix, 0x8B,
+                      0x44, 0x24, 0x04, 0xC9, 0xC3}),
+            facts, abi);
+        const std::string seg = prefix == 0x64u ? "fs" : "gs";
+        check(has_spot_at(r, kEntry + 6, Reason::EspRelative),
+              "unified anchors " + seg + " esp: stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "rt::" + seg + "_"),
+              "unified anchors " + seg + " esp: no frame_buf / segment helper");
+        remember("unified anchors " + seg + " esp manual", r.definition);
+    }
+
+    // Negative: an un-materialized pending push slot may not be addressed by
+    // LEA (taking its address must stay fail-closed).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x50, 0x8D, 0x0C, 0x24, 0xC9,
+                      0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 4, Reason::ArgAddressTaken),
+              "unified anchors pending LEA: ArgAddressTaken");
+        check(!has(r, "rt::addr32(&frame_buf[") &&
+                  !has(r, "frame_indexed_offset"),
+              "unified anchors pending LEA: no frame address emitted");
+        remember("unified anchors pending LEA", r.definition);
+    }
+
+    // Negative: after __alloca_probe_16 a non-pending [esp+4] read is
+    // dynamic and stays fail-closed.
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,
+            0xB8, 0x20, 0x00, 0x00, 0x00,        // mov eax, 0x20
+        };
+        append_call(code, 0x004EEB20u);          // __alloca_probe_16
+        code.insert(code.end(), {0x8B, 0x44, 0x24, 0x04, 0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi);
+        check(has_spot_at(r, kEntry + 13, Reason::EspRelative),
+              "unified anchors dyn non-pending esp read: EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors dyn non-pending esp read: no frame_buf / helper");
+        remember("unified anchors dyn non-pending esp read", r.definition);
+    }
+
+    // Negative: an indexed LEA on an empty (D=0) frame stays fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x44, 0x8C, 0xFC, 0xC9,
+                      0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::ArgAddressTaken),
+              "unified anchors empty frame indexed LEA: ArgAddressTaken");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors empty frame indexed LEA: no frame_buf / helper");
+        remember("unified anchors empty frame indexed LEA", r.definition);
+    }
+
+    // Negative: `call [ebp-d]` still vetoes the frame image (the indexed LEA
+    // that would otherwise lower stays ArgAddressTaken) and the indirect call
+    // through a local stays fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0x8D, 0xF0, 0xFF, 0x55, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "unified anchors call [ebp-4]: indexed LEA stays ArgAddressTaken");
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  !r.spots.empty() &&
+                  !has(r, "frame_indexed_offset"),
+              "unified anchors call [ebp-4]: no frame image / helper");
+        remember("unified anchors call through local", r.definition);
     }
 }
 
@@ -19123,7 +19470,8 @@ void guard_esp_slot_mov_to_ebp_local() {
         remember("esp_slot_mov_to_ebp_local_495610", res.definition);
     }
 
-    // 3a) Negative fail-closed: no active EspSlot -> frame_register_read
+    // 3a) StandardEbp with a known ESP = EBP-0x20 relation: the ESP value
+    // store is a frame local write (no EspSlot is required any more).
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19134,11 +19482,18 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
-        check(has_spot(res, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp-4], esp fail-closed: no active EspSlot keeps frame_register_read");
+        require_no_manual(res, "esp_slot mov [ebp-4], esp StandardEbp 3a");
+        check(!has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp-4], esp StandardEbp 3a: no frame_register_read");
+        check(res.definition.find(
+                  "rt::wr32(rt::addr32(frame_buf + 0x20) + 0xfffffffcu, "
+                  "(rt::addr32(frame_buf + 0x20) + 0xffffffe0u));") !=
+                  std::string::npos,
+              "esp_slot mov [ebp-4], esp StandardEbp 3a: ESP anchor value written to the local");
     }
 
-    // 3b) Negative fail-closed: non-addr-slot pending top (push eax) -> frame_register_read
+    // 3b) Same, with a non-addr-slot pending top (push eax): the pending
+    // bridge is preserved but the ESP read itself is a legal anchor value.
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19153,11 +19508,18 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
-        check(has_spot(res, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp-4], esp fail-closed: push on top keeps frame_register_read");
+        check(!has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp-4], esp StandardEbp 3b: no frame_register_read");
+        check(res.definition.find(
+                  "rt::wr32(rt::addr32(frame_buf + 0x40) + 0xfffffffcu, "
+                  "(rt::addr32(frame_buf + 0x40) + 0xffffffc0u));") !=
+                  std::string::npos,
+              "esp_slot mov [ebp-4], esp StandardEbp 3b: push-adjusted ESP anchor written to the local");
+        remember("esp_slot_mov_to_ebp_local_3b", res.definition);
     }
 
-    // 3c) Negative fail-closed (conservative disp < 0): mov [ebp+0Ch], esp stays frame_register_read
+    // 3c) Positive: `mov [ebp+0Ch], esp` is a normal StackParam write of the
+    // relation-known ESP anchor value.
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19180,8 +19542,13 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
-        check(has_spot(res, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp+0Ch], esp fail-closed: positive disp keeps frame_register_read");
+        require_no_manual(res, "esp_slot mov [ebp+0Ch], esp StandardEbp 3c");
+        check(!has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: no frame_register_read");
+        check(res.definition.find(
+                  "arg1 = (rt::addr32(frame_buf + 0x60) + 0xffffffc4u);") !=
+                  std::string::npos,
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: ESP anchor written to StackParam arg1");
     }
 }
 
@@ -19937,6 +20304,7 @@ int main() {
     guard_local_promotion();
     guard_frame_lea_lowering();
     guard_frame_indexed_lea();
+    guard_unified_stack_anchors();
     guard_string_ops();
     guard_manual_trap_emission();
     guard_int3_terminal_trap();

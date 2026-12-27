@@ -2505,6 +2505,12 @@ private:
                                      const std::string& value) const;
     TargetInfo resolve_target(guest_ea target) const;
     void analyze_esp_depth();
+    void analyze_stack_relations();
+    bool std_stack_anchors_active() const;
+    bool std_esp_relation_known(std::size_t index,
+                                std::int64_t* ebp_delta) const;
+    bool std_esp_mem_to_ebp(std::size_t index, const MemOperand& mem,
+                            std::int32_t* ebp_disp) const;
     void analyze_gpr_definitions();
     void analyze_call_target_definitions();
     bool classify_esp_stack_arg(const DecodedInsn& insn, const MemOperand& mem,
@@ -2846,6 +2852,14 @@ private:
     std::unordered_map<std::size_t, std::vector<CallEspSlotFeed>> call_esp_slot_feed_;
     std::vector<bool> esp_delta_known_;
     bool esp_depth_active_ = false;
+    // Unified StandardEbp stack anchor relation (ESP = EBP + delta / dyn_esp
+    // + delta / unknown) before each instruction. Independent of the legacy
+    // esp_delta_* fields, which stay untouched.
+    struct StackRelation {
+        u8 anchor = 0;  // 0 unknown, 1 EBP frame base, 2 entry ESP, 3 dyn_esp
+        std::int64_t delta = 0;
+    };
+    std::vector<StackRelation> stack_rel_before_;
     // Must-defined GPR mask (full 32-bit body definitions on all reachable
     // paths) before each instruction; guards tail register-input forwarding.
     std::vector<u8> gpr_def_before_;
@@ -2920,6 +2934,10 @@ private:
     std::size_t fuzzy_sp_ebp_setup_idx_ = kNpos;
     bool fuzzy_sp_matched_ = false;
     bool frame_buffer_mode_ = false;
+    // Frame image that existed before the unified ESP/EBP resolver widened the
+    // eligible set (kept only to preserve its original zero-initialized
+    // storage semantics for dyn-alloca frame images).
+    bool legacy_frame_buffer_mode_ = false;
     guest_ea dynamic_frame_probe_ea_ = 0;
     bool uses_dyn_alloca_16_ = false;
     std::vector<PendingEntry> pending_;
@@ -3583,6 +3601,7 @@ static bool is_gs_cookie_xor_ebp(const std::vector<DecodedInsn>& insns,
 void Lowerer::plan_frame_usage() {
     promoted_locals_.clear();
     frame_buffer_mode_ = false;
+    legacy_frame_buffer_mode_ = false;
     frame_access_extent_ = 0;
     frame_bytes_ = 0;
     frame_arg_base_ = 0;
@@ -3590,8 +3609,11 @@ void Lowerer::plan_frame_usage() {
     fuzzy_sp_arg_buf_off_.clear();
     if (!frame_recognized()) return;
 
+    const bool std_anchors = std_stack_anchors_active();
     bool clean = true;
+    bool feasible = true;
     bool has_indexed_frame_access = false;
+    bool esp_anchor_read = false;
     std::vector<std::pair<std::int32_t, std::uint32_t>> intervals;
     std::vector<std::int32_t> lea_offsets;
     for (std::size_t i = 0; i < insns_.size(); ++i) {
@@ -3610,6 +3632,22 @@ void Lowerer::plan_frame_usage() {
                 if (gpr_parent(operand.reg, &parent, &width, &shift) &&
                     parent == 5) {
                     clean = false;  // bare EBP value read
+                } else if (gpr_parent(operand.reg, &parent, &width, &shift) &&
+                           parent == 4 && std_anchors &&
+                           (width == 32 || width == 16)) {
+                    std::int64_t esp_delta = 0;
+                    if (std_esp_relation_known(i, &esp_delta)) {
+                        // A relation-known ESP value read is a legal anchor
+                        // materialization, but promoted C++ scalars would
+                        // alias-split against the frame storage.
+                        // The existing dyn_esp / EspSlot mov bridges keep
+                        // their own value expression and are not new anchor
+                        // reads.
+                        const bool bridged =
+                            dyn_esp_read_insns_.count(i) != 0 ||
+                            esp_slot_by_mov_.count(i) != 0;
+                        if (!bridged) esp_anchor_read = true;
+                    }
                 }
                 continue;
             }
@@ -3617,6 +3655,7 @@ void Lowerer::plan_frame_usage() {
             const MemOperand& mem = operand.mem;
             if (mem.address_width_bits != 32) {
                 clean = false;
+                feasible = false;
                 continue;
             }
             const bool base_ebp =
@@ -3637,8 +3676,134 @@ void Lowerer::plan_frame_usage() {
             const bool index_ebx =
                 fuzzy_sp_aligned() && mem.has_index &&
                 mem.index.cls == RegClass::Gpr32 && mem.index.index == 3;
+            if (std_anchors && base_esp) {
+                clean = false;  // legacy clean/promotion proxy
+                if (index_esp || index_ebp) {
+                    feasible = false;
+                    continue;
+                }
+                if (is_fsgs_segment(insn.seg_override) ||
+                    is_fsgs_segment(mem.segment)) {
+                    feasible = false;
+                    continue;
+                }
+                std::int32_t ndisp = 0;
+                const bool relation_known =
+                    std_esp_mem_to_ebp(i, mem, &ndisp);
+                if (mem.has_index) {
+                    if (!relation_known) {
+                        feasible = false;
+                        continue;
+                    }
+                    MemOperand nm = mem;
+                    nm.base = Reg{RegClass::Gpr32, 5};
+                    nm.disp = ndisp;
+                    const u8 width =
+                        operand.width_bits == 0 ? 32u : operand.width_bits;
+                    const bool width64_allowed =
+                        x87 != nullptr || is_mmx_instruction(insn);
+                    if (is_indexed_frame_form(insn, nm, width,
+                                              width64_allowed)) {
+                        has_indexed_frame_access = true;
+                    } else {
+                        feasible = false;
+                    }
+                    continue;
+                }
+                if (!relation_known) {
+                    // No static EBP coordinate: only the existing
+                    // pending/reserve/alias shape bridges may claim it. Any
+                    // other clobbered or dynamic ESP access vetoes the frame
+                    // image so the old fail-closed path is preserved.
+                    u8 shape_width = 0;
+                    std::size_t owner = kNpos;
+                    std::int64_t push_bytes = 0;
+                    std::size_t low_slot = 0;
+                    u8 lanes = 0;
+                    u8 reserve_width = 0;
+                    std::int64_t low_depth = 0;
+                    u8 alias_lanes = 0;
+                    u8 alias_width = 0;
+                    const bool shape =
+                        reserve_pending_slot_info(
+                            insn, operand, &owner, &push_bytes, &low_slot,
+                            &lanes, &reserve_width) ||
+                        esp_relative_pending_write_shape(
+                            insn, operand, &shape_width) ||
+                        esp_pending_alias_info(insn, operand, &low_depth,
+                                               &alias_lanes, &alias_width);
+                    if (!shape) feasible = false;
+                    continue;
+                }
+                // Relation-known fixed [esp+disp] normalizes to the same EBP
+                // coordinate as [ebp+disp]. Pending/reserve bridges still
+                // take precedence when lowering; an operand matching the
+                // pending argument-write shape is deferred to those bridges
+                // (never admitted as a frame slot on shape evidence alone).
+                {
+                    u8 pending_shape_width = 0;
+                    std::size_t pending_owner = kNpos;
+                    std::int64_t pending_push_bytes = 0;
+                    std::size_t pending_low_slot = 0;
+                    u8 pending_lanes = 0;
+                    u8 pending_reserve_width = 0;
+                    if (reserve_pending_slot_info(
+                            insn, operand, &pending_owner,
+                            &pending_push_bytes, &pending_low_slot,
+                            &pending_lanes, &pending_reserve_width) ||
+                        esp_relative_pending_write_shape(
+                            insn, operand, &pending_shape_width)) {
+                        continue;
+                    }
+                }
+                if (ndisp < 0) {
+                    const std::uint64_t depth =
+                        static_cast<std::uint64_t>(
+                            -static_cast<std::int64_t>(ndisp));
+                    if (depth > frame_access_extent_) {
+                        frame_access_extent_ = depth;
+                    }
+                    if (insn.op == Op::Lea) {
+                        lea_offsets.push_back(ndisp);
+                        continue;
+                    }
+                    if (insn.op == Op::Call || insn.op == Op::Jmp) {
+                        feasible = false;
+                        continue;
+                    }
+                    const u8 width =
+                        operand.width_bits == 0 ? 32u : operand.width_bits;
+                    if (width != 8 && width != 16 && width != 32 &&
+                        width != 64) {
+                        feasible = false;
+                        continue;
+                    }
+                    if (width == 64 && x87 == nullptr &&
+                        !is_mmx_instruction(insn)) {
+                        feasible = false;
+                        continue;
+                    }
+                    const u32 bytes = width / 8u;
+                    if (static_cast<std::int64_t>(ndisp) +
+                            static_cast<std::int64_t>(bytes) >
+                        0) {
+                        feasible = false;
+                        continue;
+                    }
+                    intervals.emplace_back(ndisp, bytes);
+                    continue;
+                }
+                if (insn.op == Op::Call || insn.op == Op::Jmp) {
+                    feasible = false;
+                }
+                // coord >= 0: declared argument region or the [ebp+0..7]
+                // gap; lowering classifies it or fails closed. No frame
+                // extent contribution.
+                continue;
+            }
             if (base_esp || index_esp) clean = false;
             if (index_ebp) clean = false;
+            if (index_esp || index_ebp) feasible = false;
             if (index_ebx || (base_ebx && (mem.has_index || mem.disp < 8))) {
                 clean = false;
             }
@@ -3654,11 +3819,13 @@ void Lowerer::plan_frame_usage() {
                     continue;
                 }
                 clean = false;
+                feasible = false;
                 continue;
             }
             if (!(base_ebp && !mem.has_index && mem.disp < 0)) continue;
             if (mem.disp < std::numeric_limits<std::int32_t>::min()) {
                 clean = false;
+                feasible = false;
                 continue;
             }
             // A counts every fixed [ebp-d] operand (LEA, direct access, x87
@@ -3675,18 +3842,24 @@ void Lowerer::plan_frame_usage() {
             }
             if (insn.op == Op::Call || insn.op == Op::Jmp) {
                 clean = false;
+                feasible = false;
             }
             const u8 width =
                 operand.width_bits == 0 ? 32u : operand.width_bits;
             if (width != 8 && width != 16 && width != 32 && width != 64) {
                 clean = false;
+                feasible = false;
                 continue;
             }
             if (width == 64 && x87 == nullptr && !is_mmx_instruction(insn)) {
                 clean = false;  // only x87 f64 and MMX m64 locals use 64-bit
+                feasible = false;
             }
             const u32 bytes = width / 8u;
-            if (mem.disp + bytes > 0) clean = false;
+            if (mem.disp + bytes > 0) {
+                clean = false;
+                feasible = false;
+            }
             intervals.emplace_back(static_cast<std::int32_t>(mem.disp),
                                    bytes);
         }
@@ -3697,7 +3870,12 @@ void Lowerer::plan_frame_usage() {
                                 frame_access_extent_);
     frame_bytes_ = (extent + 15u) & ~std::uint64_t{15};
 
-    if (clean && frame_bytes_ > 0 &&
+    const bool legacy_frame_ok =
+        clean && frame_bytes_ > 0 &&
+        (!lea_offsets.empty() || has_indexed_frame_access);
+    legacy_frame_buffer_mode_ = legacy_frame_ok;
+    const bool frame_ok = std_anchors ? feasible : clean;
+    if (frame_ok && frame_bytes_ > 0 &&
         (!lea_offsets.empty() || has_indexed_frame_access)) {
         // Any fixed [ebp-d] LEA puts the whole function on one contiguous
         // guest frame image: all [ebp-d] accesses (direct, x87, LEA) use
@@ -3757,7 +3935,9 @@ void Lowerer::plan_frame_usage() {
         return;
     }
 
-    if (clean && (!intervals.empty() || !lea_offsets.empty())) {
+    const bool promotion_ok =
+        std_anchors ? (clean && !esp_anchor_read) : clean;
+    if (promotion_ok && (!intervals.empty() || !lea_offsets.empty())) {
         const std::vector<std::pair<std::int32_t, std::uint32_t>>
             direct_intervals = intervals;
         for (const std::int32_t offset : lea_offsets) {
@@ -9092,6 +9272,303 @@ void Lowerer::analyze_esp_depth() {
     }
 }
 
+bool Lowerer::std_stack_anchors_active() const {
+    return in_.facts != nullptr &&
+           in_.facts->frame == abi::BodyFrameKind::StandardEbp &&
+           in_.facts->frame_recognized && !fuzzy_sp_aligned() &&
+           stack_rel_before_.size() == insns_.size();
+}
+
+bool Lowerer::std_esp_relation_known(std::size_t index,
+                                     std::int64_t* ebp_delta) const {
+    if (!std_stack_anchors_active() || index >= stack_rel_before_.size()) {
+        return false;
+    }
+    const StackRelation& rel = stack_rel_before_[index];
+    if (rel.anchor != 1) return false;
+    *ebp_delta = rel.delta;
+    return true;
+}
+
+bool Lowerer::std_esp_mem_to_ebp(std::size_t index, const MemOperand& mem,
+                                 std::int32_t* ebp_disp) const {
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 4)) {
+        return false;
+    }
+    if (mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+        (mem.index.index == 4 || mem.index.index == 5)) {
+        return false;
+    }
+    std::int64_t delta = 0;
+    if (!std_esp_relation_known(index, &delta)) return false;
+    const std::int64_t coord = delta + static_cast<std::int64_t>(mem.disp);
+    if (coord < std::numeric_limits<std::int32_t>::min() ||
+        coord > std::numeric_limits<std::int32_t>::max()) {
+        return false;
+    }
+    *ebp_disp = static_cast<std::int32_t>(coord);
+    return true;
+}
+
+// StandardEbp stack-relation analysis (unified ESP/EBP address model).
+//
+// The relation is "ESP = anchor + delta" before each instruction and is
+// independent of the legacy esp_delta_* fields (which stay untouched so the
+// pending/EspSlot consumers keep their previous coordinates). Only
+// StandardEbp frames that are not fuzzy participate; EhEbp, frameless and
+// fuzzy functions keep their existing paths. The static __alloca_probe
+// prologue allocation is part of the relation (so ESP/EBP stay consistent)
+// but never feeds the frame size D.
+void Lowerer::analyze_stack_relations() {
+    stack_rel_before_.clear();
+    if (in_.facts == nullptr ||
+        in_.facts->frame != abi::BodyFrameKind::StandardEbp ||
+        !in_.facts->frame_recognized || fuzzy_sp_aligned()) {
+        return;
+    }
+    const std::size_t n = insns_.size();
+    const std::size_t nb = blocks_.size();
+    if (n == 0 || nb == 0 || entry_block_ == kNpos || entry_block_ >= nb) {
+        return;
+    }
+    struct RelState {
+        // 0 = unvisited, 1 = known (anchor + delta), 2 = unknown.
+        u8 kind = 0;
+        u8 anchor = 0;  // 1 = EBP frame base, 2 = entry ESP, 3 = dyn_esp
+        std::int64_t delta = 0;
+    };
+    const auto unknown_state = []() {
+        RelState s;
+        s.kind = 2;
+        return s;
+    };
+    const auto same_rel = [](const RelState& a, const RelState& b) {
+        return a.kind == b.kind &&
+               (a.kind != 1 ||
+                (a.anchor == b.anchor && a.delta == b.delta));
+    };
+    const auto meet_rel = [](RelState a, RelState b) {
+        if (a.kind == 0) return b;
+        if (b.kind == 0) return a;
+        if (a.kind == 2 || b.kind == 2) return RelState{2, 0, 0};
+        if (a.anchor == b.anchor && a.delta == b.delta) return a;
+        return RelState{2, 0, 0};
+    };
+    const auto stack_bytes = [](const DecodedInsn& insn,
+                                std::int64_t* bytes) -> bool {
+        if (insn.stack_width_bits != 0 && insn.stack_width_bits != 32) {
+            return false;
+        }
+        if (insn.operand_width_bits != 32) return false;
+        if (insn.operand_count != 1) return false;
+        const Operand& op = insn.operands[0];
+        if (insn.op == Op::Push) {
+            const bool plain32 = op.width_bits == 32;
+            const bool imm8 =
+                op.kind == OperandKind::Imm && op.width_bits == 8;
+            if (!plain32 && !imm8) return false;
+            *bytes = 4;
+            return true;
+        }
+        if (insn.op == Op::Pop) {
+            if (op.width_bits != 32) return false;
+            *bytes = 4;
+            return true;
+        }
+        return false;
+    };
+    const auto mem_uses_esp = [](const Operand& operand) {
+        if (operand.kind != OperandKind::Mem) return false;
+        const MemOperand& mem = operand.mem;
+        const bool base_esp =
+            mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+            mem.base.index == 4;
+        const bool index_esp =
+            mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+            mem.index.index == 4;
+        return base_esp || index_esp;
+    };
+    const auto transfer = [&](std::size_t idx, RelState state) {
+        if (state.kind != 1) return state;
+        const DecodedInsn& insn = insns_[idx];
+        if (is_lea_esp_esp(insn)) return state;
+        if (is_mov_ebp_esp(insn)) {
+            // EBP is installed from the current ESP: the frame base becomes
+            // the anchor and ESP is exactly EBP.
+            if (state.anchor == 1 || state.anchor == 2) {
+                state.anchor = 1;
+                state.delta = 0;
+                return state;
+            }
+            return unknown_state();
+        }
+        if (is_mov_esp_ebp(insn)) {
+            state.anchor = 1;
+            state.delta = 0;
+            return state;
+        }
+        if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
+            insn.branch_target) {
+            const guest_ea target = *insn.branch_target;
+            if (target == kAllocaProbe16Ea) {
+                state.anchor = 3;
+                state.delta = 0;
+                return state;
+            }
+            if (target == kAllocaProbe8Ea) return unknown_state();
+            if (target == kAllocaProbeEa) {
+                if (idx >= states_.size() || !states_[idx].structural) {
+                    return unknown_state();
+                }
+                // The structural prologue probe shape is
+                // `mov eax, imm; ...; call __alloca_probe`; only that
+                // recognized shape contributes its static allocation.
+                std::int64_t probe_bytes = 0;
+                bool found = false;
+                for (std::size_t j = idx; j-- > 0;) {
+                    if (j >= states_.size()) break;
+                    const DecodedInsn& prev = insns_[j];
+                    if (prev.op == Op::Call || prev.op == Op::Jmp ||
+                        prev.op == Op::Jcc || prev.op == Op::Ret) {
+                        break;
+                    }
+                    if (prev.op == Op::Mov && prev.operand_count == 2 &&
+                        prev.operands[0].kind == OperandKind::Reg &&
+                        prev.operands[0].reg.cls == RegClass::Gpr32 &&
+                        prev.operands[0].reg.index == 0 &&
+                        prev.operands[1].kind == OperandKind::Imm) {
+                        if (states_[j].structural) {
+                            probe_bytes = static_cast<std::int64_t>(
+                                static_cast<std::uint32_t>(
+                                    prev.operands[1].imm));
+                            found = true;
+                        }
+                        break;
+                    }
+                    if (prev.op == Op::Push || is_sub_add_esp_imm(prev)) {
+                        continue;
+                    }
+                    if ((prev.gpr_write_mask & gpr_bit(0)) != 0) break;
+                }
+                if (!found) return unknown_state();
+                state.delta -= probe_bytes;
+                return state;
+            }
+            bool known = false;
+            const u32 words = callee_stack_effect(idx, &known);
+            if (!known) return unknown_state();
+            state.delta += static_cast<std::int64_t>(words) * 4;
+            return state;
+        }
+        switch (insn.op) {
+            case Op::Push: {
+                std::int64_t bytes = 0;
+                if (!stack_bytes(insn, &bytes)) return unknown_state();
+                state.delta -= bytes;
+                return state;
+            }
+            case Op::Pop: {
+                if (insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                    insn.operands[0].reg.index == 5) {
+                    // pop ebp restores the caller frame pointer.
+                    return unknown_state();
+                }
+                if (insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    (insn.operands[0].reg.cls == RegClass::Gpr32 ||
+                     insn.operands[0].reg.cls == RegClass::Gpr16) &&
+                    insn.operands[0].reg.index == 4) {
+                    return unknown_state();
+                }
+                if (insn.operand_count == 1 &&
+                    mem_uses_esp(insn.operands[0])) {
+                    return unknown_state();
+                }
+                std::int64_t bytes = 0;
+                if (!stack_bytes(insn, &bytes)) return unknown_state();
+                state.delta += bytes;
+                return state;
+            }
+            case Op::Leave:
+            case Op::Ret:
+                return unknown_state();
+            default:
+                break;
+        }
+        if (is_unmodeled_stack_effect(insn)) return unknown_state();
+        if (is_sub_add_esp_imm(insn)) {
+            state.delta -= esp_imm_delta(insn);
+            return state;
+        }
+        for (u8 k = 0; k < insn.operand_count; ++k) {
+            const Operand& op = insn.operands[k];
+            if (op.kind != OperandKind::Reg || !op.write) continue;
+            if (op.reg.cls != RegClass::Gpr32 &&
+                op.reg.cls != RegClass::Gpr16) {
+                continue;
+            }
+            if (op.reg.index == 4 || op.reg.index == 5) {
+                return unknown_state();
+            }
+        }
+        return state;
+    };
+
+    std::vector<RelState> block_in(nb);
+    std::vector<RelState> block_out(nb);
+    bool changed = true;
+    std::size_t iterations = 0;
+    const std::size_t limit = nb * 8u + 64u;
+    bool converged = false;
+    while (changed) {
+        if (iterations++ > limit) break;
+        changed = false;
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable) continue;
+            RelState in;
+            if (b == entry_block_) {
+                in = RelState{1, 2, 0};  // ESP == entry ESP
+            }
+            for (const std::size_t pred : block_preds_[b]) {
+                if (pred >= nb || !blocks_[pred].reachable) continue;
+                in = meet_rel(in, block_out[pred]);
+            }
+            if (!same_rel(in, block_in[b])) {
+                block_in[b] = in;
+                changed = true;
+            }
+            RelState out = in;
+            if (blocks_[b].end > n) out = unknown_state();
+            for (std::size_t i = blocks_[b].begin;
+                 out.kind != 2 && i < blocks_[b].end && i < n; ++i) {
+                out = transfer(i, out);
+            }
+            if (!same_rel(out, block_out[b])) {
+                block_out[b] = out;
+                changed = true;
+            }
+        }
+        converged = !changed;
+    }
+    stack_rel_before_.assign(n, StackRelation{});
+    if (!converged) return;
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (!blocks_[b].reachable) continue;
+        RelState state = block_in[b];
+        for (std::size_t i = blocks_[b].begin;
+             i < blocks_[b].end && i < n; ++i) {
+            if (state.kind == 1) {
+                stack_rel_before_[i].anchor = state.anchor;
+                stack_rel_before_[i].delta = state.delta;
+            }
+            state = transfer(i, state);
+        }
+    }
+}
+
 // Must-defined GPR analysis over the decoded CFG: gpr_def_before_[i] is the
 // mask of tracked GPRs (eax/ecx/edx/ebx/esi/edi) that every reachable path
 // from entry has written with a full 32-bit definition before instruction i
@@ -9676,6 +10153,27 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         // Indexed LEA computes a pointer only (width_bytes == 0) and reuses
         // the checked indexed frame offset.  Fail-closed for every form that
         // is not a clean negative-displacement GPR32 EBP index.
+        if (base_esp && std_stack_anchors_active() && !index_esp &&
+            !index_ebp && !is_fsgs_segment(insn.seg_override) &&
+            !is_fsgs_segment(mem.segment) &&
+            (!emit_active_ || pending_.empty()) &&
+            [&]() {
+                u8 shape_width = 0;
+                return !esp_relative_pending_write_shape(insn, operand,
+                                                         &shape_width);
+            }()) {
+            const auto idx_it = index_by_ea_.find(insn.ea);
+            std::int32_t ndisp = 0;
+            if (idx_it != index_by_ea_.end() &&
+                std_esp_mem_to_ebp(idx_it->second, mem, &ndisp)) {
+                MemOperand nm = mem;
+                nm.base = Reg{RegClass::Gpr32, 5};
+                nm.disp = ndisp;
+                Operand nop = operand;
+                nop.mem = nm;
+                return plan_memory(insn, nop, is_lea);
+            }
+        }
         if (frame_buffer_mode_ && base_ebp && mem.has_index) {
             const u8 width_bits =
                 operand.width_bits == 0 ? 32u : operand.width_bits;
@@ -9862,6 +10360,22 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                         return plan;
                     }
                 }
+            }
+        }
+        if (base_esp && std_stack_anchors_active() && !index_esp &&
+            !index_ebp && !is_fsgs_segment(insn.seg_override) &&
+            !is_fsgs_segment(mem.segment) &&
+            (!emit_active_ || pending_.empty())) {
+            const auto idx_it = index_by_ea_.find(insn.ea);
+            std::int32_t ndisp = 0;
+            if (idx_it != index_by_ea_.end() &&
+                std_esp_mem_to_ebp(idx_it->second, mem, &ndisp)) {
+                MemOperand nm = mem;
+                nm.base = Reg{RegClass::Gpr32, 5};
+                nm.disp = ndisp;
+                Operand nop = operand;
+                nop.mem = nm;
+                return plan_memory(insn, nop, is_lea);
             }
         }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
@@ -10256,6 +10770,26 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
                         return plan;
                     }
                 }
+            }
+        }
+        if (base_esp && !index_esp && !index_ebp &&
+            std_stack_anchors_active() &&
+            (!emit_active_ || pending_.empty()) &&
+            [&]() {
+                u8 shape_width = 0;
+                return !esp_relative_pending_write_shape(insn, operand,
+                                                         &shape_width);
+            }()) {
+            const auto idx_it = index_by_ea_.find(insn.ea);
+            std::int32_t ndisp = 0;
+            if (idx_it != index_by_ea_.end() &&
+                std_esp_mem_to_ebp(idx_it->second, mem, &ndisp)) {
+                MemOperand nm = mem;
+                nm.base = Reg{RegClass::Gpr32, 5};
+                nm.disp = ndisp;
+                Operand nop = operand;
+                nop.mem = nm;
+                return plan_x87_memory(insn, nop);
             }
         }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
@@ -12008,6 +12542,28 @@ ReadResult Lowerer::read_operand(const Operand& operand,
                                  bool is_lea) const {
     ReadResult result;
     if (operand.kind == OperandKind::Reg) {
+        u8 parent = 0;
+        u8 rwidth = 0;
+        u8 shift = 0;
+        if (gpr_parent(operand.reg, &parent, &rwidth, &shift) &&
+            parent == 4 && (rwidth == 32 || rwidth == 16) &&
+            std_stack_anchors_active()) {
+            const auto idx_it = index_by_ea_.find(insn.ea);
+            std::int64_t esp_delta = 0;
+            if (idx_it != index_by_ea_.end() &&
+                std_esp_relation_known(idx_it->second, &esp_delta)) {
+                std::string base = "rt::frame_base()";
+                if (esp_delta != 0) {
+                    base = "(rt::frame_base() + " +
+                           hex_u32(static_cast<u32>(esp_delta)) + ")";
+                }
+                if (rwidth == 16) {
+                    base = "(" + base + " & 0x0000ffffu)";
+                }
+                result.expr = base;
+                return result;
+            }
+        }
         return read_reg(operand.reg);
     }
     if (operand.kind == OperandKind::Imm) {
@@ -22635,20 +23191,26 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
 void Lowerer::emit_body(std::string* body) {
     emit_active_ = true;
     if (frame_buffer_mode_) {
-        const std::uint64_t buf_size =
-            frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
-                                              : frame_bytes_;
-        if (buf_size <= kMaxFrameBytes) {
-            *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
-                     hex_compact(buf_size) + "] = {};\n";
-        } else {
-            // Host-stack safety cap: large clean address-taken/indexed frames
-            // live in the guest frame stack via FrameScope rather than host
-            // stack frame_buf[] or promoted 4-byte scalars.
-            *body += kIndent + "rt::FrameScope frame_scope(" +
-                     hex_u32(static_cast<u32>(buf_size)) + ");\n";
-            *body += kIndent + "std::uint8_t* const frame_buf = rt::frame_buf_ptr(" +
-                     hex_u32(static_cast<u32>(buf_size)) + ");\n";
+        // The dual host-frame_buf + FrameScope(0) shape of dyn-alloca frame
+        // images is unified into one guest frame storage declared once in
+        // run() (FrameScope(D) + frame_buf + dyn_esp).
+        if (!uses_dyn_alloca_16_) {
+            const std::uint64_t buf_size =
+                frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
+                                                  : frame_bytes_;
+            if (buf_size <= kMaxFrameBytes) {
+                *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
+                         hex_compact(buf_size) + "] = {};\n";
+            } else {
+                // Host-stack safety cap: large clean address-taken/indexed frames
+                // live in the guest frame stack via FrameScope rather than host
+                // stack frame_buf[] or promoted 4-byte scalars.
+                *body += kIndent + "rt::FrameScope frame_scope(" +
+                         hex_u32(static_cast<u32>(buf_size)) + ");\n";
+                *body += kIndent +
+                         "std::uint8_t* const frame_buf = rt::frame_buf_ptr(" +
+                         hex_u32(static_cast<u32>(buf_size)) + ");\n";
+            }
         }
         for (const auto& [stack_off, slot] : fuzzy_sp_arg_buf_off_) {
             u32 decl_width = 32;
@@ -23209,6 +23771,7 @@ EmitResult Lowerer::run() {
     }
     compute_reachability();
     structural_analysis();
+    analyze_stack_relations();
     if (dynamic_frame_probe_ea_ == 0) {
         for (std::size_t i = 0; i < insns_.size(); ++i) {
             if (states_[i].structural) continue;
@@ -23467,6 +24030,22 @@ EmitResult Lowerer::run() {
                 body.replace(pos, kFrameBase.size(), replacement);
                 pos += replacement.size();
             }
+        } else if (uses_dyn_alloca_16_ && frame_buffer_mode_) {
+            // One guest frame storage for the fixed frame image and the
+            // dynamic alloca region: FrameScope(D) tops at EBP and
+            // frame_buf_ptr(D) points at [EBP-D, EBP). Keep the original
+            // zeroing semantics: a frame image that used to be a host
+            // frame_buf[D] = {} is zeroed; a function whose fixed locals
+            // previously lived in a non-zeroed FrameScope stays uninitialized.
+            const u32 buf_bytes = static_cast<u32>(frame_bytes_);
+            text += kIndent + "rt::FrameScope frame_scope(" +
+                    hex_u32(buf_bytes) + ");\n";
+            text += kIndent + "std::uint8_t* const frame_buf = " +
+                    (legacy_frame_buffer_mode_
+                         ? std::string("rt::frame_buf_ptr(")
+                         : std::string("rt::frame_buf_ptr_uninit(")) +
+                    hex_u32(buf_bytes) + ");\n";
+            text += kIndent + "std::uint32_t dyn_esp = 0;\n";
         } else {
             text += kIndent + "rt::FrameScope frame_scope(" +
                     hex_u32(frame_usage.frame_bytes) + ");\n";
