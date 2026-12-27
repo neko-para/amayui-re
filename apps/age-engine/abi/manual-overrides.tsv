@@ -1341,3 +1341,8 @@ MEMBER	manual_101	0x004F21A6
 GROUP	libogg_packetout_004D78C0	0	0	0	Caller	0	true	libogg _packetout(os @ eax, op @ esi, adv @ arg0)
 REGS	libogg_packetout_004D78C0	eax,esi
 MEMBER	libogg_packetout_004D78C0	0x004D78C0
+# Virtual tail-call thunk 0x004BECD0: mov ecx, [ecx+8]; mov eax, [ecx]; jmp [eax+4].
+# The thunk itself reads no stack args, so auto-inference yielded U32(U32) (0x0105),
+# while indirect callers pass (ecx, arg0, arg1) -> expected U32(U32, U32, U32) (0x150D).
+GROUP	vtail_004BECD0	1	0	0,4	Callee	8	true	virtual tail-call thunk: this/ecx + 2 stack args
+MEMBER	vtail_004BECD0	0x004BECD0
