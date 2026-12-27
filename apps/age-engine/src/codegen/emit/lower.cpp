@@ -3499,6 +3499,85 @@ void Lowerer::compute_frame_depth() {
     prologue_frame_depth_ = max_depth;
 }
 
+static bool is_gs_cookie_xor_ebp(const std::vector<DecodedInsn>& insns,
+                                 std::size_t idx) {
+    const DecodedInsn& insn = insns[idx];
+    if (insn.op != Op::Xor || insn.operand_count != 2) return false;
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || src.kind != OperandKind::Reg) {
+        return false;
+    }
+    if (dst.reg.cls != RegClass::Gpr32 || src.reg.cls != RegClass::Gpr32) {
+        return false;
+    }
+    if (src.reg.index != 5 || dst.reg.index == 5 || dst.reg.index == 4) {
+        return false;
+    }
+    const u8 reg_idx = dst.reg.index;
+    const auto is_same_reg32 = [reg_idx](const Operand& op) {
+        return op.kind == OperandKind::Reg &&
+               op.reg.cls == RegClass::Gpr32 && op.reg.index == reg_idx;
+    };
+    const auto is_ebp_local_mem = [](const Operand& op) {
+        if (op.kind != OperandKind::Mem || op.mem.address_width_bits != 32) {
+            return false;
+        }
+        return op.mem.has_base && op.mem.base.cls == RegClass::Gpr32 &&
+               op.mem.base.index == 5 && !op.mem.has_index &&
+               op.mem.disp < 0;
+    };
+    const auto is_abs_mem = [](const Operand& op) {
+        if (op.kind != OperandKind::Mem || op.mem.address_width_bits != 32) {
+            return false;
+        }
+        return !op.mem.has_base && !op.mem.has_index;
+    };
+
+    // Prologue: mov r32, [abs] ; xor r32, ebp ; mov [ebp-off], r32
+    bool has_cookie_load = false;
+    for (std::size_t k = 1; k <= 4 && k <= idx; ++k) {
+        const DecodedInsn& prev = insns[idx - k];
+        if (prev.op == Op::Mov && prev.operand_count == 2 &&
+            is_same_reg32(prev.operands[0]) && is_abs_mem(prev.operands[1])) {
+            has_cookie_load = true;
+            break;
+        }
+    }
+    bool has_cookie_store = false;
+    for (std::size_t k = 1; k <= 4 && idx + k < insns.size(); ++k) {
+        const DecodedInsn& next = insns[idx + k];
+        if (next.op == Op::Mov && next.operand_count == 2 &&
+            is_ebp_local_mem(next.operands[0]) &&
+            is_same_reg32(next.operands[1])) {
+            has_cookie_store = true;
+            break;
+        }
+    }
+    if (has_cookie_load && has_cookie_store) return true;
+
+    // Epilogue: mov r32, [ebp-off] ; ... ; xor r32, ebp ; ... ; call/jmp
+    bool has_local_load = false;
+    for (std::size_t k = 1; k <= 8 && k <= idx; ++k) {
+        const DecodedInsn& prev = insns[idx - k];
+        if (prev.op == Op::Mov && prev.operand_count == 2 &&
+            is_same_reg32(prev.operands[0]) &&
+            is_ebp_local_mem(prev.operands[1])) {
+            has_local_load = true;
+            break;
+        }
+    }
+    bool has_check_call = false;
+    for (std::size_t k = 1; k <= 8 && idx + k < insns.size(); ++k) {
+        const DecodedInsn& next = insns[idx + k];
+        if (next.op == Op::Call || next.op == Op::Jmp) {
+            has_check_call = true;
+            break;
+        }
+    }
+    return has_local_load && has_check_call;
+}
+
 void Lowerer::plan_frame_usage() {
     promoted_locals_.clear();
     frame_buffer_mode_ = false;
@@ -3518,6 +3597,7 @@ void Lowerer::plan_frame_usage() {
         const DecodedInsn& insn = insns_[i];
         if (is_lea_esp_esp(insn)) continue;  // stack-neutral alignment NOP
         if (is_seh_handler_stub_establisher_frame_load(i)) continue;
+        if (is_gs_cookie_xor_ebp(insns_, i)) continue;
         const X87Desc* x87 = find_x87_desc(insn.mnemonic);
         for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
             const Operand& operand = insn.operands[op_index];
