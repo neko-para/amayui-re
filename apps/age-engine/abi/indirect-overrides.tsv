@@ -142,6 +142,8 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x0049E6CC	0	0	0	0	0	0	3	IDirect3DDevice9::SetTexture vt+0x104 __stdcall (this, ebx, 0)
 0x0049E6DC	0	0	0	0	0	0	4	IDirect3DDevice9::SetSamplerState vt+0x114 __stdcall (this, ebx, 1, 1)
 0x0049E6EC	0	0	0	0	0	0	4	IDirect3DDevice9::SetSamplerState vt+0x114 __stdcall (this, ebx, 2, 1)
+0x004B6D0B	0	0	0	0	0	0	1	IDirectSoundBuffer::Restore vt+0x50 __stdcall (this)
+0x004B7024	0	0	0	0	0	0	5	IDirectSoundBuffer::Unlock vt+0x4C __stdcall (this, pvAudioPtr1, dwAudioBytes1, pvAudioPtr2, dwAudioBytes2)
 0x004BA476	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA766	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA795	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
