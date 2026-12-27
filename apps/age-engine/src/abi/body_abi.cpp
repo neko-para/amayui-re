@@ -380,6 +380,50 @@ bool match_fuzzy_sp_prologue(const std::vector<DecodedInsn>& insns,
     return true;
 }
 
+bool is_add_or_sub_ecx_imm(const DecodedInsn& insn) {
+    return (insn.op == Op::Sub || insn.op == Op::Add) &&
+           insn.operand_count == 2 && !insn.lock && insn.rep == 0 &&
+           insn.seg_override == SegOverride::None &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == static_cast<u8>(Gpr32::Ecx) &&
+           insn.operands[1].kind == OperandKind::Imm;
+}
+
+bool match_adjustor_thunk_prefix(const std::vector<DecodedInsn>& insns,
+                                 std::size_t entry_index,
+                                 std::size_t* target_index_out) {
+    if (entry_index >= insns.size()) return false;
+    std::size_t i = entry_index;
+    std::size_t adj_count = 0;
+    while (i < insns.size() && is_add_or_sub_ecx_imm(insns[i])) {
+        if (adj_count > 0 && !is_contiguous_pair(insns[i - 1], insns[i])) {
+            return false;
+        }
+        ++adj_count;
+        ++i;
+    }
+    if (adj_count == 0 || i >= insns.size() ||
+        !is_contiguous_pair(insns[i - 1], insns[i])) {
+        return false;
+    }
+    const DecodedInsn& jmp = insns[i];
+    if (jmp.op != Op::Jmp || jmp.flow != FlowClass::Jump ||
+        jmp.branch != BranchKind::Direct || !jmp.branch_target.has_value() ||
+        jmp.lock || jmp.rep != 0 || jmp.seg_override != SegOverride::None) {
+        return false;
+    }
+    const guest_ea target_ea = *jmp.branch_target;
+    for (std::size_t k = 0; k < insns.size(); ++k) {
+        if (insns[k].ea == target_ea) {
+            if (k >= entry_index && k <= i) return false;
+            if (target_index_out != nullptr) *target_index_out = k;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Mirrors the decode-only standard/EH prologue recognition used by the
 // skeleton-lite measurement: only the prologue shape is needed here, not a
 // complete frame or unwind model.
@@ -389,57 +433,73 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
         info.kind = BodyFrameKind::Frameless;
         return info;
     }
+    std::size_t base_index = 0;
+    match_adjustor_thunk_prefix(insns, 0, &base_index);
+    if (base_index + 2 > insns.size()) {
+        info.kind = BodyFrameKind::Frameless;
+        return info;
+    }
     const bool hotpatch =
-        insns[0].op == Op::Mov && insns[0].operand_count >= 2 &&
-        insns[0].operands[0].kind == OperandKind::Reg &&
-        insns[0].operands[1].kind == OperandKind::Reg &&
-        insns[0].operands[0].reg.cls == RegClass::Gpr32 &&
-        insns[0].operands[1].reg.cls == RegClass::Gpr32 &&
-        insns[0].operands[0].reg.index == static_cast<u8>(Gpr32::Edi) &&
-        insns[0].operands[1].reg.index == static_cast<u8>(Gpr32::Edi);
-    const std::size_t push_index = hotpatch ? 1 : 0;
+        insns[base_index].op == Op::Mov &&
+        insns[base_index].operand_count >= 2 &&
+        insns[base_index].operands[0].kind == OperandKind::Reg &&
+        insns[base_index].operands[1].kind == OperandKind::Reg &&
+        insns[base_index].operands[0].reg.cls == RegClass::Gpr32 &&
+        insns[base_index].operands[1].reg.cls == RegClass::Gpr32 &&
+        insns[base_index].operands[0].reg.index == static_cast<u8>(Gpr32::Edi) &&
+        insns[base_index].operands[1].reg.index == static_cast<u8>(Gpr32::Edi);
+    const std::size_t push_index = base_index + (hotpatch ? 1 : 0);
     // MSVC __SEH_prolog4 frame shape:
     //   push imm (frame/scope); push imm32 (handler); call __SEH_prolog4
     // The helper owns the EBP frame setup, so the entry itself has no
     // `push ebp; mov ebp, esp`. Recognize the exact entry shape as EhEbp with
     // the three-instruction prologue so [ebp-d] locals and frame_base() work.
-    if (!hotpatch && insns.size() >= 3 &&
-        insns[0].op == Op::Push && insns[0].operand_count == 1 &&
-        insns[0].operands[0].kind == OperandKind::Imm &&
-        !insns[0].lock && insns[0].rep == 0 &&
-        insns[0].seg_override == SegOverride::None &&
-        insns[1].op == Op::Push && insns[1].operand_count == 1 &&
-        insns[1].operands[0].kind == OperandKind::Imm &&
-        insns[1].operands[0].imm_width_bits == 32 &&
-        !insns[1].lock && insns[1].rep == 0 &&
-        insns[1].seg_override == SegOverride::None &&
-        insns[2].op == Op::Call && insns[2].branch == BranchKind::Direct &&
-        insns[2].branch_target.has_value() &&
-        *insns[2].branch_target == kSehProlog4Ea &&
-        insns[0].ea + insns[0].length == insns[1].ea &&
-        insns[1].ea + insns[1].length == insns[2].ea) {
+    if (!hotpatch && base_index + 3 <= insns.size() &&
+        insns[base_index].op == Op::Push &&
+        insns[base_index].operand_count == 1 &&
+        insns[base_index].operands[0].kind == OperandKind::Imm &&
+        !insns[base_index].lock && insns[base_index].rep == 0 &&
+        insns[base_index].seg_override == SegOverride::None &&
+        insns[base_index + 1].op == Op::Push &&
+        insns[base_index + 1].operand_count == 1 &&
+        insns[base_index + 1].operands[0].kind == OperandKind::Imm &&
+        insns[base_index + 1].operands[0].imm_width_bits == 32 &&
+        !insns[base_index + 1].lock && insns[base_index + 1].rep == 0 &&
+        insns[base_index + 1].seg_override == SegOverride::None &&
+        insns[base_index + 2].op == Op::Call &&
+        insns[base_index + 2].branch == BranchKind::Direct &&
+        insns[base_index + 2].branch_target.has_value() &&
+        *insns[base_index + 2].branch_target == kSehProlog4Ea &&
+        insns[base_index].ea + insns[base_index].length ==
+            insns[base_index + 1].ea &&
+        insns[base_index + 1].ea + insns[base_index + 1].length ==
+            insns[base_index + 2].ea) {
         info.kind = BodyFrameKind::EhEbp;
         info.has_prologue = true;
-        info.prologue_last_index = 2;
+        info.prologue_last_index = base_index + 2;
         return info;
     }
     // MSVC __EH_prolog3* frame shape:
     //   push imm (frame size); mov eax, imm32 (handler); call __EH_prolog3*
     // The helper owns the EBP frame setup and preserves ECX/EDX.
-    if (!hotpatch && insns.size() >= 3 &&
-        is_push_imm(insns[0], nullptr) && is_mov_eax_imm32(insns[1]) &&
-        insns[2].op == Op::Call && insns[2].branch == BranchKind::Direct &&
-        insns[2].branch_target.has_value() &&
-        is_eh_prolog3_helper_ea(*insns[2].branch_target) &&
-        insns[0].ea + insns[0].length == insns[1].ea &&
-        insns[1].ea + insns[1].length == insns[2].ea) {
+    if (!hotpatch && base_index + 3 <= insns.size() &&
+        is_push_imm(insns[base_index], nullptr) &&
+        is_mov_eax_imm32(insns[base_index + 1]) &&
+        insns[base_index + 2].op == Op::Call &&
+        insns[base_index + 2].branch == BranchKind::Direct &&
+        insns[base_index + 2].branch_target.has_value() &&
+        is_eh_prolog3_helper_ea(*insns[base_index + 2].branch_target) &&
+        insns[base_index].ea + insns[base_index].length ==
+            insns[base_index + 1].ea &&
+        insns[base_index + 1].ea + insns[base_index + 1].length ==
+            insns[base_index + 2].ea) {
         info.kind = BodyFrameKind::EhEbp;
         info.has_prologue = true;
-        info.prologue_last_index = 2;
+        info.prologue_last_index = base_index + 2;
         return info;
     }
     std::size_t fuzzy_ebp_setup = 0;
-    if ((!hotpatch || is_contiguous_pair(insns[0], insns[1])) &&
+    if ((!hotpatch || is_contiguous_pair(insns[base_index], insns[base_index + 1])) &&
         match_fuzzy_sp_prologue(insns, push_index, &fuzzy_ebp_setup)) {
         std::size_t last = fuzzy_ebp_setup;
         for (std::size_t index = fuzzy_ebp_setup + 1; index < insns.size();
@@ -473,24 +533,26 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
     }
 
     // C++ EH prologue: push -1; push handler; mov r, fs:[0]; push r; ...
-    if (!hotpatch && insns.size() >= 6) {
+    if (!hotpatch && base_index + 6 <= insns.size()) {
         u64 minus_one = 0;
         const bool e2 =
-            is_push_imm(insns[2], &minus_one) && minus_one == 0xFFFFFFFFull;
-        const bool e3 = is_push_imm(insns[3], nullptr);
+            is_push_imm(insns[base_index + 2], &minus_one) &&
+            minus_one == 0xFFFFFFFFull;
+        const bool e3 = is_push_imm(insns[base_index + 3], nullptr);
         u8 fs_reg = 0;
-        bool e4 = is_fs0_read(insns[4]) && insns[4].operands[0].kind == OperandKind::Reg &&
-                  insns[4].operands[0].reg.cls == RegClass::Gpr32 &&
-                  insns[4].operands[0].reg.index != static_cast<u8>(Gpr32::Ebp) &&
-                  insns[4].operands[0].reg.index != static_cast<u8>(Gpr32::Esp);
+        bool e4 = is_fs0_read(insns[base_index + 4]) &&
+                  insns[base_index + 4].operands[0].kind == OperandKind::Reg &&
+                  insns[base_index + 4].operands[0].reg.cls == RegClass::Gpr32 &&
+                  insns[base_index + 4].operands[0].reg.index != static_cast<u8>(Gpr32::Ebp) &&
+                  insns[base_index + 4].operands[0].reg.index != static_cast<u8>(Gpr32::Esp);
         if (e4) {
-            fs_reg = insns[4].operands[0].reg.index;
+            fs_reg = insns[base_index + 4].operands[0].reg.index;
         }
         const bool e5 =
-            is_push_reg(insns[5], nullptr) &&
-            static_cast<u8>(insns[5].operands[0].reg.index) == fs_reg;
+            is_push_reg(insns[base_index + 5], nullptr) &&
+            static_cast<u8>(insns[base_index + 5].operands[0].reg.index) == fs_reg;
         if (e2 && e3 && e4 && e5) {
-            std::size_t index = 6;
+            std::size_t index = base_index + 6;
             bool gs_seen = false;
             bool pending_alloca_mov = false;
             while (index < insns.size()) {

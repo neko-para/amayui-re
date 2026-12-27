@@ -4523,6 +4523,45 @@ void Lowerer::structural_analysis() {
         }
     }
 
+    // MSVC C++ multiple-inheritance adjustor thunk prefix:
+    //   sub/add ecx, imm; jmp loc_target
+    // Follow the unconditional direct jump to the real prologue entry inside
+    // this function; the thunk instructions themselves remain ordinary body
+    // instructions.
+    std::size_t prologue_entry = entry_index_;
+    {
+        std::size_t idx = entry_index_;
+        std::size_t adj_count = 0;
+        while (idx != kNpos && idx < insns_.size()) {
+            const DecodedInsn& insn = insns_[idx];
+            const bool is_ecx_adj =
+                (insn.op == Op::Sub || insn.op == Op::Add) &&
+                insn.operand_count == 2 && !insn.lock && insn.rep == 0 &&
+                insn.seg_override == SegOverride::None &&
+                insn.operands[0].kind == OperandKind::Reg &&
+                insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                insn.operands[0].reg.index == 1 &&
+                insn.operands[1].kind == OperandKind::Imm;
+            if (!is_ecx_adj) break;
+            ++adj_count;
+            idx = next_contiguous(idx);
+        }
+        if (adj_count > 0 && idx != kNpos && idx < insns_.size()) {
+            const DecodedInsn& jmp = insns_[idx];
+            if (jmp.op == Op::Jmp && jmp.flow == FlowClass::Jump &&
+                jmp.branch == BranchKind::Direct &&
+                jmp.branch_target.has_value() && !jmp.lock && jmp.rep == 0 &&
+                jmp.seg_override == SegOverride::None) {
+                const auto target_it = index_by_ea_.find(*jmp.branch_target);
+                if (target_it != index_by_ea_.end() &&
+                    !(target_it->second >= entry_index_ &&
+                      target_it->second <= idx)) {
+                    prologue_entry = target_it->second;
+                }
+            }
+        }
+    }
+
     // MSVC __SEH_prolog4 / __EH_prolog3* frame shapes. The helper (not this
     // function) performs the EBP frame setup, so the three-instruction entry
     // is the structural prologue; the matching epilogue helper call + ret[
@@ -4531,19 +4570,19 @@ void Lowerer::structural_analysis() {
     bool helper_prologue_shape = false;
     if (frame_recognized() &&
         in_.facts->frame == abi::BodyFrameKind::EhEbp) {
-        if (is_eh_prolog3_entry(insns_, entry_index_)) {
+        if (is_eh_prolog3_entry(insns_, prologue_entry)) {
             helper_prologue_shape = true;
-            mark(entry_index_, false);
-            mark(entry_index_ + 1, false);
-            mark(entry_index_ + 2, true);
+            mark(prologue_entry, false);
+            mark(prologue_entry + 1, false);
+            mark(prologue_entry + 2, true);
             for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
                 if (is_eh_epilog3_tail(insns_, k)) mark(k, true);
             }
-        } else if (is_seh_prolog4_entry(insns_, entry_index_)) {
+        } else if (is_seh_prolog4_entry(insns_, prologue_entry)) {
             helper_prologue_shape = true;
-            mark(entry_index_, false);
-            mark(entry_index_ + 1, false);
-            mark(entry_index_ + 2, true);
+            mark(prologue_entry, false);
+            mark(prologue_entry + 1, false);
+            mark(prologue_entry + 2, true);
             for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
                 if (is_seh_epilog4_tail(insns_, k)) mark(k, true);
             }
@@ -4563,7 +4602,7 @@ void Lowerer::structural_analysis() {
         std::vector<std::int32_t> gs_slots;
         bool has_seh_slot = false;
         std::int32_t seh_slot = 0;
-        std::size_t i = entry_index_;
+        std::size_t i = prologue_entry;
         bool ok = true;
         // EhEbp only: the recognized prologue candidate owns an SEH or GS
         // cookie structural slot (SEH registration pushes / lea+fs:[0] pair /
@@ -4572,10 +4611,10 @@ void Lowerer::structural_analysis() {
         if (frame == abi::BodyFrameKind::StandardEbp) {
             std::size_t fuzzy_setup = kNpos;
             if (in_.facts != nullptr && in_.facts->fuzzy_sp_aligned &&
-                match_fuzzy_sp_prologue(insns_, entry_index_, &fuzzy_setup)) {
+                match_fuzzy_sp_prologue(insns_, prologue_entry, &fuzzy_setup)) {
                 fuzzy_sp_matched_ = true;
                 fuzzy_sp_ebp_setup_idx_ = fuzzy_setup;
-                for (std::size_t k = entry_index_; k <= fuzzy_setup; ++k) {
+                for (std::size_t k = prologue_entry; k <= fuzzy_setup; ++k) {
                     candidate.push_back(k);
                 }
                 saved_regs.insert(3);
