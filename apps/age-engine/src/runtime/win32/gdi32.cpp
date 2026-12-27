@@ -25,8 +25,17 @@
 //     previous deterministic model driven by the full LOGFONT description.
 //     Both paths are keyed by the complete description (plus the glyph code /
 //     text bytes) and never by HDC.
-//   * TextOutA validates its arguments and records the call / glyph counts on
-//     the DC but writes no pixels: age-engine has no DC surface yet.
+//   * TextOutA follows emulator-lift's gdiDrawText exactly: a DC bound to a
+//     drawable guest surface (DirectDraw IDirectDrawSurface3::GetDC binds the
+//     DC to the surface pixel block via gdi32::bind_dc_surface) really
+//     rasterizes the same FreeType coverage used by GetGlyphOutlineA (or the
+//     deterministic fallback model when the host font backend is unavailable)
+//     into the surface: text color / background color, OPAQUE cell fill vs
+//     TRANSPARENT, CP932/UTF-8 decoding, per-glyph advance/origin, clipping,
+//     16/32bpp channel masks.  An unbound DC (CreateICA's DISPLAY DC) keeps
+//     lift's accounting-only behavior: the same glyph/pixel counts are
+//     recorded (text_calls / glyphs_drawn / pixels_written) and no pixels are
+//     written.
 //   * Region construction / boolean operations use the same canonical
 //     integer rectangle representation as emulator-lift (pixel-centre
 //     ellipse and odd-even polygon scanlines, y-band boolean algebra,
@@ -52,6 +61,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
@@ -63,6 +75,7 @@
 #include "kernel32_cp932.h"
 #include "runtime/dynamic_dispatch.h"
 #include "runtime/font_engine.h"
+#include "runtime/win32/gdi32_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::gdi32 {
@@ -1326,9 +1339,254 @@ struct DcState {
     std::int32_t bk_mode = kOpaque;
     bool display = false;
     std::string device;
+    // Optional target surface bound by DirectDraw GetDC (unbound = no
+    // drawable target; TextOutA aborts loudly on such a DC).
+    GdiDcSurface surface;
     std::uint32_t text_calls = 0;
     std::uint32_t glyphs_drawn = 0;
+    std::uint32_t pixels_written = 0;
 };
+
+// ---------------------------------------------------------------------------
+// DC surface rasterization (TextOutA on a surface-bound DC)
+// ---------------------------------------------------------------------------
+
+struct RgbColor {
+    int r = 0;
+    int g = 0;
+    int b = 0;
+};
+
+RgbColor decode_colorref(std::uint32_t colorref) {
+    RgbColor c;
+    c.r = static_cast<int>(colorref & 0xFFu);
+    c.g = static_cast<int>((colorref >> 8) & 0xFFu);
+    c.b = static_cast<int>((colorref >> 16) & 0xFFu);
+    return c;
+}
+
+unsigned mask_shift(std::uint32_t mask) {
+    unsigned shift = 0;
+    while (mask != 0u && (mask & 1u) == 0u) {
+        mask >>= 1;
+        ++shift;
+    }
+    return shift;
+}
+
+unsigned mask_bits(std::uint32_t mask) {
+    unsigned bits = 0;
+    while (mask != 0u) {
+        bits += mask & 1u;
+        mask >>= 1;
+    }
+    return bits;
+}
+
+// Same GDI channel math as emulator-lift's pixel_format helpers: expansion
+// floors (v*255/max), packing rounds ((v*max+127)/255).
+int expand_channel_gdi(std::uint32_t raw, std::uint32_t mask) {
+    if (mask == 0u) return 0;
+    const unsigned bits = mask_bits(mask);
+    if (bits == 0u) return 0;
+    const std::uint64_t maxv =
+        (bits >= 32u) ? 0xFFFFFFFFull : ((1ull << bits) - 1ull);
+    const std::uint64_t v =
+        (static_cast<std::uint64_t>(raw & mask)) >> mask_shift(mask);
+    return static_cast<int>(v * 255ull / maxv);
+}
+
+std::uint32_t pack_channel_gdi(unsigned v8, std::uint32_t mask) {
+    if (mask == 0u) return 0u;
+    const unsigned bits = mask_bits(mask);
+    if (bits == 0u) return 0u;
+    const std::uint64_t maxv =
+        (bits >= 32u) ? 0xFFFFFFFFull : ((1ull << bits) - 1ull);
+    unsigned v = v8 > 255u ? 255u : v8;
+    const std::uint64_t scaled =
+        (static_cast<std::uint64_t>(v) * maxv + 127ull) / 255ull;
+    return (static_cast<std::uint32_t>(scaled) << mask_shift(mask)) & mask;
+}
+
+bool surface_format_supported(const GdiDcSurfaceDesc& d) {
+    if (d.pixels_ea == 0u || d.width <= 0 || d.height <= 0) return false;
+    if (d.bpp != 16u && d.bpp != 32u) return false;
+    const std::uint32_t bytes = d.bpp / 8u;
+    if (bytes == 0u ||
+        static_cast<std::uint64_t>(d.width) * bytes >
+            static_cast<std::uint64_t>(d.pitch)) {
+        return false;
+    }
+    if (d.rmask == 0u || d.gmask == 0u || d.bmask == 0u) return false;
+    const std::uint32_t allowed =
+        d.bpp == 32u ? 0xFFFFFFFFu : 0x0000FFFFu;
+    if ((d.rmask & ~allowed) != 0u || (d.gmask & ~allowed) != 0u ||
+        (d.bmask & ~allowed) != 0u || (d.amask & ~allowed) != 0u) {
+        return false;
+    }
+    if ((d.rmask & d.gmask) != 0u || (d.rmask & d.bmask) != 0u ||
+        (d.gmask & d.bmask) != 0u) {
+        return false;
+    }
+    const std::uint64_t total =
+        static_cast<std::uint64_t>(d.pitch) * static_cast<std::uint64_t>(d.height);
+    if (total == 0u || total > 0xFFFFFFFFull) return false;
+    return true;
+}
+
+std::uint32_t read_surface_pixel(const std::uint8_t* base,
+                                 const GdiDcSurfaceDesc& s, int x, int y) {
+    const std::size_t bytes = s.bpp / 8u;
+    const std::size_t off = static_cast<std::size_t>(y) * s.pitch +
+                            static_cast<std::size_t>(x) * bytes;
+    std::uint32_t value = 0;
+    std::memcpy(&value, base + off, bytes);
+    return value;
+}
+
+void store_surface_pixel(std::uint8_t* base, const GdiDcSurfaceDesc& s, int x,
+                         int y, std::uint32_t value) {
+    const std::size_t bytes = s.bpp / 8u;
+    const std::size_t off = static_cast<std::size_t>(y) * s.pitch +
+                            static_cast<std::size_t>(x) * bytes;
+    std::memcpy(base + off, &value, bytes);
+}
+
+void fill_surface_rect(std::uint8_t* base, const GdiDcSurfaceDesc& s, int x0,
+                       int y0, int w, int h, const RgbColor& color) {
+    const std::uint32_t solid = pack_channel_gdi(color.r, s.rmask) |
+                                pack_channel_gdi(color.g, s.gmask) |
+                                pack_channel_gdi(color.b, s.bmask);
+    for (int row = 0; row < h; ++row) {
+        const int y = y0 + row;
+        if (y < 0 || y >= s.height) continue;
+        for (int col = 0; col < w; ++col) {
+            const int x = x0 + col;
+            if (x < 0 || x >= s.width) continue;
+            store_surface_pixel(base, s, x, y, solid);
+        }
+    }
+}
+
+void blend_surface_pixel(std::uint8_t* base, const GdiDcSurfaceDesc& s, int x,
+                         int y, const RgbColor& color, int coverage,
+                         std::uint32_t* written) {
+    if (x < 0 || y < 0 || x >= s.width || y >= s.height) return;
+    if (coverage <= 0) return;
+    if (coverage > 255) coverage = 255;
+    const std::uint32_t before = read_surface_pixel(base, s, x, y);
+    const int dr = expand_channel_gdi(before, s.rmask);
+    const int dg = expand_channel_gdi(before, s.gmask);
+    const int db = expand_channel_gdi(before, s.bmask);
+    const int keep = 255 - coverage;
+    const int r = (color.r * coverage + dr * keep) / 255;
+    const int g = (color.g * coverage + dg * keep) / 255;
+    const int b = (color.b * coverage + db * keep) / 255;
+    std::uint32_t out =
+        before & ~(s.rmask | s.gmask | s.bmask);
+    out |= pack_channel_gdi(static_cast<unsigned>(r), s.rmask);
+    out |= pack_channel_gdi(static_cast<unsigned>(g), s.gmask);
+    out |= pack_channel_gdi(static_cast<unsigned>(b), s.bmask);
+    store_surface_pixel(base, s, x, y, out);
+    if (written != nullptr) ++*written;
+}
+
+// Renders one TextOutA string into the bound surface (surface != nullptr), or
+// performs lift's screen-DC accounting (surface == nullptr).  FontEngine glyph
+// coverage is authoritative when the backend is available; otherwise the
+// deterministic FontModel fallback (filled glyph boxes) is used, exactly like
+// GetGlyphOutlineA's fallback.  Never called with the GDI table lock held.
+bool paint_text(ThreadCtx& thread, const FontDesc& desc,
+                std::uint32_t text_color, std::uint32_t bk_color,
+                std::int32_t bk_mode, const GdiDcSurface* surface, int x, int y,
+                const std::string& text, std::uint32_t* glyphs_out,
+                std::uint32_t* pixels_out) {
+    if (glyphs_out != nullptr) *glyphs_out = 0u;
+    if (pixels_out != nullptr) *pixels_out = 0u;
+    if (thread.process == nullptr) {
+        return false;
+    }
+    std::uint8_t* base = nullptr;
+    if (surface != nullptr) {
+        if (!surface->bound() || !surface_format_supported(surface->desc)) {
+            return false;
+        }
+        MemoryArena& memory = thread.process->memory();
+        const std::uint64_t total =
+            static_cast<std::uint64_t>(surface->desc.pitch) *
+            static_cast<std::uint64_t>(surface->desc.height);
+        if (!memory.range_writable(surface->desc.pixels_ea,
+                                   static_cast<std::size_t>(total))) {
+            return false;
+        }
+        base = memory.base() + surface->desc.pixels_ea;
+    }
+
+    FontEngine* fonts = font_engine_if_available(thread);
+    FontModel model;
+    bool have_model = false;
+    if (fonts != nullptr) {
+        have_model = real_text_metrics(*fonts, desc, &model);
+    }
+    if (!have_model) {
+        model = metrics_cache().model(desc);
+    }
+    const int cell_height = std::max(0, model.height);
+    const int baseline = y + model.ascent;
+    const RgbColor fg = decode_colorref(text_color);
+    const RgbColor bg = decode_colorref(bk_color);
+    std::vector<char32_t> codepoints;
+    decode_engine_text(desc, text, &codepoints);
+    int pen = x;
+    std::uint32_t glyphs = 0u;
+    std::uint32_t pixels = 0u;
+    for (const char32_t cp : codepoints) {
+        GlyphModel glyph;
+        bool used_engine = false;
+        if (fonts != nullptr) {
+            used_engine = real_glyph(*fonts, desc, cp, &glyph);
+        }
+        if (!used_engine) {
+            glyph = metrics_cache().glyph(desc, cp);
+        }
+        const std::uint32_t bw = glyph.black_box_x;
+        const std::uint32_t bh = glyph.black_box_y;
+        if (bw > 8192u || bh > 8192u) return false;
+        const std::size_t needed =
+            static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh);
+        const bool have_coverage = used_engine &&
+                                   glyph.coverage.size() >= needed;
+        if (surface != nullptr && bk_mode == kOpaque) {
+            fill_surface_rect(base, surface->desc, pen, y, glyph.advance,
+                              cell_height, bg);
+        }
+        for (std::uint32_t row = 0; row < bh; ++row) {
+            for (std::uint32_t col = 0; col < bw; ++col) {
+                const int coverage =
+                    have_coverage
+                        ? static_cast<int>(
+                              glyph.coverage[static_cast<std::size_t>(row) * bw +
+                                             col])
+                        : 255;
+                if (coverage <= 0) continue;
+                if (surface != nullptr) {
+                    blend_surface_pixel(
+                        base, surface->desc,
+                        pen + glyph.origin_x + static_cast<int>(col),
+                        baseline - glyph.origin_y + static_cast<int>(row), fg,
+                        coverage, &pixels);
+                } else {
+                    ++pixels;  // screen DC: same coverage accounting, no write
+                }
+            }
+        }
+        ++glyphs;
+        pen += glyph.advance;
+    }
+    if (glyphs_out != nullptr) *glyphs_out = glyphs;
+    if (pixels_out != nullptr) *pixels_out = pixels;
+    return true;
+}
 
 enum class GdiKind : std::uint8_t {
     Dc,
@@ -2557,8 +2815,6 @@ std::uint32_t SetBkMode(ThreadCtx& thread, std::uint32_t arg0,
 std::uint32_t TextOutA(ThreadCtx& thread, std::uint32_t arg0,
                        std::uint32_t arg1, std::uint32_t arg2,
                        std::uint32_t arg3, std::uint32_t arg4) {
-    (void)arg1;
-    (void)arg2;
     if (thread.process == nullptr) {
         return 0u;
     }
@@ -2568,29 +2824,56 @@ std::uint32_t TextOutA(ThreadCtx& thread, std::uint32_t arg0,
         return 0u;
     }
     FontDesc desc;
-    if (!copy_dc_font(thread, arg0, &desc)) {
-        return 0u;
-    }
-    std::uint32_t glyphs = 0;
+    std::uint32_t text_color = 0x00FFFFFFu;
+    std::uint32_t bk_color = 0u;
+    std::int32_t bk_mode = kOpaque;
+    GdiDcSurface surface;
     {
-        std::size_t pos = 0;
-        while (pos < text.size()) {
-            std::size_t consumed = 1;
-            bool blank = false;
-            (void)consume_char(desc, text, pos, &consumed, &blank);
-            (void)blank;
-            ++glyphs;
-            pos += consumed == 0 ? 1 : consumed;
+        GdiStore& s = store();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.objects.find(arg0);
+        if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+            return 0u;
         }
+        const DcState& dc = it->second.dc;
+        desc = dc.font;
+        text_color = dc.text_color;
+        bk_color = dc.bk_color;
+        bk_mode = dc.bk_mode;
+        surface = dc.surface;
     }
-    GdiStore& s = store();
-    std::lock_guard<std::mutex> lock(s.mutex);
-    const auto it = s.objects.find(arg0);
-    if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+    if (surface.bound() && surface.owner != thread.process) {
+        std::fprintf(stderr,
+                     "age-engine win32 shim: gdi32!TextOutA: hdc=0x%08X surface "
+                     "binding belongs to a different process\n",
+                     static_cast<unsigned>(arg0));
+        std::fflush(stderr);
+        std::abort();
+    }
+    std::uint32_t glyphs = 0u;
+    std::uint32_t pixels = 0u;
+    const GdiDcSurface* target = surface.bound() ? &surface : nullptr;
+    if (!paint_text(thread, desc, text_color, bk_color, bk_mode, target,
+                    static_cast<int>(arg1), static_cast<int>(arg2), text,
+                    &glyphs, &pixels)) {
+        std::fprintf(stderr,
+                     "age-engine win32 shim: gdi32!TextOutA: rasterizing into "
+                     "the DC target failed (unsupported format, missing "
+                     "surface or unwritable pixels)\n");
+        std::fflush(stderr);
         return 0u;
     }
-    ++it->second.dc.text_calls;
-    it->second.dc.glyphs_drawn += glyphs;
+    {
+        GdiStore& s = store();
+        std::lock_guard<std::mutex> lock(s.mutex);
+        const auto it = s.objects.find(arg0);
+        if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+            return 0u;
+        }
+        ++it->second.dc.text_calls;
+        it->second.dc.glyphs_drawn += glyphs;
+        it->second.dc.pixels_written += pixels;
+    }
     return 1u;
 }
 
@@ -2638,6 +2921,69 @@ std::uint32_t SetTextColor(ThreadCtx& thread, std::uint32_t arg0,
     const std::uint32_t old = it->second.dc.text_color;
     it->second.dc.text_color = arg1;
     return old;
+}
+
+// ---------------------------------------------------------------------------
+// DC surface binding shared with DirectDraw GetDC / ReleaseDC
+// ---------------------------------------------------------------------------
+
+bool bind_dc_surface(ThreadCtx& thread, std::uint32_t hdc,
+                     const GdiDcSurfaceDesc& desc) {
+    if (thread.process == nullptr) {
+        return false;
+    }
+    if (!surface_format_supported(desc)) {
+        std::fprintf(stderr,
+                     "age-engine win32 shim: gdi32!bind_dc_surface: "
+                     "unsupported format (bpp=%u masks=%08X/%08X/%08X/%08X "
+                     "pitch=%u %dx%d) for hdc=0x%08X\n",
+                     static_cast<unsigned>(desc.bpp),
+                     static_cast<unsigned>(desc.rmask),
+                     static_cast<unsigned>(desc.gmask),
+                     static_cast<unsigned>(desc.bmask),
+                     static_cast<unsigned>(desc.amask),
+                     static_cast<unsigned>(desc.pitch),
+                     static_cast<int>(desc.width),
+                     static_cast<int>(desc.height),
+                     static_cast<unsigned>(hdc));
+        std::fflush(stderr);
+        return false;
+    }
+    const std::uint64_t total =
+        static_cast<std::uint64_t>(desc.pitch) *
+        static_cast<std::uint64_t>(desc.height);
+    if (!thread.process->memory().range_writable(
+            desc.pixels_ea, static_cast<std::size_t>(total))) {
+        std::fprintf(stderr,
+                     "age-engine win32 shim: gdi32!bind_dc_surface: pixels "
+                     "0x%08X (+%llu bytes) are not writable in guest memory\n",
+                     static_cast<unsigned>(desc.pixels_ea),
+                     static_cast<unsigned long long>(total));
+        std::fflush(stderr);
+        return false;
+    }
+    GdiStore& s = store();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto it = s.objects.find(hdc);
+    if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+        return false;
+    }
+    it->second.dc.surface.owner = thread.process;
+    it->second.dc.surface.desc = desc;
+    return true;
+}
+
+bool unbind_dc_surface(ThreadCtx& thread, std::uint32_t hdc) {
+    (void)thread;
+    GdiStore& s = store();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto it = s.objects.find(hdc);
+    if (it == s.objects.end() || it->second.kind != GdiKind::Dc) {
+        return false;
+    }
+    it->second.dc.surface.owner = nullptr;
+    it->second.dc.surface.desc = GdiDcSurfaceDesc{};
+    return true;
 }
 
 }  // namespace age::runtime::win32::gdi32

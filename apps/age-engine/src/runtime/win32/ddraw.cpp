@@ -17,9 +17,11 @@
 //
 // Unimplemented flags / structures (DDBLTFX, DESTCOLORKEY, unknown Blt/Flip
 // bits) abort loudly instead of silently succeeding.  GetDC returns a real
-// GDI DC handle (gdi32::create_memory_dc); age-engine's GDI TextOutA records
-// the call on the DC but writes no pixels (the runtime has no DC surface yet),
-// so text drawn through a DDraw surface DC is not painted into the surface.
+// GDI DC handle (gdi32::create_memory_dc) bound to this surface's pixel block
+// (format/dimensions/pitch/masks); GDI TextOutA rasterizes glyph coverage
+// into those same pixels, and ReleaseDC unbinds/deletes the DC.  Destroying a
+// surface with an outstanding DC unbinds and deletes that DC so no dangling
+// binding can write freed guest pixels.
 
 #include <algorithm>
 #include <cstdarg>
@@ -722,7 +724,6 @@ void destroy_surface_state(ThreadCtx& thread, std::uint32_t st) {
     const std::uint32_t d = get_device_state(thread, nullptr);
     const std::uint32_t pixels = state_rd(thread, st, kSfArena);
     const std::uint32_t hdc = state_rd(thread, st, kSfHdc);
-    const std::uint32_t dc_count = state_rd(thread, st, kSfDcCount);
     if (d != 0u) {
         std::uint32_t prev = 0u;
         std::uint32_t cur = state_rd(thread, d, kDevSurfaceHead);
@@ -749,7 +750,8 @@ void destroy_surface_state(ThreadCtx& thread, std::uint32_t st) {
             state_rd(thread, st, kSfPitch));
         (void)state_wr(thread, d, kDevBytesUsed, used > own ? used - own : 0u);
     }
-    if (hdc != 0u && dc_count != 0u) {
+    if (hdc != 0u) {
+        (void)::age::runtime::win32::gdi32::unbind_dc_surface(thread, hdc);
         (void)::age::runtime::win32::gdi32::DeleteDC(thread, hdc);
     }
     (void)state_wr(thread, st, kSfMagicOff, 0u);
@@ -1376,6 +1378,27 @@ std::uint32_t com_IDirectDrawSurface3_GetDC(ThreadCtx& thread,
             ddraw_log("GetDC", "creating a GDI DC failed");
             return kGeneric;
         }
+        ::age::runtime::win32::gdi32::GdiDcSurfaceDesc bound;
+        bound.pixels_ea = s.arena;
+        bound.width = s.width;
+        bound.height = s.height;
+        bound.pitch = s.pitch;
+        bound.bpp = s.format.bpp;
+        bound.rmask = s.format.rmask;
+        bound.gmask = s.format.gmask;
+        bound.bmask = s.format.bmask;
+        bound.amask = s.format.amask;
+        if (!::age::runtime::win32::gdi32::bind_dc_surface(thread, hdc,
+                                                           bound)) {
+            ddraw_log("GetDC",
+                      "binding DC 0x%08X to surface pixels 0x%08X "
+                      "(format %ubpp) failed",
+                      static_cast<unsigned>(hdc),
+                      static_cast<unsigned>(s.arena),
+                      static_cast<unsigned>(s.format.bpp));
+            (void)::age::runtime::win32::gdi32::DeleteDC(thread, hdc);
+            return kGeneric;
+        }
         (void)state_wr(thread, s.state, kSfHdc, hdc);
     }
     const std::uint32_t count = s.dc_count + 1u;
@@ -1411,6 +1434,7 @@ std::uint32_t com_IDirectDrawSurface3_ReleaseDC(ThreadCtx& thread,
     const std::uint32_t count = s.dc_count - 1u;
     (void)state_wr(thread, st, kSfDcCount, count);
     if (count == 0u) {
+        (void)::age::runtime::win32::gdi32::unbind_dc_surface(thread, hdc);
         (void)::age::runtime::win32::gdi32::DeleteDC(thread, hdc);
         (void)state_wr(thread, st, kSfHdc, 0u);
     }

@@ -104,7 +104,7 @@ GDI32.dll	PtInRegion	half-open canonical rectangle hit test; invalid region -> F
 GDI32.dll	RemoveFontMemResourceEx	O(1) erase of memory-font token; invalid/wrong kind -> FALSE
 GDI32.dll	DeleteDC	O(1) erase DC; decrements selected-object refcounts; invalid -> FALSE
 GDI32.dll	EnumFontFamiliesExA	resolves guest callback via guest_fn_lookup(); emits 16 CP932 family names with echoed lfCharSet and TRUETYPE_FONTTYPE(4), stops on 0
-GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely
+GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely; display DC is metrics-only (unbound) like lift
 GDI32.dll	GetRegionData	RGNDATA (32B header + 16B rects); NULL/short buffer -> required bytes; success -> 1
 GDI32.dll	GetRgnBox	writes bounds (empty -> 0,0,0,0) and returns NULL/SIMPLE/COMPLEX region type
 GDI32.dll	CreateRectRgn	canonical rectangle region; empty/degenerate still returns a handle
@@ -113,7 +113,7 @@ GDI32.dll	CreatePolygonRgn	integer pixel-centre odd-even scanlines; WINDING refu
 GDI32.dll	CombineRgn	AND/OR/XOR/DIFF/COPY via y-band rectangle algebra; COPY ignores src2
 GDI32.dll	CreateEllipticRgnIndirect	integer scanline ellipse inside RECT; invalid/out-of-range -> NULL
 GDI32.dll	SetBkMode	TRANSPARENT(1)/OPAQUE(2); returns previous mode; invalid mode -> 0
-GDI32.dll	TextOutA	validates DC/text and records text_calls/glyphs_drawn; no pixel surface yet
+GDI32.dll	TextOutA	lift gdiDrawText semantics: a DC bound to drawable guest pixels (DDraw IDirectDrawSurface3::GetDC) rasterizes FreeType glyph coverage (deterministic FontModel fallback when the host font is unavailable) with COLORREF text/bk color, OPAQUE cell fill vs TRANSPARENT, CP932/UTF-8 decode, per-glyph advance/origin, clipping, 16/32bpp channel masks; unbound display DC keeps lift's accounting-only behavior (text_calls/glyphs_drawn/pixels_written, no pixels written)
 GDI32.dll	GetCurrentObject	OBJ_FONT defaults to stock GUI font; returns current bitmap/pen/brush/palette handles
 GDI32.dll	SetTextColor	stores COLORREF and returns previous color; invalid DC -> 0
 KERNEL32.dll	CreateFileA	Vfs file open; access/append bits; dispositions; CREATE_ALWAYS/OPEN_ALWAYS existing sets last_error 183; bidirectional sharing; writes only in overlay
@@ -295,7 +295,7 @@ USER32.dll	SetWindowLongA	updates GWL_WNDPROC/STYLE/EXSTYLE/USERDATA and returns
 USER32.dll	SetMenu	records HMENU on a valid window and returns TRUE (also TRUE for unknown HWND, lift no-op contract)
 USER32.dll	LoadMenuA	deterministic fake HMENU 0x00010001 (no menu resource parsing)
 USER32.dll	DrawMenuBar	valid HWND -> TRUE; invalid -> FALSE + 1400
-USER32.dll	WaitMessage	non-blocking deterministic TRUE; pumps due user32 timers into the queue
+USER32.dll	WaitMessage	non-blocking deterministic TRUE; pumps SDL host events (pump_events(0)+drain) and due user32 timers into the queue
 USER32.dll	GetWindowRect	writes outer rect (x,y,x+outer_w,y+outer_h); bad pointer -> FALSE + 87/1400
 d3dx9_43.dll	D3DXMatrixTranslation	row-vector D3DXMATRIX translation (flat 12/13/14); returns pOut
 d3dx9_43.dll	D3DXMatrixRotationYawPitchRoll	roll->pitch->yaw row-vector rotation Rz*Rx*Ry with double intermediates; returns pOut
