@@ -1251,7 +1251,9 @@ std::uint32_t UnhookWindowsHookEx(ThreadCtx&, std::uint32_t) {
 }
 
 std::uint32_t WaitMessage(ThreadCtx& thread) {
-    // Non-blocking wait: make due timers visible to the following queue scans.
+    // Non-blocking wait (same non-blocking platform deviation as lift): pump
+    // SDL host events and due timers into the calling thread's queue.
+    pump_user32_host_events(thread);
     pump_user32_timers(thread);
     return 1u;
 }

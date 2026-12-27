@@ -37,6 +37,11 @@ void enqueue_user32_message(::age::runtime::ThreadCtx& thread,
                             std::uint32_t hwnd, std::uint32_t message,
                             std::uint32_t wparam, std::uint32_t lparam);
 
+// Non-blocking host event pump + drain into the calling thread's queue
+// (host.pump_events(0) + drain_host_messages; never sleeps or advances any
+// clock).  Used by WaitMessage.
+void pump_user32_host_events(::age::runtime::ThreadCtx& thread);
+
 // Synthesize WM_TIMER messages for the calling thread's due timers (periodic
 // timers reschedule, elapse == 0 timers are one-shot).  Must be called
 // without holding the window-table lock.

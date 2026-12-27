@@ -767,6 +767,15 @@ void enqueue_user32_message(ThreadCtx& thread, std::uint32_t hwnd,
     enqueue_message(thread, hwnd, message, wparam, lparam);
 }
 
+void pump_user32_host_events(ThreadCtx& thread) {
+    if (thread.process == nullptr) {
+        return;
+    }
+    SdlHost& host = thread.process->host();
+    host.pump_events(0);
+    drain_host_messages(thread);
+}
+
 std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut,
                         std::uint32_t lpFmt, ...) {
     if (thread.process == nullptr || lpOut == 0u || lpFmt == 0u) {
