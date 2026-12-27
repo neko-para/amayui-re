@@ -1809,6 +1809,9 @@ struct CleanupSlot {
     // same-block [esp+disp] write; cross-block/inferred slots stay fail-closed
     // here.
     bool direct = false;
+    // True for a direct caller-cleanup slot that originated from a
+    // PendingRef::Kind::EspSlot (sub esp, N allocation) rather than a push/phi.
+    bool esp_slot = false;
 };
 
 bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
@@ -1820,7 +1823,8 @@ bool cleanup_stack_same(const std::vector<CleanupSlot>& a,
             a[i].phi_slot != b[i].phi_slot ||
             a[i].ambiguous != b[i].ambiguous ||
             a[i].tentative != b[i].tentative ||
-            a[i].direct != b[i].direct) {
+            a[i].direct != b[i].direct ||
+            a[i].esp_slot != b[i].esp_slot) {
             return false;
         }
     }
@@ -14913,9 +14917,6 @@ bool Lowerer::direct_caller_cleanup_call(
     if (abi.cleanup != abi::CleanupOwner::Caller) return false;
     // These cases downgrade the call to a manual call during emission.
     if (resolution_st0_inputs(abi) != 0) return false;
-    if (effective_return_kind(abi.return_kind) == abi::ReturnKind::Double) {
-        return false;
-    }
     // A variadic minimum-fixed-arity call can land here with pending < slots:
     // the fixed prefix it does own keeps its caller-cleanup pop slots.
     if (pending.size() > gate.slots) return false;
@@ -14942,6 +14943,8 @@ bool Lowerer::direct_caller_cleanup_call(
                     PendingRef::Kind::Phi) {
                 return false;
             }
+        } else if (ref.kind == PendingRef::Kind::EspSlot) {
+            continue;
         } else {
             return false;
         }
@@ -15194,8 +15197,8 @@ void Lowerer::compute_push_usage() {
                 for (std::size_t q = 0; q < lanes; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
-                    if (slot.ambiguous || slot.tentative ||
-                        !slot.direct || slot.push_index == kNpos) {
+                    if (slot.ambiguous || slot.tentative || !slot.direct ||
+                        (slot.push_index == kNpos && !slot.esp_slot)) {
                         ok = false;
                         break;
                     }
@@ -15509,8 +15512,11 @@ void Lowerer::compute_push_usage() {
                                     if (ref.kind == PendingRef::Kind::Phi) {
                                         slot.phi_block = ref.block;
                                         slot.phi_slot = ref.slot;
-                                    } else {
+                                    } else if (ref.kind ==
+                                               PendingRef::Kind::Push) {
                                         slot.push_index = ref.push_index;
+                                    } else {
+                                        slot.esp_slot = true;
                                     }
                                     slot.direct = true;
                                     cleanup.push_back(slot);
@@ -17862,8 +17868,8 @@ void Lowerer::analyze_indirect_calls() {
                 for (std::size_t q = 0; q < lanes; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
-                    if (slot.ambiguous || slot.tentative ||
-                        !slot.direct || slot.push_index == kNpos) {
+                    if (slot.ambiguous || slot.tentative || !slot.direct ||
+                        (slot.push_index == kNpos && !slot.esp_slot)) {
                         ok = false;
                         break;
                     }
@@ -18068,8 +18074,11 @@ void Lowerer::analyze_indirect_calls() {
                                 if (ref.kind == PendingRef::Kind::Phi) {
                                     slot.phi_block = ref.block;
                                     slot.phi_slot = ref.slot;
-                                } else {
+                                } else if (ref.kind ==
+                                           PendingRef::Kind::Push) {
                                     slot.push_index = ref.push_index;
+                                } else {
+                                    slot.esp_slot = true;
                                 }
                                 slot.direct = true;
                                 cleanup.push_back(slot);
