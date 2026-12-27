@@ -1150,6 +1150,7 @@ int main(int argc, char** argv) {
     }
 
     // ---- ABI resolution (manual override + caller completion + tail) ----
+    std::vector<std::pair<guest_ea, std::string>> redundant_overrides;
     std::vector<Entry> entries(prepared.size());
     for (std::size_t i = 0; i < prepared.size(); ++i) {
         const Prepared& p = prepared[i];
@@ -1178,6 +1179,29 @@ int main(int argc, char** argv) {
             entry.resolution = resolve_body_abi(
                 body, entry.completion, manual, p.extent_ok,
                 p.extent_complete);
+            const bool is_host =
+                have_host_overrides &&
+                host_overrides.entries.count(p.input.ea) != 0;
+            if (!is_host) {
+                const BodyAbiResolution auto_res = resolve_body_abi(
+                    body, entry.completion, nullptr, p.extent_ok,
+                    p.extent_complete);
+                if (auto_res.generated == entry.resolution.generated &&
+                    auto_res.ecx == entry.resolution.ecx &&
+                    auto_res.edx == entry.resolution.edx &&
+                    auto_res.eax == entry.resolution.eax &&
+                    auto_res.ebx == entry.resolution.ebx &&
+                    auto_res.esi == entry.resolution.esi &&
+                    auto_res.edi == entry.resolution.edi &&
+                    auto_res.stack_offsets == entry.resolution.stack_offsets &&
+                    auto_res.cleanup == entry.resolution.cleanup &&
+                    auto_res.ret_imm_bytes == entry.resolution.ret_imm_bytes &&
+                    auto_res.return_unconfirmed ==
+                        entry.resolution.return_unconfirmed) {
+                    redundant_overrides.push_back(
+                        {p.input.ea, manual_group});
+                }
+            }
             continue;
         }
         if (entry.deny_reason.empty() && p.scan_ok) {
@@ -2517,5 +2541,10 @@ int main(int argc, char** argv) {
     for (const auto& [reason, count] : primary_reason_counts) {
         std::cout << "whole_reason_" << reason << "=" << count << "\n";
     }
+    for (const auto& [ea, group] : redundant_overrides) {
+        std::cout << "redundant_override=" << hex_ea(ea)
+                  << " group=" << group << "\n";
+    }
+    std::cout << "redundant_overrides=" << redundant_overrides.size() << "\n";
     return 0;
 }
