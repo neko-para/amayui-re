@@ -17366,11 +17366,64 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             find_same_block_add_esp(index, &cleanup_words);
         if (has_cleanup) {
             if (cleanup_words > pending.size()) {
-                ambiguous.push_back(
-                    {Reason::IndirectSignatureAmbiguous,
-                     "add esp cleanup " + std::to_string(cleanup_words) +
-                         " exceeds pending stack args " +
-                         std::to_string(pending.size())});
+                // Merged cdecl `add esp` cleanup: a preceding call in the same
+                // basic block may have deferred its caller cleanup to this
+                // `add esp` (e.g. `call r1; push..; call r2; add esp, N`).
+                // Only accept when the local non-save push/reserve count across
+                // the preceding uncleaned call(s) plus `pending.size()` matches
+                // `cleanup_words` exactly.
+                std::size_t merged_words = pending.size();
+                std::size_t prev_calls = 0;
+                const std::size_t block_begin = blocks_[block].begin;
+                bool in_prev_call = false;
+                for (std::size_t k = index; k > block_begin;) {
+                    --k;
+                    const DecodedInsn& prev = insns_[k];
+                    if (k < states_.size() && states_[k].structural) {
+                        continue;
+                    }
+                    if (k < states_.size() &&
+                        (states_[k].manual_pre || states_[k].clears_pending)) {
+                        break;
+                    }
+                    std::size_t prev_cleanup = 0;
+                    if (plain_add_esp_cleanup_delta(prev, &prev_cleanup)) {
+                        break;
+                    }
+                    if (prev.op == Op::Jmp || prev.op == Op::Jcc ||
+                        prev.op == Op::Ret || prev.op == Op::Leave ||
+                        (prev.branch != BranchKind::None &&
+                         prev.op != Op::Call)) {
+                        break;
+                    }
+                    if (prev.op == Op::Call) {
+                        in_prev_call = true;
+                        ++prev_calls;
+                    } else if (in_prev_call) {
+                        if (k < states_.size() && states_[k].reserve_slots > 0) {
+                            merged_words += states_[k].reserve_slots;
+                        } else if (prev.op == Op::Push &&
+                                   !(k < states_.size() &&
+                                     states_[k].save_push)) {
+                            ++merged_words;
+                        }
+                    }
+                    if (k < is_branch_target_.size() &&
+                        is_branch_target_[k]) {
+                        break;
+                    }
+                }
+                if (prev_calls > 0 && merged_words == cleanup_words) {
+                    effective_stack_args = pending.size();
+                    out.stack_args = static_cast<u8>(
+                        pending.size() > 255 ? 255 : pending.size());
+                } else {
+                    ambiguous.push_back(
+                        {Reason::IndirectSignatureAmbiguous,
+                         "add esp cleanup " + std::to_string(cleanup_words) +
+                             " exceeds pending stack args " +
+                             std::to_string(pending.size())});
+                }
             } else {
                 effective_stack_args = cleanup_words;
                 out.stack_args = static_cast<u8>(
