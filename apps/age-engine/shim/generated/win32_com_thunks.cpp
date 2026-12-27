@@ -793,6 +793,10 @@ std::uint32_t com_method_ID3DXMesh_CloneMeshFVF(std::uint32_t self, std::uint32_
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_CloneMeshFVF(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
+std::uint32_t com_method_ID3DXMesh_DrawSubset(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_DrawSubset(::age::runtime::current_thread(), self, arg0);
+}
+
 std::uint32_t com_method_ID3DXMesh_GetAttributeTable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetAttributeTable(::age::runtime::current_thread(), self, arg0, arg1);
 }
@@ -867,13 +871,6 @@ std::uint32_t com_method_ID3DXMesh_UnlockIndexBuffer(std::uint32_t self) {
 
 std::uint32_t com_method_ID3DXMesh_UnlockVertexBuffer(std::uint32_t self) {
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_UnlockVertexBuffer(::age::runtime::current_thread(), self);
-}
-
-[[noreturn]] std::uint32_t com_trap_ID3DXMesh_0C(std::uint32_t self) {
-    (void)self;
-    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXMesh", "unsupported+0x0C", 0x0Cu);
-    std::fflush(stderr);
-    std::abort();
 }
 
 [[noreturn]] std::uint32_t com_trap_ID3DXMesh_30(std::uint32_t self) {
@@ -3430,6 +3427,7 @@ const DynamicShimEntry kComShimEntries[] = {
     {"ID3DXEffect", "unsupported+0xF8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_F8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "CloneMeshFVF", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_CloneMeshFVF), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXMesh", "DrawSubset", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_DrawSubset), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetAttributeTable", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetAttributeTable), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetDeclaration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetDeclaration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXMesh", "GetDevice", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_GetDevice), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
@@ -3449,7 +3447,6 @@ const DynamicShimEntry kComShimEntries[] = {
     {"ID3DXMesh", "UnlockAttributeBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockAttributeBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "UnlockIndexBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockIndexBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "UnlockVertexBuffer", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXMesh_UnlockVertexBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32})},
-    {"ID3DXMesh", "unsupported+0x0C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_0C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x30", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_30), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x50", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_50), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXMesh", "unsupported+0x54", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXMesh_54), make_signature_tag(RetTag::U32, {ArgTag::U32})},
@@ -4116,35 +4113,35 @@ const ::age::runtime::ComVtableSlot kComVtable_ID3DXEffect[] = {
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXMesh[] = {
-    {0x00u, 0x7E900A70u},
+    {0x00u, 0x7E900A80u},
     {0x04u, 0x7E900980u},
-    {0x08u, 0x7E900A80u},
-    {0x0Cu, 0x7E900AD0u},
-    {0x10u, 0x7E900A00u},
-    {0x14u, 0x7E900A10u},
-    {0x18u, 0x7E9009D0u},
-    {0x1Cu, 0x7E9009B0u},
-    {0x20u, 0x7E9009F0u},
-    {0x24u, 0x7E900A20u},
-    {0x28u, 0x7E9009C0u},
+    {0x08u, 0x7E900A90u},
+    {0x0Cu, 0x7E9009A0u},
+    {0x10u, 0x7E900A10u},
+    {0x14u, 0x7E900A20u},
+    {0x18u, 0x7E9009E0u},
+    {0x1Cu, 0x7E9009C0u},
+    {0x20u, 0x7E900A00u},
+    {0x24u, 0x7E900A30u},
+    {0x28u, 0x7E9009D0u},
     {0x2Cu, 0x7E900990u},
     {0x30u, 0x7E900AE0u},
-    {0x34u, 0x7E900A30u},
-    {0x38u, 0x7E9009E0u},
-    {0x3Cu, 0x7E900A60u},
-    {0x40u, 0x7E900AC0u},
-    {0x44u, 0x7E900A50u},
-    {0x48u, 0x7E900AB0u},
-    {0x4Cu, 0x7E9009A0u},
+    {0x34u, 0x7E900A40u},
+    {0x38u, 0x7E9009F0u},
+    {0x3Cu, 0x7E900A70u},
+    {0x40u, 0x7E900AD0u},
+    {0x44u, 0x7E900A60u},
+    {0x48u, 0x7E900AC0u},
+    {0x4Cu, 0x7E9009B0u},
     {0x50u, 0x7E900AF0u},
     {0x54u, 0x7E900B00u},
     {0x58u, 0x7E900B10u},
     {0x5Cu, 0x7E900B20u},
-    {0x60u, 0x7E900A40u},
-    {0x64u, 0x7E900AA0u},
+    {0x60u, 0x7E900A50u},
+    {0x64u, 0x7E900AB0u},
     {0x68u, 0x7E900B30u},
     {0x6Cu, 0x7E900B40u},
-    {0x70u, 0x7E900A90u},
+    {0x70u, 0x7E900AA0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_ID3DXSprite[] = {

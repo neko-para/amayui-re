@@ -178,6 +178,7 @@ std::uint32_t com_ID3DXEffect_SetValue(ThreadCtx& thread, std::uint32_t self, st
 std::uint32_t com_ID3DXEffect_SetVector(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_ID3DXEffect_ValidateTechnique(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_CloneMeshFVF(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_ID3DXMesh_DrawSubset(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_GetAttributeTable(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_ID3DXMesh_GetDeclaration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXMesh_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);

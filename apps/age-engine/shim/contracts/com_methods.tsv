@@ -480,3 +480,4 @@ IDirectDrawSurface3	0x64	Lock	4	u32	ddraw::com_IDirectDrawSurface3_Lock	returns 
 IDirectDrawSurface3	0x68	ReleaseDC	1	u32	ddraw::com_IDirectDrawSurface3_ReleaseDC	balances GetDC; last release destroys the GDI DC
 IDirectDrawSurface3	0x74	SetColorKey	2	u32	ddraw::com_IDirectDrawSurface3_SetColorKey	records DDCKEY_SRCBLT/DESTBLT low..high
 IDirectDrawSurface3	0x80	Unlock	1	u32	ddraw::com_IDirectDrawSurface3_Unlock	validates lpSurface against the active lock level; not locked -> DDERR_NOTLOCKED
+ID3DXMesh	0x0C	DrawSubset	1	u32	d3dx9_43::com_ID3DXMesh_DrawSubset	sets FVF/stream/indices then draws each matching D3DXATTRIBUTERANGE via the d3d9 pipeline; absent attribId draws nothing and returns S_OK
