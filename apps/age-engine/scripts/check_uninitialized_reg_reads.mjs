@@ -106,6 +106,10 @@ function findRegReads(expr, candidateRegs) {
   const re = /\b(eax|ebx|ecx|edx|esi|edi)\b/g;
   let m;
   while ((m = re.exec(expr)) !== null) {
+    const idx = m.index;
+    // Skip struct member names such as t1.ebx / t1->edx.
+    if (idx > 0 && expr[idx - 1] === '.') continue;
+    if (idx > 1 && expr[idx - 2] === '-' && expr[idx - 1] === '>') continue;
     const r = m[1];
     if (candidateRegs.has(r)) reads.push(r);
   }
@@ -292,14 +296,16 @@ function parseStatements(lines, start, end) {
       const lhsWrite = am[1] ?? null;
       const rhs = am[2] ?? '';
       // Exclude idioms whose result does not depend on the incoming register
-      // value (treated as pure writes): xor r,r / sub r,r / or r,-1 / and r,0.
+      // value (treated as pure writes): xor r,r / sub r,r / or r,-1 / and r,0 /
+      // sbb r,r (r = (r - r - ...)).
       const trimmedRhs = rhs.trim();
       const isSelfDefIdiom =
         lhsWrite !== null &&
         (trimmedRhs === `(${lhsWrite} ^ ${lhsWrite});` ||
           trimmedRhs === `(${lhsWrite} - ${lhsWrite});` ||
           trimmedRhs === `(${lhsWrite} | 0xffffffffu);` ||
-          trimmedRhs === `(${lhsWrite} & 0x00000000u);`);
+          trimmedRhs === `(${lhsWrite} & 0x00000000u);` ||
+          trimmedRhs.startsWith(`(${lhsWrite} - ${lhsWrite} - `));
       cur.stmts.push({
         line: i + 1,
         code,
