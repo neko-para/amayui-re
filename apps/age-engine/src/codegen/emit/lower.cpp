@@ -2829,7 +2829,7 @@ private:
     std::vector<EspSlotAlloc> esp_slot_allocs_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_sub_;
     std::unordered_map<std::size_t, std::size_t> esp_slot_by_mov_;
-    std::unordered_map<std::size_t, bool> dyn_esp_read_insns_;
+    std::unordered_map<std::size_t, std::int64_t> dyn_esp_read_insns_;
     struct ActiveEspAlloc {
         std::size_t alloc_index = kNpos;
         std::size_t push_after = 0;
@@ -7542,18 +7542,57 @@ void Lowerer::analyze_esp_slot_addrs() {
     esp_slot_by_mov_.clear();
     dyn_esp_read_insns_.clear();
     if (uses_dyn_alloca_16_) {
-        const auto simulate_dyn_block = [&](std::size_t b, bool in_active,
-                                            bool record_reads) -> bool {
-            bool active = in_active;
+        struct DynState {
+            // 0 = unvisited, 1 = active (esp = dyn_esp + delta), 2 = inactive/unknown
+            int kind = 0;
+            std::int64_t delta = 0;
+        };
+        const auto same_dyn = [](DynState a, DynState b) {
+            return a.kind == b.kind && (a.kind != 1 || a.delta == b.delta);
+        };
+        const auto meet_dyn = [](DynState a, DynState b) -> DynState {
+            if (a.kind == 0) return b;
+            if (b.kind == 0) return a;
+            if (a.kind == 2 || b.kind == 2) return DynState{2, 0};
+            if (a.delta == b.delta) return a;
+            return DynState{2, 0};
+        };
+        const auto dyn_stack_bytes = [](const DecodedInsn& insn,
+                                        std::int64_t* bytes) -> bool {
+            if (insn.stack_width_bits != 0 && insn.stack_width_bits != 32) {
+                return false;
+            }
+            if (insn.operand_width_bits != 32 || insn.operand_count != 1) {
+                return false;
+            }
+            const Operand& op = insn.operands[0];
+            if (insn.op == Op::Push) {
+                const bool plain32 = op.width_bits == 32;
+                const bool imm8 = op.kind == OperandKind::Imm &&
+                                  op.width_bits == 8;
+                if (!plain32 && !imm8) return false;
+                *bytes = 4;
+                return true;
+            }
+            if (insn.op == Op::Pop) {
+                if (op.width_bits != 32) return false;
+                *bytes = 4;
+                return true;
+            }
+            return false;
+        };
+        const auto simulate_dyn_block = [&](std::size_t b, DynState in_state,
+                                            bool record_reads) -> DynState {
+            DynState state = in_state;
             for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
                 const DecodedInsn& insn = insns_[i];
                 if (insn.op == Op::Call && insn.branch == BranchKind::Direct &&
                     insn.branch_target &&
                     *insn.branch_target == kAllocaProbe16Ea) {
-                    active = true;
+                    state = DynState{1, 0};
                     continue;
                 }
-                if (!active) continue;
+                if (state.kind != 1) continue;
                 if (insn.op == Op::Mov && insn.operand_count == 2 &&
                     insn.operands[1].kind == OperandKind::Reg &&
                     insn.operands[1].reg.cls == RegClass::Gpr32 &&
@@ -7562,16 +7601,64 @@ void Lowerer::analyze_esp_slot_addrs() {
                     if (dst.kind == OperandKind::Reg &&
                         dst.reg.cls == RegClass::Gpr32 &&
                         dst.reg.index != 4) {
-                        if (record_reads) dyn_esp_read_insns_[i] = true;
+                        if (record_reads) dyn_esp_read_insns_[i] = state.delta;
                         continue;
                     }
                     if (dst.kind == OperandKind::Mem && dst.mem.has_base &&
                         dst.mem.base.cls == RegClass::Gpr32 &&
                         dst.mem.base.index == 5 && !dst.mem.has_index &&
                         dst.mem.disp < 0 && dst.width_bits == 32) {
-                        if (record_reads) dyn_esp_read_insns_[i] = true;
+                        if (record_reads) dyn_esp_read_insns_[i] = state.delta;
                         continue;
                     }
+                }
+                if (insn.op == Op::Push) {
+                    std::int64_t bytes = 0;
+                    if (!dyn_stack_bytes(insn, &bytes)) {
+                        state = DynState{2, 0};
+                    } else {
+                        state.delta -= bytes;
+                    }
+                    continue;
+                }
+                if (insn.op == Op::Pop) {
+                    bool writes_esp_op =
+                        insn.operand_count == 1 &&
+                        insn.operands[0].kind == OperandKind::Reg &&
+                        (insn.operands[0].reg.cls == RegClass::Gpr32 ||
+                         insn.operands[0].reg.cls == RegClass::Gpr16) &&
+                        insn.operands[0].reg.index == 4;
+                    bool mem_uses_esp =
+                        insn.operand_count == 1 &&
+                        insn.operands[0].kind == OperandKind::Mem &&
+                        ((insn.operands[0].mem.has_base &&
+                          insn.operands[0].mem.base.cls == RegClass::Gpr32 &&
+                          insn.operands[0].mem.base.index == 4) ||
+                         (insn.operands[0].mem.has_index &&
+                          insn.operands[0].mem.index.cls == RegClass::Gpr32 &&
+                          insn.operands[0].mem.index.index == 4));
+                    std::int64_t bytes = 0;
+                    if (writes_esp_op || mem_uses_esp ||
+                        !dyn_stack_bytes(insn, &bytes)) {
+                        state = DynState{2, 0};
+                    } else {
+                        state.delta += bytes;
+                    }
+                    continue;
+                }
+                if (insn.op == Op::Call) {
+                    bool known = false;
+                    const u32 words = callee_stack_effect(i, &known);
+                    if (!known) {
+                        state = DynState{2, 0};
+                    } else {
+                        state.delta += static_cast<std::int64_t>(words) * 4;
+                    }
+                    continue;
+                }
+                if (is_sub_add_esp_imm(insn)) {
+                    state.delta -= esp_imm_delta(insn);
+                    continue;
                 }
                 bool writes_esp = false;
                 for (u8 k = 0; k < insn.operand_count; ++k) {
@@ -7582,40 +7669,39 @@ void Lowerer::analyze_esp_slot_addrs() {
                         break;
                     }
                 }
-                if (writes_esp || insn.op == Op::Push || insn.op == Op::Pop ||
-                    insn.op == Op::Leave || insn.op == Op::Ret ||
-                    insn.op == Op::Call) {
-                    active = false;
+                if (writes_esp || insn.op == Op::Leave || insn.op == Op::Ret ||
+                    is_unmodeled_stack_effect(insn)) {
+                    state = DynState{2, 0};
                 }
             }
-            return active;
+            return state;
         };
-        std::vector<bool> dyn_in(blocks_.size(), false);
-        std::vector<bool> dyn_out(blocks_.size(), false);
+        std::vector<DynState> dyn_in(blocks_.size(), DynState{0, 0});
+        std::vector<DynState> dyn_out(blocks_.size(), DynState{0, 0});
         bool dyn_changed = true;
         std::size_t dyn_iter = 0;
         while (dyn_changed && dyn_iter++ < 64) {
             dyn_changed = false;
             for (std::size_t b = 0; b < blocks_.size(); ++b) {
                 if (!blocks_[b].reachable) continue;
-                bool in_active = false;
-                if (b != entry_block_) {
+                DynState in_state{0, 0};
+                if (b == entry_block_) {
+                    in_state = DynState{2, 0};
+                } else {
                     bool any = false;
-                    in_active = true;
                     for (const std::size_t p : block_preds_[b]) {
                         if (!blocks_[p].reachable) continue;
                         any = true;
-                        if (!dyn_out[p]) {
-                            in_active = false;
-                            break;
-                        }
+                        in_state = meet_dyn(in_state, dyn_out[p]);
                     }
-                    if (!any) in_active = false;
+                    if (!any) in_state = DynState{2, 0};
                 }
-                const bool out_active = simulate_dyn_block(b, in_active, false);
-                if (in_active != dyn_in[b] || out_active != dyn_out[b]) {
-                    dyn_in[b] = in_active;
-                    dyn_out[b] = out_active;
+                const DynState out_state =
+                    simulate_dyn_block(b, in_state, false);
+                if (!same_dyn(in_state, dyn_in[b]) ||
+                    !same_dyn(out_state, dyn_out[b])) {
+                    dyn_in[b] = in_state;
+                    dyn_out[b] = out_state;
                     dyn_changed = true;
                 }
             }
@@ -21197,16 +21283,26 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
     }
     switch (insn.op) {
         case Op::Mov: {
-            if (dyn_esp_read_insns_.count(index) != 0) {
+            if (const auto dyn_it = dyn_esp_read_insns_.find(index);
+                dyn_it != dyn_esp_read_insns_.end()) {
+                const std::int64_t delta = dyn_it->second;
+                const std::string expr =
+                    (delta == 0)
+                        ? std::string("dyn_esp")
+                        : (delta > 0
+                               ? "(dyn_esp + " +
+                                     hex_u32(static_cast<u32>(delta)) + ")"
+                               : "(dyn_esp - " +
+                                     hex_u32(static_cast<u32>(-delta)) + ")");
                 const Operand& dst = insn.operands[0];
                 if (dst.kind == OperandKind::Reg) {
-                    if (!assign_gpr(dst.reg, "dyn_esp", code, fail_reason,
+                    if (!assign_gpr(dst.reg, expr, code, fail_reason,
                                     fail_detail)) {
                         temp_counter_ = saved_counter;
                         return false;
                     }
                 } else {
-                    if (!write_memory(dst, "dyn_esp", insn, code, fail_reason,
+                    if (!write_memory(dst, expr, insn, code, fail_reason,
                                       fail_detail)) {
                         temp_counter_ = saved_counter;
                         return false;
