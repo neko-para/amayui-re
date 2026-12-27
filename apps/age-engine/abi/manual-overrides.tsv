@@ -1352,3 +1352,42 @@ MEMBER	libvorbis_004D8880	0x004D8880
 GROUP	libvorbis_004D8CB0	1	0	0	Caller	0	false	libvorbis unpack_comment/helper(vc @ ecx, opb @ esi, vi @ arg0)
 REGS	libvorbis_004D8CB0	esi
 MEMBER	libvorbis_004D8CB0	0x004D8CB0
+# Batch 2: verified missing ecx (thiscall) parameters on abi=auto functions
+GROUP	ecx_this_004029F0	1	0	-	Caller	0	false	sub_4029F0: writes [ecx+0xa0]=0, tail-calls 0x004D3DA0
+MEMBER	ecx_this_004029F0	0x004029F0
+GROUP	ecx_this_004762F0	1	0	-	Caller	0	true	sub_4762F0: jumps to 0x00408720 (esi=ecx, reads [esi+0xaab44])
+MEMBER	ecx_this_004762F0	0x004762F0
+GROUP	ecx_this_004764B0	1	0	-	Caller	0	true	sub_4764B0: jumps to 0x004064E0 (edi=ecx, reads [edi+0xaab24])
+MEMBER	ecx_this_004764B0	0x004764B0
+GROUP	ecx_this_004764F0	1	0	-	Caller	0	true	sub_4764F0: jumps to 0x00406F00 (esi=ecx, reads [esi+0x5ec68])
+MEMBER	ecx_this_004764F0	0x004764F0
+GROUP	ecx_this_004766D0	1	0	-	Caller	0	true	sub_4766D0: jumps to 0x00407000 (esi=ecx, reads [esi+0xaa514])
+MEMBER	ecx_this_004766D0	0x004766D0
+GROUP	ecx_this_0047DC10	1	0	-	Caller	0	false	sub_47DC10: ecx=[ecx+4], tail-calls 0x004D3DA0
+MEMBER	ecx_this_0047DC10	0x0047DC10
+GROUP	ecx_this_00481090	1	0	0	Callee	4	true	sub_481090: calls 0x00480040(ecx)
+MEMBER	ecx_this_00481090	0x00481090
+GROUP	ecx_this_004814C0	1	0	0,4	Callee	8	false	sub_4814C0: calls 0x00480850(ecx, arg0, arg1)
+MEMBER	ecx_this_004814C0	0x004814C0
+GROUP	ecx_this_00483A60	1	0	0,4	Caller	0	true	sub_483A60: calls 0x004830C0(ecx)
+MEMBER	ecx_this_00483A60	0x00483A60
+GROUP	ecx_this_004CAD20	1	0	0	Callee	4	false	sub_4CAD20: calls 0x004BF2C0(ecx, arg0, 0)
+MEMBER	ecx_this_004CAD20	0x004CAD20
+GROUP	ecx_this_004FBFD9	1	0	-	Caller	0	false	SchedulerBase::Cleanup(void): esi=ecx, reads [esi+0x24]
+MEMBER	ecx_this_004FBFD9	0x004FBFD9
+GROUP	ecx_this_004FD419	1	0	-	Caller	0	true	ContextBase::DetachStealers(void): edi=ecx, reads [edi+0x58]
+MEMBER	ecx_this_004FD419	0x004FD419
+GROUP	ecx_this_004FD77C	1	0	-	Caller	0	true	ContextBase::ReleaseWorkQueue(void): edi=ecx, reads [edi+0x20]
+MEMBER	ecx_this_004FD77C	0x004FD77C
+GROUP	ecx_this_0050979F	1	0	-	Caller	0	true	UMSThreadScheduler::InitializeSchedulerEventHandlers(void): esi=ecx
+MEMBER	ecx_this_0050979F	0x0050979F
+GROUP	ecx_this_00509EA1	1	0	0	Callee	4	true	ExternalContextBase::Alloc(uint): calls 0x00509D2F(ecx)
+MEMBER	ecx_this_00509EA1	0x00509EA1
+GROUP	ecx_this_0050A36E	1	0	0	Caller	0	true	sub_50A36E: jumps to 0x0050A1E6 (esi=ecx, reads [esi+0x24])
+MEMBER	ecx_this_0050A36E	0x0050A36E
+GROUP	ecx_this_0050B313	1	0	-	Caller	0	true	ThreadScheduler::InitializeSchedulerEventHandlers(void): esi=ecx
+MEMBER	ecx_this_0050B313	0x0050B313
+GROUP	ecx_this_0050CED8	1	0	0,4	Callee	8	false	HillClimbing::CalculateThroughputSlope(int,int): calls 0x0050CDA5(ecx, arg0)
+MEMBER	ecx_this_0050CED8	0x0050CED8
+GROUP	ecx_this_0050EA3A	1	0	-	Caller	0	false	UMSSchedulerProxy::GetUnblockNotifications(void): calls 0x0050E78A(ecx)
+MEMBER	ecx_this_0050EA3A	0x0050EA3A
