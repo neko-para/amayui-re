@@ -99,6 +99,7 @@ add_library(age_engine_analysis STATIC
     src/abi/abi_inference.cpp
     src/abi/body_abi.cpp
     src/abi/function_table.cpp
+    src/abi/gpr_liveness.cpp
     src/analysis/function_discovery.cpp
     src/analysis/thunk_classification.cpp
     src/codegen/analysis_projection.cpp
@@ -190,6 +191,18 @@ set_target_properties(age_engine_body_abi_guard PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Synthetic GPR liveness dataflow guard (no corpus asset).
+add_executable(age_engine_gpr_liveness_guard
+    tests/gpr_liveness_guard.cpp
+)
+target_link_libraries(age_engine_gpr_liveness_guard PRIVATE
+    age_engine_analysis
+    age_engine_core
+)
+set_target_properties(age_engine_gpr_liveness_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Frozen 5,550-group denominator guard (tracked group table and RANGE/INSN
 # sidecar under apps/age-engine/abi). The target is built and its CTest
 # registered only when those files are present.
@@ -226,6 +239,8 @@ add_test(NAME age-engine-abi-liveness
          COMMAND $<TARGET_FILE:age_engine_abi_liveness_guard>)
 add_test(NAME age-engine-body-abi
          COMMAND $<TARGET_FILE:age_engine_body_abi_guard>)
+add_test(NAME age-engine-gpr-liveness
+         COMMAND $<TARGET_FILE:age_engine_gpr_liveness_guard>)
 if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_test(NAME age-engine-group-corpus
              COMMAND $<TARGET_FILE:age_engine_group_corpus_guard>
