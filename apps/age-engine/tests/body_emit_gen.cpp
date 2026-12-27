@@ -913,6 +913,7 @@ int main(int argc, char** argv) {
         entry_set.insert(input.ea);
         kind_by_ea[input.ea] = input.kind;
     }
+    std::vector<guest_ea> proc_and_host_entries = proc_entries;
     if (have_host_overrides) {
         for (const auto& [ea, host] : host_overrides.entries) {
             if (entry_set.count(ea) == 0) {
@@ -930,9 +931,14 @@ int main(int argc, char** argv) {
                     return 2;
                 }
             }
+            proc_and_host_entries.push_back(ea);
             (void)host;
         }
     }
+    std::sort(proc_and_host_entries.begin(), proc_and_host_entries.end());
+    proc_and_host_entries.erase(
+        std::unique(proc_and_host_entries.begin(), proc_and_host_entries.end()),
+        proc_and_host_entries.end());
     const auto has_sidecar_entry = [&](guest_ea ea) {
         return have_sidecar &&
                (sidecar.ranges.count(ea) != 0 ||
@@ -984,7 +990,7 @@ int main(int argc, char** argv) {
             p.extent_complete = true;
         } else {
             const std::vector<guest_ea>& other_source =
-                input.kind == "proc" ? proc_entries : all_entries;
+                input.kind == "proc" ? proc_and_host_entries : all_entries;
             std::vector<guest_ea> others;
             others.reserve(other_source.size() - 1);
             for (const guest_ea other : other_source) {
@@ -1176,7 +1182,7 @@ int main(int argc, char** argv) {
         }
         if (entry.deny_reason.empty() && p.scan_ok) {
             const std::vector<guest_ea>& tail_entries =
-                p.input.kind == "proc" ? proc_entries : all_entries;
+                p.input.kind == "proc" ? proc_and_host_entries : all_entries;
             const BodyTailTarget tail =
                 choose_tail_target(p.scan.abi, tail_entries, p.input.ea);
             if (tail.inherit) {
