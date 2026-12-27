@@ -687,7 +687,6 @@ MEMBER	manual_028	0x0040A400
 MEMBER	manual_028	0x004A1C70
 MEMBER	manual_028	0x004C4170
 GROUP	manual_029	1	0	0	Callee	4	true	manual signature group
-REGS	manual_029	ebx
 MEMBER	manual_029	0x0041B640
 MEMBER	manual_029	0x004C3A90
 GROUP	manual_030	1	0	0,4,8,12,16,20,24	Caller	0	true	manual signature group
@@ -712,7 +711,6 @@ REGS	manual_034	edi
 MEMBER	manual_034	0x004BF510
 MEMBER	manual_034	0x004BF590
 GROUP	manual_035	1	0	0,4	Callee	8	true	manual signature group
-REGS	manual_035	edi
 MEMBER	manual_035	0x00454840
 MEMBER	manual_035	0x00486230
 MEMBER	manual_035	0x004D0A20
