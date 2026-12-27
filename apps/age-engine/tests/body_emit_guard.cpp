@@ -4978,10 +4978,11 @@ void guard_st0_abi() {
         GuardTargets targets;
         targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
         EmitIndex index = targets.index();
-        // jmp 0x401100 (tail call to a st0 callee) fails closed.
+        // jmp 0x401100 (tail call to a st0 callee at depth 0) fails closed
+        // with FpOrVector because the required x87 stack slot is not live.
         const std::vector<u8> code = {0xE9, 0xFB, 0x00, 0x00, 0x00};
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
-        check(has_spot_at(r, kEntry, Reason::CalleeAbiUnsupported),
+        check(has_spot_at(r, kEntry, Reason::FpOrVector),
               "st0 tail call: fails closed");
         check(!has(r, "return guest_fn_00401100"),
               "st0 tail call: no typed tail return");
@@ -16769,7 +16770,8 @@ void guard_tail_entry_stack_forward() {
               "tail entry varargs target: mismatch detail preserved");
     }
 
-    // 13) st0 and Double targets keep the existing CalleeAbiUnsupported gate.
+    // 13) st0 targets gate with FpOrVector when no x87 slot is live; Double
+    // targets vs U32 caller keep the existing CalleeAbiUnsupported gate.
     {
         BodyAbiResolution callee =
             make_callee({0}, false, CleanupOwner::Caller, 0);
@@ -16777,7 +16779,7 @@ void guard_tail_entry_stack_forward() {
         callee.st0_inputs = 1;
         const BodyAbiResolution caller = make_stack_abi({0});
         const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
-        expect_gated(r, atoi_site, Reason::CalleeAbiUnsupported,
+        expect_gated(r, atoi_site, Reason::FpOrVector,
                      "tail entry st0 target");
         BodyAbiResolution caller_u32 = make_stack_abi({0});
         caller_u32.return_kind = ReturnKind::U32;
@@ -17656,16 +17658,16 @@ void guard_indirect_tail_jump_callsite_inference() {
               "tail jmp 16-bit pending inferred: fail closed");
     }
 
-    // 7) Caller stack params with no pending at a non-entry jmp cannot be
-    //    forwarded: fail closed instead of guessing zero stack args.
+    // 7) Caller stack params with a stack-neutral `mov gpr32, ...` prefix at
+    //    a non-entry jmp forward the caller's entry stack args.
     {
         const BodyAbiResolution abi = make_stack_abi({0});
         const EmitResult r = emit_bytes(
             bytes_of({0x8B, 0xC0, 0xFF, 0x60, 0x28}), frameless, abi);
-        check(has_spot_at(r, kEntry + 2, Reason::IndirectJump) &&
-                  fail_detail(r, kEntry + 2, "no pending stack args") &&
-                  !has(r, "rt::resolve_fn<"),
-              "tail jmp non-entry caller stack args: fail closed");
+        require_no_manual(r, "tail jmp non-entry caller stack args");
+        check(has(r, "return rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(eax + 0x00000028u))(arg0);"),
+              "tail jmp non-entry caller stack args: arg0 forwarded");
     }
 }
 
