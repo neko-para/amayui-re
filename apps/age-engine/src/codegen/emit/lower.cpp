@@ -15191,11 +15191,14 @@ void Lowerer::compute_push_usage() {
                 const MemOperand& mem = operand.mem;
                 const std::size_t off =
                     static_cast<std::size_t>(mem.disp / 4);
-                if (off != pending.size()) continue;
                 const std::size_t lanes = width == 64 ? 2u : 1u;
-                if (cleanup.size() < lanes) continue;
+                if (off < pending.size()) continue;
+                const std::size_t needed = off + lanes - pending.size();
+                if (needed == 0 || needed > 255 || cleanup.size() < needed) {
+                    continue;
+                }
                 bool ok = true;
-                for (std::size_t q = 0; q < lanes; ++q) {
+                for (std::size_t q = 0; q < needed; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
                     if (slot.ambiguous || slot.tentative || !slot.direct ||
@@ -15205,19 +15208,15 @@ void Lowerer::compute_push_usage() {
                     }
                 }
                 if (!ok) continue;
-                cleanup.resize(cleanup.size() - lanes);
-                if (lanes == 2) {
-                    pending.insert(pending.begin(),
-                                   pending_ref_from_reuse(index, 1));
-                    pending.insert(pending.begin() + 1,
-                                   pending_ref_from_reuse(index, 0));
-                } else {
-                    pending.insert(pending.begin(),
-                                   pending_ref_from_reuse(index, 0));
+                cleanup.resize(cleanup.size() - needed);
+                for (std::size_t q = 0; q < needed; ++q) {
+                    pending.insert(
+                        pending.begin() + static_cast<std::ptrdiff_t>(q),
+                        pending_ref_from_reuse(index, needed - 1 - q));
                 }
                 if (record && index < retired_reuse_lanes_.size()) {
                     retired_reuse_lanes_[index] =
-                        static_cast<u8>(lanes);
+                        static_cast<u8>(needed);
                 }
             }
         };
@@ -17883,11 +17882,14 @@ void Lowerer::analyze_indirect_calls() {
                 }
                 const std::size_t off =
                     static_cast<std::size_t>(operand.mem.disp / 4);
-                if (off != pending.size()) continue;
                 const std::size_t lanes = width == 64 ? 2u : 1u;
-                if (cleanup.size() < lanes) continue;
+                if (off < pending.size()) continue;
+                const std::size_t needed = off + lanes - pending.size();
+                if (needed == 0 || needed > 255 || cleanup.size() < needed) {
+                    continue;
+                }
                 bool ok = true;
-                for (std::size_t q = 0; q < lanes; ++q) {
+                for (std::size_t q = 0; q < needed; ++q) {
                     const CleanupSlot& slot =
                         cleanup[cleanup.size() - 1 - q];
                     if (slot.ambiguous || slot.tentative || !slot.direct ||
@@ -17897,15 +17899,11 @@ void Lowerer::analyze_indirect_calls() {
                     }
                 }
                 if (!ok) continue;
-                cleanup.resize(cleanup.size() - lanes);
-                if (lanes == 2) {
-                    pending.insert(pending.begin(),
-                                   pending_ref_from_reuse(index, 1));
-                    pending.insert(pending.begin() + 1,
-                                   pending_ref_from_reuse(index, 0));
-                } else {
-                    pending.insert(pending.begin(),
-                                   pending_ref_from_reuse(index, 0));
+                cleanup.resize(cleanup.size() - needed);
+                for (std::size_t q = 0; q < needed; ++q) {
+                    pending.insert(
+                        pending.begin() + static_cast<std::ptrdiff_t>(q),
+                        pending_ref_from_reuse(index, needed - 1 - q));
                 }
                 reliable = pending.size();
             }
@@ -22588,17 +22586,11 @@ void Lowerer::emit_body(std::string* body) {
             if (i < retired_reuse_lanes_.size() &&
                 retired_reuse_lanes_[i] != 0) {
                 const std::size_t lanes = retired_reuse_lanes_[i];
-                if (lanes == 2) {
+                for (std::size_t q = 0; q < lanes; ++q) {
                     pending_.insert(
-                        pending_.begin(),
-                        pending_from_ref(pending_ref_from_reuse(i, 1)));
-                    pending_.insert(
-                        pending_.begin() + 1,
-                        pending_from_ref(pending_ref_from_reuse(i, 0)));
-                } else {
-                    pending_.insert(
-                        pending_.begin(),
-                        pending_from_ref(pending_ref_from_reuse(i, 0)));
+                        pending_.begin() + static_cast<std::ptrdiff_t>(q),
+                        pending_from_ref(
+                            pending_ref_from_reuse(i, lanes - 1 - q)));
                 }
             }
             if (insn.op == Op::Call) {
