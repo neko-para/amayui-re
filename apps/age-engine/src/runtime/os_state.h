@@ -206,6 +206,11 @@ public:
     bool agerc_loaded = false;
     std::uint32_t name_len_max = 0x12u;
 
+    // DirectDraw device state block (guest heap EA, 0 = not created yet).
+    // One per process; every IDirectDraw2 object shares it, matching the
+    // single virtual display device.  Owned by the guest heap.
+    std::uint32_t ddraw_device_state = 0u;
+
     // Audio host layer (SDL3 audio subsystem + DirectSound feeder / mixer).
     // Does not touch SDL or start threads until begin() is called; pure
     // in-memory callers see an inert engine.  ~ProcessState shuts it down

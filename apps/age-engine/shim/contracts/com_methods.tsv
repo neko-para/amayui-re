@@ -458,3 +458,25 @@ IMultiMediaStream	0x20	GetTime	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit);
 IMultiMediaStream	0x24	GetDuration	1	u32	quartz::com_zero_u64_1_ok	write 0 (64-bit); S_OK
 IMultiMediaStream	0x28	Seek	2	u32	quartz::com_shape_ok_2	shape S_OK
 IMultiMediaStream	0x2C	GetEndOfStreamEventHandle	1	u32	quartz::com_zero_out1_ok	write NULL; S_OK
+IDirectDraw2	0x00	QueryInterface	2	u32	ddraw::com_QueryInterface	accepts IID_IDirectDraw2/IUnknown
+IDirectDraw2	0x04	AddRef	0	u32	ddraw::com_AddRef	IUnknown AddRef returns new refcount
+IDirectDraw2	0x08	Release	0	u32	ddraw::com_Release	IUnknown Release; session state kept in ProcessState
+IDirectDraw2	0x18	CreateSurface	3	u32	ddraw::com_IDirectDraw2_CreateSurface	guest-heap pixel + 'DDS1' state -> IDirectDrawSurface3; primary duplicate DDERR_PRIMARYSURFACEALREADYEXISTS
+IDirectDraw2	0x20	EnumDisplayModes	4	u32	ddraw::com_IDirectDraw2_EnumDisplayModes	deterministic 16/32bpp mode table; guest callback stops on 0
+IDirectDraw2	0x30	GetDisplayMode	1	u32	ddraw::com_IDirectDraw2_GetDisplayMode	DDSURFACEDESC2 of current display mode
+IDirectDraw2	0x50	SetCooperativeLevel	2	u32	ddraw::com_IDirectDraw2_SetCooperativeLevel	records hwnd/flags
+IDirectDraw2	0x54	SetDisplayMode	5	u32	ddraw::com_IDirectDraw2_SetDisplayMode	5-arg IDirectDraw2 form; 16/32bpp only else DDERR_UNSUPPORTED
+IDirectDraw2	0x5C	GetAvailableVidMem	3	u32	ddraw::com_IDirectDraw2_GetAvailableVidMem	256MiB video / 512MiB system budget minus surface pixel bytes
+IDirectDrawSurface3	0x00	QueryInterface	2	u32	ddraw::com_QueryInterface	accepts IID_IDirectDrawSurface3/IUnknown
+IDirectDrawSurface3	0x04	AddRef	0	u32	ddraw::com_AddRef	IUnknown AddRef returns new refcount
+IDirectDrawSurface3	0x08	Release	0	u32	ddraw::com_Release	IUnknown Release; destroys surface state/pixels at zero
+IDirectDrawSurface3	0x14	Blt	5	u32	ddraw::com_IDirectDrawSurface3_Blt	guest pixel copy/nearest stretch + DDBLT_KEYSRC; unsupported flags/lpDDBltFx trap
+IDirectDrawSurface3	0x1C	BltFast	5	u32	ddraw::com_IDirectDrawSurface3_BltFast	1:1 copy + source color key; DESTCOLORKEY traps
+IDirectDrawSurface3	0x2C	Flip	2	u32	ddraw::com_IDirectDrawSurface3_Flip	primary only; presents pixels via SdlHost::present_argb32
+IDirectDrawSurface3	0x38	GetCaps	1	u32	ddraw::com_IDirectDrawSurface3_GetCaps	DDSCAPS (primary surfaces add PRIMARYSURFACE/VISIBLE)
+IDirectDrawSurface3	0x44	GetDC	1	u32	ddraw::com_IDirectDrawSurface3_GetDC	real GDI DC handle (gdi32::create_memory_dc); locked surface -> DDERR_SURFACEBUSY
+IDirectDrawSurface3	0x58	GetSurfaceDesc	1	u32	ddraw::com_IDirectDrawSurface3_GetSurfaceDesc	DDSURFACEDESC2 incl. color keys; lpSurface only while locked
+IDirectDrawSurface3	0x64	Lock	4	u32	ddraw::com_IDirectDrawSurface3_Lock	returns guest pixel address (nested lock stack; no DC held); WAIT/READONLY/NOSYSLOCK only
+IDirectDrawSurface3	0x68	ReleaseDC	1	u32	ddraw::com_IDirectDrawSurface3_ReleaseDC	balances GetDC; last release destroys the GDI DC
+IDirectDrawSurface3	0x74	SetColorKey	2	u32	ddraw::com_IDirectDrawSurface3_SetColorKey	records DDCKEY_SRCBLT/DESTBLT low..high
+IDirectDrawSurface3	0x80	Unlock	1	u32	ddraw::com_IDirectDrawSurface3_Unlock	validates lpSurface against the active lock level; not locked -> DDERR_NOTLOCKED

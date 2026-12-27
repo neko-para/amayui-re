@@ -2291,6 +2291,37 @@ std::uint32_t CreateICA(ThreadCtx& thread, std::uint32_t arg0,
     return create_object(std::move(object));
 }
 
+// ---------------------------------------------------------------------------
+// Internal helpers shared with DirectDraw GetDC / user32 UpdateWindow
+// ---------------------------------------------------------------------------
+
+std::uint32_t create_memory_dc(ThreadCtx& thread, const char* device) {
+    if (thread.process == nullptr) {
+        return 0u;
+    }
+    GdiObject object;
+    object.kind = GdiKind::Dc;
+    object.dc.font_handle = kStockObjectBase + kDefaultGuiFontIndex;
+    object.dc.font = FontDesc{};
+    object.dc.display = false;
+    object.dc.device = device != nullptr ? device : "DISPLAY";
+    return create_object(std::move(object));
+}
+
+bool region_is_empty(ThreadCtx& thread, std::uint32_t hregion) {
+    (void)thread;
+    if (hregion == 0u) {
+        return true;
+    }
+    GdiStore& s = store();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto it = s.objects.find(hregion);
+    if (it == s.objects.end() || it->second.kind != GdiKind::Region) {
+        return true;
+    }
+    return it->second.region.size() == 0u;
+}
+
 std::uint32_t GetRegionData(ThreadCtx& thread, std::uint32_t arg0,
                             std::uint32_t arg1, std::uint32_t arg2) {
     if (thread.process == nullptr) {

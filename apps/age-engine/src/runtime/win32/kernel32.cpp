@@ -442,6 +442,7 @@ const char* const kLoadedModules[] = {
     "imm32",     "mf",        "mfplat",   "oleaut32", "shell32",
     "shlwapi",   "user32",    "version",  "winmm",    "d3d9",
     "d3dx9_43",  "dxva2",     "imagehlp", "ole32",    "dsound",
+    "ddraw",
 };
 
 std::string module_key(const std::string& raw) {
