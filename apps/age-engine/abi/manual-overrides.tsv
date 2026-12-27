@@ -591,7 +591,7 @@ GROUP	manual_011	0	0	0	Callee	4	true	manual signature group
 REGS	manual_011	ebx,esi,edi
 MEMBER	manual_011	0x004D15B0
 GROUP	manual_012	0	0	-	Caller	0	true	manual signature group
-REGS	manual_012	edi
+REGS	manual_012	esi,edi
 MEMBER	manual_012	0x004D8B00
 GROUP	manual_013	0	0	0	Caller	0	true	manual signature group
 REGS	manual_013	edi
@@ -1348,3 +1348,9 @@ GROUP	vtail_004BECD0	1	0	0,4	Callee	8	true	virtual tail-call thunk: this/ecx + 2
 MEMBER	vtail_004BECD0	0x004BECD0
 GROUP	nullsub_004D44B0	1	0	0	Callee	4	true	nullsub_4: thiscall ignoring unused ecx (retn 4)
 MEMBER	nullsub_004D44B0	0x004D44B0
+GROUP	libvorbis_004D8880	1	0	-	Caller	0	true	libvorbis _v_readstring(buf @ eax, bytes @ ebx, opb @ ecx)
+REGS	libvorbis_004D8880	eax,ebx
+MEMBER	libvorbis_004D8880	0x004D8880
+GROUP	libvorbis_004D8CB0	1	0	0	Caller	0	false	libvorbis unpack_comment/helper(vc @ ecx, opb @ esi, vi @ arg0)
+REGS	libvorbis_004D8CB0	esi
+MEMBER	libvorbis_004D8CB0	0x004D8CB0
