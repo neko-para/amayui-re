@@ -14943,7 +14943,8 @@ bool Lowerer::direct_caller_cleanup_call(
                     PendingRef::Kind::Phi) {
                 return false;
             }
-        } else if (ref.kind == PendingRef::Kind::EspSlot) {
+        } else if (ref.kind == PendingRef::Kind::EspSlot ||
+                   ref.kind == PendingRef::Kind::Reserve) {
             continue;
         } else {
             return false;
