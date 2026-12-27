@@ -146,4 +146,3 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x004BA766	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA795	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
 0x004BA7EB	1	0	0	0	0	0	1	Reg::vt+0x04 sub_4904D0 __thiscall retn 4
-0x004D8DA2	0	0	0	0	0	0	2	libvorbis _floor_P[type]->unpack(vi, opb) __cdecl

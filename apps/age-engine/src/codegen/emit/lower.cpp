@@ -17259,12 +17259,12 @@ CallSiteSignature Lowerer::infer_call_site_signature(
         const bool has_cleanup =
             find_same_block_add_esp(index, &cleanup_words);
         if (has_cleanup) {
-            if (cleanup_words > arg_window) {
+            if (cleanup_words > pending.size()) {
                 ambiguous.push_back(
                     {Reason::IndirectSignatureAmbiguous,
                      "add esp cleanup " + std::to_string(cleanup_words) +
                          " exceeds pending stack args " +
-                         std::to_string(arg_window)});
+                         std::to_string(pending.size())});
             } else {
                 effective_stack_args = cleanup_words;
                 out.stack_args = static_cast<u8>(
