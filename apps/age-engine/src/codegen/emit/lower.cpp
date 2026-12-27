@@ -6498,6 +6498,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                               const std::vector<ShrinkSlot>& in_s,
                               bool record) -> std::vector<ShrinkSlot> {
         std::vector<ShrinkSlot> s = in_s;
+        std::size_t in_prefix = in_s.size();
         std::size_t tentative_top_words = 0;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural || states_[i].structural_noop) {
@@ -6669,20 +6670,24 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                                        (auto_inferred || auto_override) &&
                                        p.stack_args <= limit;
                             };
+                            const std::size_t local_count =
+                                s.size() > in_prefix ? s.size() - in_prefix : 0;
                             if (!plan_ok(plan, tried_count) &&
-                                unconsumed_pushes < s.size()) {
+                                unconsumed_pushes < local_count) {
                                 IndirectPlan full_plan;
-                                try_infer(s.size(), &full_plan);
-                                if (plan_ok(full_plan, s.size())) {
+                                try_infer(local_count, &full_plan);
+                                if (plan_ok(full_plan, local_count)) {
                                     plan = full_plan;
-                                    tried_count = s.size();
+                                    tried_count = local_count;
                                 }
                             }
                             if (plan_ok(plan, tried_count)) {
                                 s.resize(s.size() - plan.stack_args);
+                                if (s.size() < in_prefix) in_prefix = s.size();
                                 tentative_top_words += plan.stack_args;
                             } else {
                                 s.clear();
+                                in_prefix = 0;
                                 tentative_top_words = 0;
                             }
                         }
@@ -6714,6 +6719,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                  insn.operands[0].reg.index == 4) ||
                 is_mov_esp_ebp(insn) || is_lea_esp_ebp_neg(insn)) {
                 s.clear();
+                in_prefix = 0;
                 tentative_top_words = 0;
             }
         }
