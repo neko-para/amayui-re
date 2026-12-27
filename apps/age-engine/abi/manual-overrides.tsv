@@ -1206,6 +1206,7 @@ MEMBER	eax_004E09D0	0x004E09D0
 GROUP	eax_004E2100	0	0	-	Caller	0	false	sub_4E2100: reads [eax]
 REGS	eax_004E2100	eax
 MEMBER	eax_004E2100	0x004E2100
+RETEA	0x004E2100	double	verified_x87_double_return
 GROUP	eax_004E33D0	1	0	0	Caller	0	false	sub_4E33D0: ebx=eax
 REGS	eax_004E33D0	eax
 MEMBER	eax_004E33D0	0x004E33D0
