@@ -1346,3 +1346,5 @@ MEMBER	libogg_packetout_004D78C0	0x004D78C0
 # while indirect callers pass (ecx, arg0, arg1) -> expected U32(U32, U32, U32) (0x150D).
 GROUP	vtail_004BECD0	1	0	0,4	Callee	8	true	virtual tail-call thunk: this/ecx + 2 stack args
 MEMBER	vtail_004BECD0	0x004BECD0
+GROUP	nullsub_004D44B0	1	0	0	Callee	4	true	nullsub_4: thiscall ignoring unused ecx (retn 4)
+MEMBER	nullsub_004D44B0	0x004D44B0
