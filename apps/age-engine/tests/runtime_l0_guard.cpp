@@ -1329,9 +1329,28 @@ void guard_get_proc_address_and_pointer_codec() {
     }
     // 7 kernel32 exports (FlsAlloc/FlsGetValue/FlsSetValue/FlsFree,
     // EncodePointer/DecodePointer, GetProcAddress) plus the 4 AGERC exports,
-    // DirectSoundCreate, and SHGetFolderPathA (Batch 2a).
-    check(dd::kDynamicShimEntryCount == 13u,
-          "dynamic table: exactly the thirteen registered exports");
+    // DirectSoundCreate, SHGetFolderPathA and DirectDrawCreate (ddraw).
+    const struct {
+        const char* module;
+        const char* name;
+    } other_registered[] = {
+        {"dsound", "DirectSoundCreate"},
+        {"shell32", "SHGetFolderPathA"},
+        {"ddraw", "DirectDrawCreate"},
+        {"agerc", "_GetInstance@0"},
+        {"agerc", "_ShowDialog@12"},
+        {"agerc", "_OperateMenu@16"},
+        {"agerc", "_SetNameLenMax@20"},
+    };
+    for (const auto& entry : other_registered) {
+        check(dd::find_dynamic_export(entry.module, entry.name) !=
+                  dd::kNoDynamicExport,
+              (std::string("dynamic table: ") + entry.module + "!" +
+               entry.name + " registered")
+                  .c_str());
+    }
+    check(dd::kDynamicShimEntryCount == 14u,
+          "dynamic table: exactly the fourteen registered exports");
     check(dd::find_dynamic_export("kernel32", "flsalloc") ==
               dd::kNoDynamicExport,
           "dynamic table: export names are case-sensitive");
