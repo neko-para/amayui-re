@@ -571,7 +571,7 @@ MEMBER	manual_004	0x004EA2FD
 GROUP	manual_005	0	0	0,4	Callee	8	true	manual signature group
 UNKNOWN	manual_005	frame_unconfirmed
 MEMBER	manual_005	0x00401100
-GROUP	manual_006	0	0	0,4,8,12	Callee	16	true	manual signature group
+GROUP	manual_006	1	0	0,4,8,12	Callee	16	true	manual signature group
 UNKNOWN	manual_006	frame_unconfirmed
 MEMBER	manual_006	0x00484760
 GROUP	manual_007	0	0	4	Caller	0	true	manual signature group
@@ -690,7 +690,7 @@ GROUP	manual_029	1	0	0	Callee	4	true	manual signature group
 MEMBER	manual_029	0x0041B640
 MEMBER	manual_029	0x004C3A90
 GROUP	manual_030	1	0	0,4,8,12,16,20,24	Caller	0	true	manual signature group
-REGS	manual_030	ebx
+REGS	manual_030	eax,ebx
 MEMBER	manual_030	0x004DE700
 GROUP	manual_031	1	0	0,8	Unknown	0	true	manual signature group
 REGS	manual_031	ebx
@@ -723,7 +723,7 @@ GROUP	manual_038	1	0	0,4,8	Caller	0	true	manual signature group
 REGS	manual_038	esi
 MEMBER	manual_038	0x004DFB20
 GROUP	manual_039	1	0	0,4,8,12	Caller	0	true	manual signature group
-REGS	manual_039	esi
+REGS	manual_039	eax,esi
 MEMBER	manual_039	0x004E50A0
 GROUP	manual_040	1	1	-	Caller	0	true	manual signature group
 REGS	manual_040	eax
@@ -788,7 +788,6 @@ MEMBER	manual_048	0x0050AC5A
 MEMBER	manual_048	0x0050B1FD
 MEMBER	manual_048	0x0050B5CA
 MEMBER	manual_048	0x0050B68D
-MEMBER	manual_048	0x0050CD05
 MEMBER	manual_048	0x0050DA69
 MEMBER	manual_048	0x0050EA4A
 MEMBER	manual_048	0x0050EF4B
@@ -861,6 +860,7 @@ GROUP	manual_062	0	0	0,4,8,12,16	Unknown	0	true	manual signature group
 UNKNOWN	manual_062	control_flow_unknown,regs_unconfirmed,ret_imm_conflict
 MEMBER	manual_062	0x004F157C
 GROUP	manual_063	0	0	0,4,8,12,16,20	Caller	0	true	manual signature group
+REGS	manual_063	eax
 UNKNOWN	manual_063	control_flow_unknown,regs_unconfirmed
 MEMBER	manual_063	0x004F1BE8
 GROUP	manual_064	0	0	0,8,12,16	Caller	0	true	manual signature group
@@ -939,6 +939,7 @@ GROUP	crt_setenvp_00503E6B	0	0	-	Caller	0	true	__setenvp(void)
 MEMBER	crt_setenvp_00503E6B	0x00503E6B
 RETEA	0x00503E6B	u32	verified_crt_setenvp_cdecl_noargs_u32_eax
 GROUP	manual_079	1	0	-	Callee	4	true	manual signature group
+REGS	manual_079	eax
 UNKNOWN	manual_079	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_079	0x005069E5
 GROUP	manual_080	1	0	-	Caller	0	true	manual signature group
@@ -999,7 +1000,7 @@ MEMBER	manual_095	0x00481BC0
 RET	manual_047	u64	64-bit integer helper group (EDX:EAX)
 REGS	manual_089	st0
 RETEA	0x0041C300	double	verified_x87_double_return
-GROUP	manual_096	0	0	-	Caller	0	true	verified_lst_double_cdecl_no_stack
+GROUP	manual_096	1	0	-	Caller	0	true	verified_lst_double_thiscall_no_stack
 MEMBER	manual_096	0x00478760
 RETEA	0x00478760	double	verified_lst_x87_double_return
 GROUP	manual_097	1	0	-	Caller	0	true	verified_lst_thiscall_double_no_stack
@@ -1478,3 +1479,6 @@ MEMBER	eax_004F661F	0x004F661F
 GROUP	eax_004F7EB4	1	0	0,4	Caller	0	false	_TestDefaultLanguage: esi=eax
 REGS	eax_004F7EB4	eax
 MEMBER	eax_004F7EB4	0x004F7EB4
+# Batch 7: split from manual_048 (thiscall StandardDeviation calls 0x0050CC9A(ecx))
+GROUP	ecx_this_0050CD05	1	0	-	Caller	0	true	HillClimbing::MeasuredHistory::StandardDeviation(void): calls 0x0050CC9A(ecx)
+MEMBER	ecx_this_0050CD05	0x0050CD05
