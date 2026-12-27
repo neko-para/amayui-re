@@ -564,9 +564,6 @@ MEMBER	manual_004	0x004D6D70
 MEMBER	manual_004	0x004D6D80
 MEMBER	manual_004	0x004D6D90
 MEMBER	manual_004	0x004EA2FD
-GROUP	manual_008	0	0	0,4	Caller	0	true	manual signature group
-REGS	manual_008	ebx
-MEMBER	manual_008	0x004D7BA0
 GROUP	manual_009	0	0	0,4,8	Callee	12	true	manual signature group
 REGS	manual_009	ebx
 MEMBER	manual_009	0x004D2210
@@ -597,9 +594,6 @@ MEMBER	manual_014	0x004D69B0
 MEMBER	manual_014	0x004D6A30
 MEMBER	manual_014	0x004D6AD0
 MEMBER	manual_014	0x004D6B10
-GROUP	manual_015	0	0	0,4	Caller	0	true	manual signature group
-REGS	manual_015	edi
-MEMBER	manual_015	0x004DB9B0
 GROUP	manual_016	0	0	0,4,8	Callee	12	true	manual signature group
 REGS	manual_016	edi
 MEMBER	manual_016	0x004D6710
@@ -607,13 +601,6 @@ MEMBER	manual_016	0x004D6790
 GROUP	manual_017	0	0	0,4,8,12,16,20	Caller	0	true	manual signature group
 REGS	manual_017	edi
 MEMBER	manual_017	0x004DB590
-GROUP	manual_018	0	0	-	Caller	0	true	manual signature group
-REGS	manual_018	esi
-MEMBER	manual_018	0x00453C40
-MEMBER	manual_018	0x004F388F
-GROUP	manual_020	0	0	0	Caller	0	true	manual signature group
-REGS	manual_020	esi
-MEMBER	manual_020	0x004D8BD0
 GROUP	manual_022	0	0	0,4,8	Caller	0	true	manual signature group
 REGS	manual_022	esi,edi
 MEMBER	manual_022	0x004DCE20
@@ -653,54 +640,20 @@ REGS	manual_028	ebx
 MEMBER	manual_028	0x0040A400
 MEMBER	manual_028	0x004A1C70
 MEMBER	manual_028	0x004C4170
-GROUP	manual_029	1	0	0	Callee	4	true	manual signature group
-MEMBER	manual_029	0x0041B640
-MEMBER	manual_029	0x004C3A90
 GROUP	manual_030	1	0	0,4,8,12,16,20,24	Caller	0	true	manual signature group
 REGS	manual_030	eax,ebx
 MEMBER	manual_030	0x004DE700
 GROUP	manual_032	1	0	0,4,8	Callee	12	true	manual signature group
 REGS	manual_032	ebx,edi
 MEMBER	manual_032	0x00456C90
-GROUP	manual_033	1	0	-	Caller	0	true	manual signature group
-MEMBER	manual_033	0x0043AD20
-MEMBER	manual_033	0x00487010
-MEMBER	manual_033	0x00498930
-MEMBER	manual_033	0x004B56D0
-MEMBER	manual_033	0x004BFC50
-GROUP	manual_034	1	0	0	Callee	4	true	manual signature group
-MEMBER	manual_034	0x004BF510
-MEMBER	manual_034	0x004BF590
-GROUP	manual_035	1	0	0,4	Callee	8	true	manual signature group
-MEMBER	manual_035	0x00454840
-MEMBER	manual_035	0x00486230
-MEMBER	manual_035	0x004D0A20
-MEMBER	manual_035	0x004D6750
-GROUP	manual_036	1	0	0,4,8,12	Callee	16	true	manual signature group
-MEMBER	manual_036	0x00401EF0
-GROUP	manual_038	1	0	0,4,8	Caller	0	true	manual signature group
-REGS	manual_038	esi
-MEMBER	manual_038	0x004DFB20
 GROUP	manual_039	1	0	0,4,8,12	Caller	0	true	manual signature group
 REGS	manual_039	eax,esi
 MEMBER	manual_039	0x004E50A0
 GROUP	manual_040	1	1	-	Caller	0	true	manual signature group
 REGS	manual_040	eax
 MEMBER	manual_040	0x004E55F0
-GROUP	manual_041	1	1	0	Caller	0	true	manual signature group
-REGS	manual_041	ebx
-MEMBER	manual_041	0x004E0760
-GROUP	manual_042	1	1	0,4,8	Caller	0	true	manual signature group
-REGS	manual_042	ebx
-MEMBER	manual_042	0x004E3BE0
 GROUP	manual_043	1	0	-	Caller	0	true	manual signature group
 MEMBER	manual_043	0x004E73EB
-GROUP	manual_044	1	1	-	Caller	0	true	manual signature group
-REGS	manual_044	edi
-MEMBER	manual_044	0x004E0600
-GROUP	manual_045	1	1	0	Callee	4	true	manual signature group
-REGS	manual_045	edi
-MEMBER	manual_045	0x00404FF0
 GROUP	manual_046	0	0	-	Callee	4	true	manual signature group
 UNKNOWN	manual_046	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_046	0x00506016
@@ -758,10 +711,6 @@ UNKNOWN	manual_049	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_049	0x004E6E63
 MEMBER	manual_049	0x004E7039
 MEMBER	manual_049	0x005068F0
-GROUP	manual_057	0	0	0,4,8	Caller	0	true	manual signature group
-UNKNOWN	manual_057	control_flow_unknown,decode_failed,esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_057	0x004E8F62
-MEMBER	manual_057	0x004E90C2
 GROUP	manual_058	0	0	0,4,8	Caller	0	true	manual signature group
 MEMBER	manual_058	0x004E78E0
 GROUP	manual_063	0	0	0,4,8,12,16,20	Caller	0	true	manual signature group
@@ -786,9 +735,6 @@ UNKNOWN	manual_077	esp_stack_unconfirmed,regs_unconfirmed
 # cleanup and ret_imm=0. Both callers (0x00504138, 0x00504179) push these
 # three args, add esp,0xc after return, and ignore EAX. This replaces the
 # legacy `regs_unconfirmed` placeholder that grouped it in manual_078.
-GROUP	crt_setargv_00503F47	0	1	0,4,8	Caller	0	true	_parse_cmdline(char *cmdstart, int *numchars, char **argv, char *args, int *argv_count)
-REGS	crt_setargv_00503F47	edi
-MEMBER	crt_setargv_00503F47	0x00503F47
 # Verified CRT environment initializer __setenvp at 0x00503E6B..0x00503F47.
 # Entry bytes read no stack arguments; the success return at 0x00503F22 is a
 # plain ret (no ret imm) and the failure path calls the noreturn reportfault
@@ -840,15 +786,9 @@ MEMBER	manual_090	0x004E6E10
 MEMBER	manual_090	0x004E6F18
 MEMBER	manual_090	0x004F4620
 MEMBER	manual_090	0x00508B27
-GROUP	manual_091	1	0	0,4	Callee	8	true	verified_lst_thiscall_2stack_ret8
-MEMBER	manual_091	0x0042B4B0
-GROUP	manual_092	1	0	0,4,8	Callee	12	true	verified_lst_thiscall_3stack_ret12
-MEMBER	manual_092	0x004C7220
 GROUP	manual_093	0	0	0,4,8	Callee	12	true	verified_bytes_d3dx_stdcall_3args
 MEMBER	manual_093	0x004BC2C6
 MEMBER	manual_093	0x004BC30E
-GROUP	manual_095	1	0	-	Caller	0	true	verified_lst_thiscall_no_stack
-MEMBER	manual_095	0x00481BC0
 RET	manual_047	u64	64-bit integer helper group (EDX:EAX)
 REGS	manual_089	st0
 RETEA	0x0041C300	double	verified_x87_double_return
@@ -1218,16 +1158,10 @@ GROUP	ecx_this_004CAD20	1	0	0	Callee	4	false	sub_4CAD20: calls 0x004BF2C0(ecx, a
 MEMBER	ecx_this_004CAD20	0x004CAD20
 GROUP	ecx_this_004FBFD9	1	0	-	Caller	0	false	SchedulerBase::Cleanup(void): esi=ecx, reads [esi+0x24]
 MEMBER	ecx_this_004FBFD9	0x004FBFD9
-GROUP	ecx_this_004FD77C	1	0	-	Caller	0	true	ContextBase::ReleaseWorkQueue(void): edi=ecx, reads [edi+0x20]
-MEMBER	ecx_this_004FD77C	0x004FD77C
-GROUP	ecx_this_0050979F	1	0	-	Caller	0	true	UMSThreadScheduler::InitializeSchedulerEventHandlers(void): esi=ecx
-MEMBER	ecx_this_0050979F	0x0050979F
 GROUP	ecx_this_00509EA1	1	0	0	Callee	4	true	ExternalContextBase::Alloc(uint): calls 0x00509D2F(ecx)
 MEMBER	ecx_this_00509EA1	0x00509EA1
 GROUP	ecx_this_0050A36E	1	0	0	Caller	0	true	sub_50A36E: jumps to 0x0050A1E6 (esi=ecx, reads [esi+0x24])
 MEMBER	ecx_this_0050A36E	0x0050A36E
-GROUP	ecx_this_0050B313	1	0	-	Caller	0	true	ThreadScheduler::InitializeSchedulerEventHandlers(void): esi=ecx
-MEMBER	ecx_this_0050B313	0x0050B313
 GROUP	ecx_this_0050CED8	1	0	0,4	Callee	8	false	HillClimbing::CalculateThroughputSlope(int,int): calls 0x0050CDA5(ecx, arg0)
 MEMBER	ecx_this_0050CED8	0x0050CED8
 GROUP	ecx_this_0050EA3A	1	0	-	Caller	0	false	UMSSchedulerProxy::GetUnblockNotifications(void): calls 0x0050E78A(ecx)
