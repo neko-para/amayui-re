@@ -17617,7 +17617,20 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                             break;
                         }
                     }
-                    if (arg_window > local_push) {
+                    std::size_t phi_prefix = 0;
+                    const std::size_t window_begin =
+                        arg_window <= pending.size()
+                            ? pending.size() - arg_window
+                            : 0;
+                    for (std::size_t p = window_begin; p < pending.size();
+                         ++p) {
+                        if (pending[p].kind == PendingRef::Kind::Phi) {
+                            ++phi_prefix;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (arg_window > local_push + phi_prefix) {
                         ambiguous.push_back(
                             {Reason::IndirectSignatureAmbiguous,
                              "consecutive unresolved indirect calls: pending "
