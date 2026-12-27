@@ -17046,8 +17046,29 @@ CallSiteCandidate Lowerer::call_site_candidates(
         }
     }
 
+    bool last_ecx_pushed_as_arg = false;
+    if (last_ecx_write != kNpos) {
+        for (const PendingRef& ref : pending) {
+            if (ref.kind != PendingRef::Kind::Push) continue;
+            const std::size_t p_idx = ref.push_index;
+            if (p_idx <= last_ecx_write || p_idx >= index ||
+                p_idx >= insns_.size()) {
+                continue;
+            }
+            const DecodedInsn& push_insn = insns_[p_idx];
+            if (push_insn.op == Op::Push && push_insn.operand_count >= 1 &&
+                push_insn.operands[0].kind == OperandKind::Reg &&
+                push_insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                push_insn.operands[0].reg.index == 1) {
+                last_ecx_pushed_as_arg = true;
+                break;
+            }
+        }
+    }
+
     out.ecx = !target_reg_ecx && !com_this_on_stack &&
-              ((last_ecx_write != kNpos && !com_vtable_in_ecx) ||
+              ((last_ecx_write != kNpos && !com_vtable_in_ecx &&
+                !last_ecx_pushed_as_arg) ||
                live_in_ecx_vtable_call);
     out.edx = false;
     out.stack_args = static_cast<u8>(arg_window > 255 ? 255 : arg_window);
