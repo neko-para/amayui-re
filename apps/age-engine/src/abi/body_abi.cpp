@@ -1864,9 +1864,11 @@ bool scan_body_function(
     const u8 entry_live = live_in.empty() ? 0 : live_in[0];
     const u8 entry_live_no_ret =
         live_in_no_ret.empty() ? 0 : live_in_no_ret[0];
-    // Block-level GPR live_in via abi/gpr_liveness.{h,cpp} (excludes ESP/EBP
-    // and prologue/save/dummy-push registers already cleared in use_masks).
+    // Block-level GPR live_in via abi/gpr_liveness.{h,cpp} using the already
+    // excluded per-insn (use_masks, use_masks_no_ret, def_masks) so prologue
+    // callee-save pushes and other cleared bits stay excluded.
     u8 block_entry_live = 0;
+    u8 block_entry_live_no_ret = 0;
     if (!insns.empty()) {
         std::vector<std::size_t> block_id(insns.size(), 0);
         std::vector<std::pair<std::size_t, std::size_t>> block_ranges;
@@ -1881,34 +1883,43 @@ bool scan_body_function(
         block_ranges.emplace_back(cur_begin, insns.size());
 
         std::vector<GprBlockSummary> gpr_blocks;
+        std::vector<GprBlockSummary> gpr_blocks_no_ret;
         gpr_blocks.reserve(block_ranges.size());
+        gpr_blocks_no_ret.reserve(block_ranges.size());
         for (const auto& [b_begin, b_end] : block_ranges) {
-            GprBlockSummary summary = summarize_block_gpr(
-                std::span<const DecodedInsn>(insns.data() + b_begin,
-                                             b_end - b_begin));
+            GprBlockSummary summary;
+            GprBlockSummary summary_no_ret;
+            u8 block_def = 0;
+            for (std::size_t i = b_begin; i < b_end; ++i) {
+                const u8 not_def = static_cast<u8>(~block_def);
+                summary.use = static_cast<u8>(summary.use | (use_masks[i] & not_def));
+                summary_no_ret.use = static_cast<u8>(
+                    summary_no_ret.use | (use_masks_no_ret[i] & not_def));
+                block_def = static_cast<u8>(block_def | def_masks[i]);
+            }
+            summary.def = block_def;
+            summary_no_ret.def = block_def;
             if (b_end > b_begin) {
                 const std::size_t last = b_end - 1;
                 const std::size_t self_block = block_id[last];
                 for (const std::size_t succ : successors[last]) {
                     if (succ < insns.size() && block_id[succ] != self_block) {
                         summary.succs.push_back(block_id[succ]);
+                        summary_no_ret.succs.push_back(block_id[succ]);
                     }
                 }
             }
             gpr_blocks.push_back(std::move(summary));
+            gpr_blocks_no_ret.push_back(std::move(summary_no_ret));
         }
-        // Only merge registers not explicitly excluded by prologue/save/dummy
-        // checks (i.e. keep ESP/EBP out via kTrackMask and respect any bits
-        // cleared in use_masks_no_ret for the entry instruction).
-        const u8 raw_block_live = compute_entry_live_in(gpr_blocks, 0);
-        block_entry_live = static_cast<u8>(raw_block_live & kTrackMask);
-        if (facts.ecx_push_dummy_excluded) {
-            block_entry_live = static_cast<u8>(block_entry_live & ~kBitEcx);
-        }
+        block_entry_live =
+            static_cast<u8>(compute_entry_live_in(gpr_blocks, 0) & kTrackMask);
+        block_entry_live_no_ret = static_cast<u8>(
+            compute_entry_live_in(gpr_blocks_no_ret, 0) & kTrackMask);
     }
     const u8 merged_live = static_cast<u8>(entry_live | block_entry_live);
     const u8 merged_live_no_ret =
-        static_cast<u8>(entry_live_no_ret | block_entry_live);
+        static_cast<u8>(entry_live_no_ret | block_entry_live_no_ret);
     facts.eax_param = (merged_live_no_ret & kBitEax) != 0;
     facts.ecx_param = (merged_live & kBitEcx) != 0;
     facts.edx_param = (merged_live & kBitEdx) != 0;
