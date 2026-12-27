@@ -6511,16 +6511,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                         add_words -= skip;
                     }
                     if (add_words > 0) {
-                        bool ok = add_words <= s.size();
-                        if (ok) {
-                            for (std::size_t k = 0; k < add_words; ++k) {
-                                if (s[s.size() - 1 - k].valid) {
-                                    ok = false;
-                                    break;
-                                }
-                            }
-                        }
-                        if (ok) {
+                        if (add_words <= s.size()) {
                             s.resize(s.size() - add_words);
                         } else {
                             s.clear();
@@ -6693,16 +6684,7 @@ void Lowerer::pair_shrink_wrapped_callee_saves() {
                     add_words -= skip;
                     if (add_words == 0) continue;
                 }
-                bool ok = add_words <= s.size();
-                if (ok) {
-                    for (std::size_t k = 0; k < add_words; ++k) {
-                        if (s[s.size() - 1 - k].valid) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                if (ok) {
+                if (add_words <= s.size()) {
                     s.resize(s.size() - add_words);
                 } else {
                     s.clear();
