@@ -1,4 +1,5 @@
 #include "abi/body_abi.h"
+#include "abi/gpr_liveness.h"
 
 #include <algorithm>
 #include <array>
@@ -1863,10 +1864,55 @@ bool scan_body_function(
     const u8 entry_live = live_in.empty() ? 0 : live_in[0];
     const u8 entry_live_no_ret =
         live_in_no_ret.empty() ? 0 : live_in_no_ret[0];
-    facts.eax_param = (entry_live_no_ret & kBitEax) != 0;
-    facts.ecx_param = (entry_live & kBitEcx) != 0;
-    facts.edx_param = (entry_live & kBitEdx) != 0;
-    facts.other_reg_mask = static_cast<u8>(entry_live & kOtherRegMask);
+    // Block-level GPR live_in via abi/gpr_liveness.{h,cpp} (excludes ESP/EBP
+    // and prologue/save/dummy-push registers already cleared in use_masks).
+    u8 block_entry_live = 0;
+    if (!insns.empty()) {
+        std::vector<std::size_t> block_id(insns.size(), 0);
+        std::vector<std::pair<std::size_t, std::size_t>> block_ranges;
+        std::size_t cur_begin = 0;
+        for (std::size_t i = 0; i < insns.size(); ++i) {
+            if (i != 0 && block_starts.count(insns[i].ea) != 0) {
+                block_ranges.emplace_back(cur_begin, i);
+                cur_begin = i;
+            }
+            block_id[i] = block_ranges.size();
+        }
+        block_ranges.emplace_back(cur_begin, insns.size());
+
+        std::vector<GprBlockSummary> gpr_blocks;
+        gpr_blocks.reserve(block_ranges.size());
+        for (const auto& [b_begin, b_end] : block_ranges) {
+            GprBlockSummary summary = summarize_block_gpr(
+                std::span<const DecodedInsn>(insns.data() + b_begin,
+                                             b_end - b_begin));
+            if (b_end > b_begin) {
+                const std::size_t last = b_end - 1;
+                const std::size_t self_block = block_id[last];
+                for (const std::size_t succ : successors[last]) {
+                    if (succ < insns.size() && block_id[succ] != self_block) {
+                        summary.succs.push_back(block_id[succ]);
+                    }
+                }
+            }
+            gpr_blocks.push_back(std::move(summary));
+        }
+        // Only merge registers not explicitly excluded by prologue/save/dummy
+        // checks (i.e. keep ESP/EBP out via kTrackMask and respect any bits
+        // cleared in use_masks_no_ret for the entry instruction).
+        const u8 raw_block_live = compute_entry_live_in(gpr_blocks, 0);
+        block_entry_live = static_cast<u8>(raw_block_live & kTrackMask);
+        if (facts.ecx_push_dummy_excluded) {
+            block_entry_live = static_cast<u8>(block_entry_live & ~kBitEcx);
+        }
+    }
+    const u8 merged_live = static_cast<u8>(entry_live | block_entry_live);
+    const u8 merged_live_no_ret =
+        static_cast<u8>(entry_live_no_ret | block_entry_live);
+    facts.eax_param = (merged_live_no_ret & kBitEax) != 0;
+    facts.ecx_param = (merged_live & kBitEcx) != 0;
+    facts.edx_param = (merged_live & kBitEdx) != 0;
+    facts.other_reg_mask = static_cast<u8>(merged_live & kOtherRegMask);
     facts.other_reg_param = facts.other_reg_mask != 0;
 
     // An aligned 64-bit stack access may also contain narrower {8, 16, 32}-bit
