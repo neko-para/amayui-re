@@ -20506,7 +20506,49 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                             }
                         }
                     } else if (plan.uses_entry_stack) {
-                        if (index != entry_index_ || !pending_.empty()) {
+                        bool stack_neutral_prefix = (index == entry_index_);
+                        if (!stack_neutral_prefix && index > entry_index_) {
+                            std::size_t lo = entry_index_;
+                            std::size_t hi = index;
+                            bool allow_ebp = true;
+                            if (hi - lo >= 3 &&
+                                insns_[lo].op == Op::Push &&
+                                insns_[lo].operand_count == 1 &&
+                                insns_[lo].operands[0].kind == OperandKind::Reg &&
+                                insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
+                                insns_[lo].operands[0].reg.index == 5 &&
+                                insns_[lo + 1].op == Op::Mov &&
+                                insns_[lo + 1].operand_count == 2 &&
+                                insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
+                                insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
+                                insns_[lo + 1].operands[0].reg.index == 5 &&
+                                insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
+                                insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
+                                insns_[lo + 1].operands[1].reg.index == 4 &&
+                                insns_[hi - 1].op == Op::Pop &&
+                                insns_[hi - 1].operand_count == 1 &&
+                                insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
+                                insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
+                                insns_[hi - 1].operands[0].reg.index == 5) {
+                                lo += 2;
+                                hi -= 1;
+                                allow_ebp = false;
+                            }
+                            stack_neutral_prefix = true;
+                            for (std::size_t k = lo;
+                                 stack_neutral_prefix && k < hi; ++k) {
+                                const DecodedInsn& p = insns_[k];
+                                if (p.op != Op::Mov || p.operands.empty() ||
+                                    p.operands[0].kind != OperandKind::Reg ||
+                                    p.operands[0].reg.cls != RegClass::Gpr32 ||
+                                    p.operands[0].reg.index == 4 ||
+                                    (!allow_ebp &&
+                                     p.operands[0].reg.index == 5)) {
+                                    stack_neutral_prefix = false;
+                                }
+                            }
+                        }
+                        if (!stack_neutral_prefix || !pending_.empty()) {
                             ready = false;
                             fail_detail =
                                 "entry stack args no longer eligible";
