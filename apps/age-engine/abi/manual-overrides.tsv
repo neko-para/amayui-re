@@ -700,14 +700,12 @@ GROUP	manual_032	1	0	0,4,8	Callee	12	true	manual signature group
 REGS	manual_032	ebx,edi
 MEMBER	manual_032	0x00456C90
 GROUP	manual_033	1	0	-	Caller	0	true	manual signature group
-REGS	manual_033	edi
 MEMBER	manual_033	0x0043AD20
 MEMBER	manual_033	0x00487010
 MEMBER	manual_033	0x00498930
 MEMBER	manual_033	0x004B56D0
 MEMBER	manual_033	0x004BFC50
 GROUP	manual_034	1	0	0	Callee	4	true	manual signature group
-REGS	manual_034	edi
 MEMBER	manual_034	0x004BF510
 MEMBER	manual_034	0x004BF590
 GROUP	manual_035	1	0	0,4	Callee	8	true	manual signature group
@@ -716,7 +714,6 @@ MEMBER	manual_035	0x00486230
 MEMBER	manual_035	0x004D0A20
 MEMBER	manual_035	0x004D6750
 GROUP	manual_036	1	0	0,4,8,12	Callee	16	true	manual signature group
-REGS	manual_036	edi
 MEMBER	manual_036	0x00401EF0
 GROUP	manual_037	1	0	-	Caller	0	true	manual signature group
 REGS	manual_037	esi
@@ -897,7 +894,6 @@ REGS	manual_071	edi
 UNKNOWN	manual_071	regs_unconfirmed
 MEMBER	manual_071	0x004EFEE8
 GROUP	manual_072	0	0	0,4	Callee	8	true	manual signature group
-REGS	manual_072	edi
 UNKNOWN	manual_072	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_072	0x00509A8A
 GROUP	manual_073	0	0	-	Caller	0	true	manual signature group
