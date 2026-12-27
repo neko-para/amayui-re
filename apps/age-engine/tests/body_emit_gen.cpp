@@ -680,6 +680,24 @@ void print_usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    bool optimistic_indirect_pending = false;
+    if (const char* env = std::getenv("AGE_ENGINE_OPTIMISTIC_PENDING")) {
+        if (std::string_view(env) == "1") {
+            optimistic_indirect_pending = true;
+        }
+    }
+    std::vector<char*> pos_argv;
+    pos_argv.reserve(static_cast<std::size_t>(argc));
+    pos_argv.push_back(argv[0]);
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--optimistic-indirect-pending") {
+            optimistic_indirect_pending = true;
+        } else {
+            pos_argv.push_back(argv[i]);
+        }
+    }
+    argc = static_cast<int>(pos_argv.size());
+    argv = pos_argv.data();
     if (argc < 4 || argc > 10) {
         print_usage();
         return 2;
@@ -1578,7 +1596,10 @@ int main(int argc, char** argv) {
             input.target_index = target_enabled ? &target_index : nullptr;
             input.switch_tables = std::span<const SwitchTableFact>(
                 p.switch_tables.data(), p.switch_tables.size());
-            EmitResult result = emit_function(input);
+            EmitOptions emit_options;
+            emit_options.optimistic_indirect_pending =
+                optimistic_indirect_pending;
+            EmitResult result = emit_function(input, emit_options);
             for (const ImportUse& use : result.imports) {
                 all_imports.push_back(use);
             }

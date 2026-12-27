@@ -330,6 +330,10 @@ struct EmitOptions {
     // bound. 0 = derive from lattice height * block count; non-zero is only
     // used by guards (the driver never sets it).
     std::size_t target_worklist_update_limit = 0;
+    // Opt-in mode: allow unresolved indirect calls to consume the current
+    // pending stack even when pending_lost or at a block head/join. Runtime
+    // resolve_fn validates the target signature. Defaults to strict (false).
+    bool optimistic_indirect_pending = false;
 };
 
 struct EmitResult {

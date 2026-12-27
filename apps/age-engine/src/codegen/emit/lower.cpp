@@ -17328,13 +17328,13 @@ CallSiteSignature Lowerer::infer_call_site_signature(
     const bool block_head =
         (index == blocks_[block].begin && index != entry_index_) ||
         (index < is_branch_target_.size() && is_branch_target_[index]);
-    if (block_head) {
+    if (block_head && !opt_.optimistic_indirect_pending) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
              std::string(tail_jump ? "tail jmp at block head/join"
                                    : "call at block head/join")});
     }
-    if (pending_lost) {
+    if (pending_lost && !opt_.optimistic_indirect_pending) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
              "pending lost after join"});
