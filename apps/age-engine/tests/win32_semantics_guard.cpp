@@ -266,6 +266,17 @@ void guard_ddraw() {
     if (index == dynamic_dispatch::kNoDynamicExport) return;
     const std::uint32_t target =
         layout::kDynamicShimBase + index * layout::kDynamicShimStride;
+    const std::uint32_t ddraw_name_ea = kScratch + 0x600u;
+    const std::uint32_t proc_name_ea = kScratch + 0x620u;
+    put_ansi(process, ddraw_name_ea, "DDRAW.DLL");
+    put_ansi(process, proc_name_ea, "DirectDrawCreate");
+    const std::uint32_t module =
+        win32::kernel32::LoadLibraryA(*thread, ddraw_name_ea);
+    check(module != 0u,
+          "ddraw: LoadLibraryA(DDRAW.DLL) returns a module handle");
+    check(win32::kernel32::GetProcAddress(*thread, module, proc_name_ea) ==
+              target,
+          "ddraw: GetProcAddress(DirectDrawCreate) resolves the dynamic shim");
     auto* create = dynamic_dispatch::resolve_fn<
         std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t)>(target);
 
