@@ -12576,12 +12576,12 @@ ReadResult Lowerer::read_operand(const Operand& operand,
             std_stack_anchors_active()) {
             const auto idx_it = index_by_ea_.find(insn.ea);
             std::int64_t esp_delta = 0;
-            // Exposing the ESP address while an un-materialized pending
-            // stack slot is live would let later general memory accesses
-            // alias that C++ local with guest frame memory. Only the
-            // existing pending/EspSlot bridges may materialize such values.
-            const bool pending_blocks =
-                !pending_.empty() && !pending_.back().is_addr_slot;
+            // Any live pending slot keeps the ESP value on the legacy
+            // EspSlot/dyn bridge (whose coordinates are Stage3 work): mixing
+            // the relation value with an EspSlot value in the same function
+            // would give two different ESP values. Only a completely empty
+            // pending stack may use the relation anchor value.
+            const bool pending_blocks = !pending_.empty();
             if (!pending_blocks && idx_it != index_by_ea_.end() &&
                 std_esp_relation_known(idx_it->second, &esp_delta)) {
                 std::string base = "rt::frame_base()";
@@ -24049,7 +24049,16 @@ EmitResult Lowerer::run() {
     }
     text += signature_ + "\n{\n";
     if (frame_usage.uses_frame || uses_dyn_alloca_16_) {
-        if (!uses_dyn_alloca_16_ && frame_usage.frame_bytes <= kMaxFrameBytes) {
+        // Decide the host-buffer branch from the same size source emit_body
+        // used for a frame image, so a body `rt::frame_base()` anchor is
+        // always replaced when the image is a host frame_buf.
+        const std::uint64_t frame_image_bytes =
+            frame_total_bytes_ > frame_bytes_ ? frame_total_bytes_
+                                              : frame_bytes_;
+        const bool host_frame_image =
+            frame_buffer_mode_ ? frame_image_bytes <= kMaxFrameBytes
+                               : frame_usage.frame_bytes <= kMaxFrameBytes;
+        if (!uses_dyn_alloca_16_ && host_frame_image) {
             const u32 buf_bytes =
                 frame_buffer_mode_ ? frame_bytes_ : frame_usage.frame_bytes;
             const std::string buf_lit = hex_compact(buf_bytes);

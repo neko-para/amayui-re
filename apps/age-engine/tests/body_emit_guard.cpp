@@ -13083,6 +13083,64 @@ void guard_unified_stack_anchors() {
         remember("unified anchors pending ESP value", r.definition);
     }
 
+    // Negative (R2-1): with an addr-slot (EspSlot) pending stack, a
+    // `mov reg,esp` may only take the legacy EspSlot bridge value; the
+    // relation value must not appear as a second ESP value.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xC8,
+                      0x83, 0xEC, 0x1C, 0x8B, 0xCC, 0x89, 0xEC, 0x5D,
+                      0xC3}),
+            facts, abi);
+        require_no_manual(r, "unified anchors addr-slot pending mov reg esp");
+        check(has(r, "0xffffffa4u") && !has(r, "0xffffffc4u"),
+              "unified anchors addr-slot pending mov reg esp: only legacy EspSlot value");
+        remember("unified anchors addr-slot pending mov reg esp", r.definition);
+    }
+
+    // Negative (R2-1/R2-6): push esp / arithmetic ESP reads with an addr-slot
+    // pending stack must fail closed rather than materializing a relation
+    // ESP value.
+    {
+        const EmitResult push_esp = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xC8,
+                      0x83, 0xEC, 0x1C, 0x54, 0x89, 0xEC, 0x5D, 0xC3}),
+            facts, abi);
+        check(push_esp.status == EmitStatus::EmittedLocalManual &&
+                  !push_esp.spots.empty(),
+              "unified anchors addr-slot pending push esp: fail-closed");
+        check(!has(push_esp, "0xffffffc4u"),
+              "unified anchors addr-slot pending push esp: no relation ESP value");
+        remember("unified anchors addr-slot pending push esp",
+                 push_esp.definition);
+        const EmitResult add_operand_esp = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xC8,
+                      0x83, 0xEC, 0x1C, 0x50, 0x03, 0xC4, 0x89, 0xEC,
+                      0x5D, 0xC3}),
+            facts, abi);
+        check(add_operand_esp.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(add_operand_esp, kEntry + 12,
+                              Reason::FrameRegisterRead),
+              "unified anchors pending add eax,esp: fail-closed");
+        check(!has(add_operand_esp, "0xffffffc0u"),
+              "unified anchors pending add eax,esp: no relation ESP value");
+        remember("unified anchors pending add eax esp",
+                 add_operand_esp.definition);
+        const EmitResult add_slot_esp = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x89, 0xC8,
+                      0x83, 0xEC, 0x1C, 0x8B, 0xCC, 0x03, 0xC4, 0x89,
+                      0xEC, 0x5D, 0xC3}),
+            facts, abi);
+        check(add_slot_esp.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(add_slot_esp, kEntry + 13,
+                              Reason::FrameRegisterRead),
+              "unified anchors addr-slot pending add eax,esp: fail-closed");
+        check(!has(add_slot_esp, "0xffffffc4u"),
+              "unified anchors addr-slot pending add eax,esp: no relation ESP value");
+        remember("unified anchors addr-slot pending add eax esp",
+                 add_slot_esp.definition);
+    }
+
     // Negative (S2): a pending-slot read after push is rejected at emission
     // (the check pass is optimistic until the pending flow exists).
     {
@@ -13136,6 +13194,26 @@ void guard_unified_stack_anchors() {
         check(has(r, "rt::frame_base()"),
               "unified anchors large non-dyn frame image: frame_base anchor preserved");
         remember("unified anchors large non-dyn frame image", r.definition);
+    }
+
+    // Positive (S3 edge): a host frame image whose body scan (static-probe
+    // ESP anchor) exceeds the 64 KiB cap still replaces frame_base(); the
+    // host frame_buf and a residual rt::frame_base() must never coexist.
+    {
+        std::vector<u8> code = {
+            0x55, 0x89, 0xE5,
+            0xB8, 0x10, 0x00, 0x01, 0x00,        // mov eax, 0x10010
+        };
+        append_call(code, 0x004E7480u);          // __alloca_probe
+        code.insert(code.end(), {0x8D, 0x4D, 0xF0, 0x8B, 0xC4, 0xC9, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, abi);
+        require_no_manual(r, "unified anchors host frame image large anchor");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};") &&
+                  has(r, "(rt::addr32(frame_buf + 0x10) + 0xfffefff0u)"),
+              "unified anchors host frame image large anchor: frame_base replaced");
+        check(!has(r, "rt::frame_base()") && !has(r, "FrameScope"),
+              "unified anchors host frame image large anchor: no residual frame_base / FrameScope");
+        remember("unified anchors host frame image large anchor", r.definition);
     }
 }
 
@@ -19642,8 +19720,10 @@ void guard_esp_slot_mov_to_ebp_local() {
         remember("esp_slot_mov_to_ebp_local_3b", res.definition);
     }
 
-    // 3c) Positive: `mov [ebp+0Ch], esp` is a normal StackParam write of the
-    // relation-known ESP anchor value.
+    // 3c) Negative fail-closed: with an EspSlot/addr-slot pending stack the
+    // ESP value must come only from the legacy EspSlot bridge; the relation
+    // value must not create a second ESP value or write through the
+    // relation-normalized StackParam path.
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19666,13 +19746,14 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
-        require_no_manual(res, "esp_slot mov [ebp+0Ch], esp StandardEbp 3c");
-        check(!has_spot(res, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: no frame_register_read");
-        check(res.definition.find(
-                  "arg1 = (rt::addr32(frame_buf + 0x60) + 0xffffffc4u);") !=
-                  std::string::npos,
-              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: ESP anchor written to StackParam arg1");
+        check(res.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(res, kEntry + 13, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: addr-slot pending ESP store fails closed");
+        check(res.definition.find("arg1 = ") == std::string::npos &&
+                  res.definition.find("0xffffffc4u") == std::string::npos,
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: no relation ESP value / arg1 materialize");
+        check(res.definition.find("0xffffffa4u") != std::string::npos,
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: legacy EspSlot bridge value retained");
     }
 }
 
