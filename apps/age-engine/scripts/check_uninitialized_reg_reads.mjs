@@ -375,11 +375,20 @@ function parseStatements(lines, start, end) {
           trimmedRhs === `(${lhsWrite} | 0xffffffffu);` ||
           trimmedRhs === `(${lhsWrite} & 0x00000000u);` ||
           trimmedRhs.startsWith(`(${lhsWrite} - ${lhsWrite} - `));
+      // Ignore partial-register writes (al/cl/dl/bl, ax/cx/dx/bx incl. fnstsw ax, ah/ch/dh/bh):
+      //   r = (r & 0xffffff00u) | ...
+      //   r = (r & 0xffff0000u) | ...
+      //   r = (r & 0xffff00ffu) | ...
+      const isPartialWrite =
+        lhsWrite !== null &&
+        new RegExp(
+          `^\\(${lhsWrite}\\s*&\\s*0x(?:ffffff00|ffff0000|ffff00ff)u\\)\\s*\\|`
+        ).test(trimmedRhs);
       cur.stmts.push({
         line: i + 1,
         code,
         lhsWrite,
-        reads: isSelfDefIdiom ? [] : findRegReads(rhs, allRegs),
+        reads: isSelfDefIdiom || isPartialWrite ? [] : findRegReads(rhs, allRegs),
         isReturnEax: false,
       });
     } else {
