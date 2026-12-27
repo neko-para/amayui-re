@@ -135,6 +135,8 @@ constexpr guest_ea kEhEpilog3GsEa = 0x004EFB42u;
 constexpr guest_ea kEhEpilog3CatchGsEa = 0x004EFB51u;
 // MSVC C++ EH funclet tail target: `mov eax, <state>; jmp ___CxxFrameHandler3`.
 constexpr guest_ea kCxxFrameHandler3Ea = 0x004E7094u;
+// MSVC CRT security cookie check preserves EAX in the caller.
+constexpr guest_ea kSecurityCheckCookieEa = 0x004E73EBu;
 // Dynamic frame-probe helpers: a call means the function's stack reservation
 // is not the static `sub esp`/push depth, so a static frame_buf is unsafe.
 constexpr guest_ea kAllocaProbeEa = 0x004E7480u;
@@ -20089,6 +20091,8 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     cur_x87_depth_ - static_cast<int>(st0_in);
                 code += kIndent + "fp" + std::to_string(result_slot) +
                         " = " + callee + "(" + arg_text + ");\n";
+            } else if (gate.target.target_ea == kSecurityCheckCookieEa) {
+                code += kIndent + "(void)" + callee + "(" + arg_text + ");\n";
             } else {
                 code +=
                     kIndent + "eax = " + callee + "(" + arg_text + ");\n";
@@ -20591,9 +20595,16 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                             std::to_string(cur_x87_depth_ - st0_in + j);
             }
             if (!va_setup.empty()) code += va_setup;
-            code += kIndent + "return guest_fn_" +
-                    hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
-                    arg_text + ");\n";
+            if (gate.target.target_ea == kSecurityCheckCookieEa) {
+                code += kIndent + "(void)guest_fn_" +
+                        hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                        arg_text + ");\n";
+                code += kIndent + "return eax;\n";
+            } else {
+                code += kIndent + "return guest_fn_" +
+                        hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                        arg_text + ");\n";
+            }
             pending_.clear();
             return;
         }
