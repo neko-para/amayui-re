@@ -2451,6 +2451,13 @@ struct CallGate {
     // slots, pending_count < slots branch (never set for sparse callees or
     // for pending_count > slots). Only emit_tail_call may consume this.
     bool missing_stack_only = false;
+    // cdecl-varargs import (contract is_cdecl_varargs + VarArgs) reached
+    // through an absolute IAT-slot call: the argument window is the top
+    // contiguous non-save-like pending segment. A save-like prefix below it
+    // makes the call KeepAll so the caller's following add esp owns the
+    // window and the prefix stays pending.
+    std::size_t import_arg_window = 0;
+    bool import_varargs_keep_all = false;
 };
 
 class Lowerer {
@@ -2787,6 +2794,8 @@ private:
     DirectPendingEffect direct_pending_effect(
         std::size_t index, const CallGate& gate,
         std::size_t pending_count) const;
+    bool indirect_varargs_keep_all(const IndirectPlan& plan,
+                                   const std::vector<PendingRef>& pending) const;
     std::vector<std::string> live_typed_arguments(
         const abi::BodyAbiResolution& abi,
         std::string* va_setup = nullptr);
@@ -16486,6 +16495,12 @@ void Lowerer::compute_push_usage() {
                             }
                             const std::size_t take = std::min<std::size_t>(
                                 plan.stack_args, pending.size());
+                            if (indirect_varargs_keep_all(plan, pending)) {
+                                // save-like prefix below the varargs window:
+                                // KeepAll; the following add esp owns it.
+                                tentative_top_words = 0;
+                                continue;
+                            }
                             if (indirect_cleanup_slots(i, plan, pending)) {
                                 for (std::size_t k = pending.size() - take;
                                      k < pending.size(); ++k) {
@@ -16772,6 +16787,12 @@ void Lowerer::compute_push_usage() {
                             std::min<std::size_t>(plan.stack_args, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             mark_needed(pending[pending.size() - 1 - k]);
+                        }
+                        if (indirect_varargs_keep_all(plan, pending)) {
+                            // KeepAll: the argument window stays pending for
+                            // the caller's following add esp.
+                            tentative_top_words = 0;
+                            continue;
                         }
                         if (indirect_cleanup_slots(i, plan, pending)) {
                             for (std::size_t k = pending.size() - take;
@@ -19002,14 +19023,20 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                 append("pending lost after join");
             }
         }
+        // cdecl varargs argument window: the top contiguous non-save-like
+        // pending segment. A save-like prefix below it is not an argument.
+        const std::size_t varargs_arg_window =
+            contract_varargs ? non_save_pending_count(pending)
+                             : pending.size();
         if (contract_varargs) {
-            // cdecl varargs: every pending stack push is a call argument; the
-            // contract stack_slots is only the fixed parameter prefix.
-            if (pending.size() < slots) mismatch = true;
-            if (pending.size() > 255) {
+            // cdecl varargs: the top contiguous non-save-like pending segment
+            // is the call argument window; the contract stack_slots is only
+            // the fixed parameter prefix.
+            if (varargs_arg_window < slots) mismatch = true;
+            if (varargs_arg_window > 255) {
                 mismatch = true;
                 append("pending stack args " +
-                       std::to_string(pending.size()) + " > 255");
+                       std::to_string(varargs_arg_window) + " > 255");
             }
         } else if (pending.size() < slots) {
             // R1: a target-known stdcall consumes only the top `slots` pending
@@ -19021,7 +19048,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         }
         const std::size_t width_check_count =
             contract_varargs
-                ? pending.size()
+                ? varargs_arg_window
                 : std::min<std::size_t>(pending.size(), slots);
         for (std::size_t k = 0; k < width_check_count; ++k) {
             const PendingRef& p = pending[pending.size() - 1 - k];
@@ -19061,7 +19088,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             plan->esi = required[4];
             plan->edi = required[5];
             plan->stack_args = static_cast<u8>(
-                contract_varargs ? pending.size() : slots);
+                contract_varargs ? varargs_arg_window : slots);
         };
         plan->live = true;
         set_target_signature();
@@ -19309,7 +19336,10 @@ void Lowerer::analyze_indirect_calls() {
                     } else if (plan.live) {
                         const std::size_t take = std::min<std::size_t>(
                             plan.stack_args, pending.size());
-                        if (indirect_caller_cleanup_call(i, plan) &&
+                        const bool varargs_keep_all =
+                            indirect_varargs_keep_all(plan, pending);
+                        if (!varargs_keep_all &&
+                            indirect_caller_cleanup_call(i, plan) &&
                             pending.size() == plan.stack_args) {
                             bool ok = true;
                             for (const PendingRef& ref : pending) {
@@ -19358,10 +19388,12 @@ void Lowerer::analyze_indirect_calls() {
                         } else {
                             tentative_top_words = 0;
                         }
-                        for (std::size_t k = 0; k < take; ++k) {
-                            pending.pop_back();
+                        if (!varargs_keep_all) {
+                            for (std::size_t k = 0; k < take; ++k) {
+                                pending.pop_back();
+                            }
+                            consume(take);
                         }
-                        consume(take);
                     } else {
                         pending.clear();
                         cleanup.clear();
@@ -19682,10 +19714,12 @@ void Lowerer::analyze_indirect_tail_jumps() {
                             pending.pop_back();
                         }
                     } else if (call_plan.live) {
-                        const std::size_t take = std::min<std::size_t>(
-                            call_plan.stack_args, pending.size());
-                        for (std::size_t k = 0; k < take; ++k) {
-                            pending.pop_back();
+                        if (!indirect_varargs_keep_all(call_plan, pending)) {
+                            const std::size_t take = std::min<std::size_t>(
+                                call_plan.stack_args, pending.size());
+                            for (std::size_t k = 0; k < take; ++k) {
+                                pending.pop_back();
+                            }
                         }
                     } else {
                         pending.clear();
@@ -20224,6 +20258,43 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
     CallGate gate;
     const DecodedInsn& insn = insns_[index];
     if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
+        // An absolute IAT-slot call (`call [slot]`) is an indirect call at
+        // the instruction level, but a cdecl-varargs import contract gives
+        // its pending flow an argument window: the top contiguous
+        // non-save-like segment. A save-like prefix below the window keeps
+        // the call KeepAll so the caller's add esp owns the window.
+        if (insn.branch == BranchKind::IndirectMem &&
+            insn.operand_count == 1) {
+            const Operand& op = insn.operands[0];
+            if (op.kind == OperandKind::Mem && op.width_bits == 32) {
+                const MemOperand& mem = op.mem;
+                const bool absolute =
+                    !mem.has_base && !mem.has_index &&
+                    mem.address_width_bits == 32 &&
+                    !is_fsgs_segment(mem.segment) &&
+                    !is_fsgs_segment(insn.seg_override);
+                if (absolute) {
+                    const guest_ea slot = static_cast<guest_ea>(
+                        static_cast<u32>(mem.has_disp ? mem.disp : 0));
+                    const EmitImportContract* contract =
+                        find_import_contract(slot);
+                    if (contract != nullptr &&
+                        contract->is_cdecl_varargs &&
+                        contract->state == ImportContractState::VarArgs) {
+                        gate.kind = CallGate::Kind::LiveImport;
+                        gate.target.kind = TargetKind::Import;
+                        gate.target.slot_ea = slot;
+                        const std::size_t arg_window =
+                            non_save_count == kNpos ? pending_count
+                                                    : non_save_count;
+                        gate.import_arg_window = arg_window;
+                        gate.import_varargs_keep_all =
+                            pending_count > arg_window;
+                        return gate;
+                    }
+                }
+            }
+        }
         gate.kind = CallGate::Kind::Gated;
         gate.reason = Reason::IndirectCall;
         gate.detail = "indirect call not lowered";
@@ -20359,6 +20430,10 @@ DirectPendingEffect Lowerer::direct_pending_effect(
     }
     if (states_[index].manual_pre) return DirectPendingEffect::ClearAll;
     if (insns_[index].op != Op::Call) return DirectPendingEffect::ClearAll;
+    if (gate.kind == CallGate::Kind::LiveImport &&
+        gate.import_varargs_keep_all) {
+        return DirectPendingEffect::KeepAll;
+    }
     if (gate.kind != CallGate::Kind::LiveTyped ||
         gate.target.abi == nullptr) {
         return DirectPendingEffect::ClearAll;
@@ -20377,6 +20452,20 @@ DirectPendingEffect Lowerer::direct_pending_effect(
         return DirectPendingEffect::ClearAll;
     }
     return DirectPendingEffect::ClearAll;
+}
+
+bool Lowerer::indirect_varargs_keep_all(
+    const IndirectPlan& plan, const std::vector<PendingRef>& pending) const {
+    if (!plan.live || plan.has_override) return false;
+    if (plan.target_resolution != TargetResolution::Import) return false;
+    if (plan.abi_source != TargetAbiSource::ImportContract) return false;
+    const EmitImportContract* contract =
+        find_import_contract(plan.resolved_ea);
+    if (contract == nullptr || !contract->is_cdecl_varargs ||
+        contract->state != ImportContractState::VarArgs) {
+        return false;
+    }
+    return pending.size() > non_save_pending_count(pending);
 }
 
 void Lowerer::emit_pending_merge_edge(std::size_t from, std::size_t to,
@@ -21308,17 +21397,23 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         if (contract != nullptr && !contract->shim_name.empty() &&
             !target_abs_slot_written(contract->slot_ea)) {
             const bool varargs = contract->is_cdecl_varargs;
+            const bool varargs_window =
+                varargs && contract->state == ImportContractState::VarArgs;
+            const std::size_t arg_window =
+                varargs_window ? non_save_pending_count(pending_) : n;
             // R1: a stdcall shim consumes only the top plan.stack_args pushes;
             // lower pending pushes are pre-positioned outer-call arguments and
             // remain for a later call in the same block.
             const bool arity_ok =
                 varargs
-                    ? (n >= contract->stack_slots && n <= 255)
+                    ? (arg_window >= contract->stack_slots &&
+                       arg_window <= 255)
                     : (contract->state == ImportContractState::Usable &&
                        n >= plan.stack_args &&
                        plan.stack_args == contract->stack_slots);
             if (arity_ok) {
-                const std::size_t take = varargs ? n : plan.stack_args;
+                const std::size_t take =
+                    varargs ? arg_window : plan.stack_args;
                 std::string args;
                 for (std::size_t k = 0; k < take; ++k) {
                     if (!args.empty()) args += ", ";
@@ -21333,7 +21428,9 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
                 use.shim_name = contract->shim_name;
                 use.is_cdecl_varargs = varargs;
                 result_.imports.push_back(use);
-                for (std::size_t k = 0; k < take; ++k) pending_.pop_back();
+                if (!(varargs_window && n > arg_window)) {
+                    for (std::size_t k = 0; k < take; ++k) pending_.pop_back();
+                }
                 return;
             }
         }
@@ -21422,7 +21519,23 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     } else {
         code += kIndent + "eax = " + call + ";\n";
     }
-    for (std::size_t k = 0; k < plan.stack_args; ++k) pending_.pop_back();
+    {
+        const EmitImportContract* contract =
+            plan.target_resolution == TargetResolution::Import
+                ? find_import_contract(plan.resolved_ea)
+                : nullptr;
+        const bool varargs_keep_all =
+            !plan.has_override &&
+            plan.abi_source == TargetAbiSource::ImportContract &&
+            contract != nullptr && contract->is_cdecl_varargs &&
+            contract->state == ImportContractState::VarArgs &&
+            pending_.size() > non_save_pending_count(pending_);
+        if (!varargs_keep_all) {
+            for (std::size_t k = 0; k < plan.stack_args; ++k) {
+                pending_.pop_back();
+            }
+        }
+    }
 }
 
 void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,

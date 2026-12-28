@@ -20891,6 +20891,232 @@ void guard_scc_save_like_seed() {
     }
 }
 
+// cdecl-varargs import windows: a wsprintfA-shaped call uses the top
+// contiguous non-save-like pending segment as its argument window. A
+// save-like prefix below the window makes the call KeepAll so the following
+// add esp consumes exactly the window; other imports stay fail-closed.
+void guard_cdecl_varargs_save_like_window() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    constexpr guest_ea kSlot = 0x00500020u;
+    const auto make_target = [&]() {
+        GuardTargets t;
+        EmitImportContract contract = make_contract(
+            kSlot, "USER32.dll", "wsprintfA",
+            ImportContractState::VarArgs, 2);
+        contract.stack_slots = 2;
+        contract.shim_name = "wsprintfA";
+        contract.is_cdecl_varargs = true;
+        t.imports.push_back(contract);
+        return t;
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto call_abs = [](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x15);
+        code.push_back(static_cast<u8>(slot & 0xFF));
+        code.push_back(static_cast<u8>((slot >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((slot >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((slot >> 24) & 0xFF));
+    };
+    const auto add_esp = [](std::vector<u8>& code, unsigned bytes) {
+        code.push_back(0x83);
+        code.push_back(0xC4);
+        code.push_back(static_cast<u8>(bytes));
+    };
+    const auto wsprintf_argc = [](const std::string& definition) {
+        const std::string marker = "rt::shim_wsprintfA(";
+        const std::size_t at = definition.find(marker);
+        if (at == std::string::npos) return -1;
+        const std::size_t start = at + marker.size();
+        const std::size_t end = definition.find(");", start);
+        if (end == std::string::npos) return -1;
+        if (end == start) return 0;
+        int argc = 1;
+        for (std::size_t i = start; i < end; ++i) {
+            if (definition[i] == ',') ++argc;
+        }
+        return argc;
+    };
+    const auto save_like_call_code = [&](unsigned cleanup) {
+        std::vector<u8> code = bytes_of({0x53, 0x57});  // push ebx; push edi
+        code.insert(code.end(), {0x8B, 0x13, 0xFF, 0xD2});  // mov edx,[ebx]; call edx
+        for (unsigned v = 1; v <= 4; ++v) push_imm8(code, v);
+        call_abs(code, kSlot);
+        if (cleanup != 0) add_esp(code, cleanup);
+        code.insert(code.end(), {0x5F, 0x5B, 0xC3});  // pop edi; pop ebx; ret
+        return code;
+    };
+    const auto scc_save_like_code = [&](unsigned cleanup) {
+        std::vector<u8> code =
+            bytes_of({0x53, 0x57, 0x31, 0xC0});  // push ebx; push edi; xor eax,eax
+        const std::size_t jmp_header_pos = code.size();
+        code.insert(code.end(), {0xEB, 0x00});  // jmp header (patched)
+        const std::size_t header = code.size();
+        code.insert(code.end(), {0x83, 0xF8, 0x03});  // cmp eax,3
+        const std::size_t jge_pos = code.size();
+        code.insert(code.end(), {0x7D, 0x00});  // jge exit (patched)
+        code.insert(code.end(), {0x8B, 0x13, 0xFF, 0xD2});  // mov edx,[ebx]; call edx
+        for (unsigned v = 1; v <= 4; ++v) push_imm8(code, v);
+        call_abs(code, kSlot);
+        if (cleanup != 0) add_esp(code, cleanup);
+        code.push_back(0x40);  // inc eax
+        const std::size_t jmp_back_pos = code.size();
+        code.insert(code.end(), {0xEB, 0x00});  // jmp header (patched)
+        const std::size_t exit = code.size();
+        code.insert(code.end(), {0x5F, 0x5B, 0xC3});  // pop edi; pop ebx; ret
+        code[jmp_header_pos + 1] = static_cast<u8>(
+            header - (jmp_header_pos + 2));
+        code[jge_pos + 1] = static_cast<u8>(exit - (jge_pos + 2));
+        code[jmp_back_pos + 1] =
+            static_cast<u8>(header - (jmp_back_pos + 2));
+        return code;
+    };
+
+    // 1) Positive: save-like prefix + 4 args + add esp,0x10 + restore.
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            save_like_call_code(0x10), frameless, caller, nullptr, false,
+            true, {}, {}, &target);
+        require_no_manual(r, "cdecl varargs save-like window single block");
+        check(wsprintf_argc(r.definition) == 4,
+              "cdecl varargs save-like window single block: shim has 4 args");
+        check(has(r, "rt::shim_wsprintfA("),
+              "cdecl varargs save-like window single block: named shim call");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].shim_name == "wsprintfA" &&
+                  r.imports[0].arity == 2 &&
+                  r.imports[0].is_cdecl_varargs,
+              "cdecl varargs save-like window single block: fixed prefix 2");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "cdecl varargs save-like window single block: save pops pair");
+        check(r.status == EmitStatus::EmittedAuto &&
+                  r.definition.find("rt::shim_wsprintfA(") !=
+                      std::string::npos,
+              "cdecl varargs save-like window single block: indirect window");
+        remember("cdecl varargs save-like window single block", r.definition);
+    }
+
+    // 2) Positive SCC shape (4B6C30-like): save-like prefix enters a
+    //    two-block loop SCC whose body calls wsprintfA with 4 args and does
+    //    add esp,0x10; exit pops restore the prefix.
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            scc_save_like_code(0x10), frameless, caller, nullptr, false,
+            true, {}, {}, &target);
+        require_no_manual(r, "cdecl varargs save-like window SCC");
+        check(wsprintf_argc(r.definition) == 4,
+              "cdecl varargs save-like window SCC: shim has 4 args");
+        check(has(r, "rt::shim_wsprintfA("),
+              "cdecl varargs save-like window SCC: named shim call");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].arity == 2 &&
+                  r.imports[0].is_cdecl_varargs,
+              "cdecl varargs save-like window SCC: fixed prefix 2");
+        remember("cdecl varargs save-like window SCC", r.definition);
+    }
+
+    // 3) Negative: add esp larger than the argument window eats the save-like
+    //    prefix and must stay manual.
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            save_like_call_code(0x14), frameless, caller, nullptr, false,
+            true, {}, {}, &target);
+        check(r.status != EmitStatus::EmittedAuto && !r.spots.empty(),
+              "cdecl varargs save-like window add esp 0x14: stays manual");
+        remember("cdecl varargs save-like window add esp 0x14", r.definition);
+    }
+
+    // 4) Negative: add esp smaller than the argument window leaves an
+    //    argument push unconsumed and must stay manual.
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            save_like_call_code(0x0C), frameless, caller, nullptr, false,
+            true, {}, {}, &target);
+        check(r.status != EmitStatus::EmittedAuto && !r.spots.empty(),
+              "cdecl varargs save-like window add esp 0x0c: stays manual");
+        remember("cdecl varargs save-like window add esp 0x0c", r.definition);
+    }
+
+    // 5) Negative: save-like prefix with no following add esp leaves the
+    //    window pending at the block end and must stay manual. The register
+    //    is an ABI parameter written between push and pop, so the structural
+    //    save-pair recovery keeps the pushes as pending save-like slots.
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        BodyAbiResolution caller_ebx = caller;
+        caller_ebx.ebx = true;
+        caller_ebx.edi = true;
+        std::vector<u8> code = bytes_of({0x53, 0x57});  // push ebx; push edi
+        code.insert(code.end(), {0x8B, 0x13, 0xFF, 0xD2});  // mov edx,[ebx]; call edx
+        code.insert(code.end(), {0xBB, 0x01, 0x00, 0x00, 0x00});  // mov ebx,1
+        code.insert(code.end(), {0xBF, 0x02, 0x00, 0x00, 0x00});  // mov edi,2
+        for (unsigned v = 1; v <= 4; ++v) push_imm8(code, v);
+        call_abs(code, kSlot);
+        code.insert(code.end(), {0x5F, 0x5B, 0xC3});  // pop edi; pop ebx; ret
+        const EmitResult r = emit_bytes(code, frameless, caller_ebx, nullptr,
+                                        false, true, {}, {}, &target);
+        check(r.status != EmitStatus::EmittedAuto && !r.spots.empty(),
+              "cdecl varargs save-like window no add esp: stays manual");
+        remember("cdecl varargs save-like window no add esp", r.definition);
+    }
+
+    // 6) Positive: no save-like prefix keeps today's ClearAll behavior (4
+    //    pending args, shim has all 4; a trailing add esp is a no-op).
+    {
+        GuardTargets t = make_target();
+        auto target = t.target();
+        std::vector<u8> code;
+        for (unsigned v = 1; v <= 4; ++v) push_imm8(code, v);
+        call_abs(code, kSlot);
+        add_esp(code, 0x10);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        require_no_manual(r, "cdecl varargs no save-like prefix unchanged");
+        check(wsprintf_argc(r.definition) == 4,
+              "cdecl varargs no save-like prefix unchanged: shim has 4 args");
+        check(r.imports.size() == 1 && r.imports[0].arity == 2 &&
+                  r.imports[0].is_cdecl_varargs,
+              "cdecl varargs no save-like prefix unchanged: fixed prefix 2");
+        remember("cdecl varargs no save-like prefix unchanged", r.definition);
+    }
+
+    // 7) Negative: a non-varargs (Usable stdcall) import contract with the
+    //    same save-like prefix keeps the fixed-arity model (surplus stays
+    //    pending per R1; the trailing add esp/pop fallout stays manual) and
+    //    never gets the varargs window rule.
+    {
+        GuardTargets t;
+        EmitImportContract contract = make_contract(
+            kSlot, "KERNEL32.dll", "FixedImport",
+            ImportContractState::Usable, 4);
+        contract.stack_slots = 4;
+        contract.shim_name = "FixedImport";
+        contract.is_cdecl_varargs = false;
+        t.imports.push_back(contract);
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            save_like_call_code(0x10), frameless, caller, nullptr, false,
+            true, {}, {}, &target);
+        check(r.status != EmitStatus::EmittedAuto && !r.spots.empty(),
+              "non-varargs import save-like prefix: stays fail-closed");
+        remember("non-varargs import save-like prefix", r.definition);
+    }
+}
+
 void guard_gp_u64_stack_arg_half_slot() {
     const std::vector<u8> bytes = bytes_of({
         0x55,                    // push ebp
@@ -22366,6 +22592,7 @@ int main() {
     guard_fuzzy_sp_frame_lowering();
     guard_l1_self_loop_pending();
     guard_scc_save_like_seed();
+    guard_cdecl_varargs_save_like_window();
     guard_gp_u64_stack_arg_half_slot();
     guard_x87_split64_stack_args();
     guard_packed_non_tail_stack_args();
