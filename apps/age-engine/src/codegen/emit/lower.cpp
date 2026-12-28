@@ -2265,6 +2265,10 @@ struct InsnState {
     bool save_push = false;
     bool save_pop = false;
     u8 save_pop_reg = 0;
+    // Save push proven by recover_save_pairs_by_token(); that pass already
+    // recorded its complete restore set, so mark_dominating_save_pops() must
+    // not guess additional same-register pops for it.
+    bool token_save_proven = false;
     bool manual_pre = false;
     Reason pre_reason = Reason::OpUnsupported;
     std::string pre_detail;
@@ -7106,6 +7110,24 @@ void Lowerer::recover_save_pairs_by_token() {
     // target-resolution consumers keep their exact post-check state.
     analyze_indirect_targets();
 
+    // Local call-site inference in the token pass below reads the
+    // target-register must-def map that analyze_indirect_calls() normally
+    // builds. Fill it temporarily and restore the old contents on every exit
+    // so pair_shrink_wrapped_callee_saves() (which runs right after this pass)
+    // keeps its existing inputs.
+    const std::vector<u8> saved_call_target_def_before =
+        call_target_def_before_;
+    struct CallTargetDefRestore {
+        std::vector<u8>& slot;
+        const std::vector<u8>& saved;
+        CallTargetDefRestore(std::vector<u8>& s,
+                             const std::vector<u8>& v)
+            : slot(s), saved(v) {}
+        ~CallTargetDefRestore() { slot = saved; }
+    } call_target_def_restore(call_target_def_before_,
+                              saved_call_target_def_before);
+    analyze_call_target_definitions();
+
     // ---- Entry(r) per instruction: forward may dataflow over blocks. ----
     std::vector<u8> entry_before(insns_.size(), 0);
     {
@@ -7354,12 +7376,17 @@ void Lowerer::recover_save_pairs_by_token() {
         // The save proof then relies on the register being written between
         // that call and the restore pop (see the restore-pop check below).
         bool relaxed_call = false;
+        // False once a save token is pushed above unprotected pending words.
+        // The synthetic pending used by the local call-site inference assumes
+        // the simple order (save-like tokens below, pending words above).
+        bool pending_order_simple = true;
     };
     const auto state_eq = [](const SimState& a, const SimState& b) {
         return a.restored == b.restored && a.d == b.d &&
                a.toks == b.toks && a.clobbered == b.clobbered &&
                a.post_restore_written == b.post_restore_written &&
-               a.relaxed_call == b.relaxed_call;
+               a.relaxed_call == b.relaxed_call &&
+               a.pending_order_simple == b.pending_order_simple;
     };
     // Join two incoming states for the same instruction. The token stack,
     // pending depth and restored bit must agree exactly: they determine how a
@@ -7379,6 +7406,8 @@ void Lowerer::recover_save_pairs_by_token() {
         into.post_restore_written =
             into.post_restore_written && other.post_restore_written;
         into.relaxed_call = into.relaxed_call || other.relaxed_call;
+        into.pending_order_simple =
+            into.pending_order_simple && other.pending_order_simple;
         return true;
     };
 
@@ -7505,6 +7534,7 @@ void Lowerer::recover_save_pairs_by_token() {
             if (insn.op == Op::Push) {
                 u8 preg = 0;
                 if (push_is_token(idx, &preg)) {
+                    if (st.d > 0) st.pending_order_simple = false;
                     st.toks.push_back(
                         {preg, active[idx] && !states_[idx].structural});
                 } else {
@@ -7573,6 +7603,60 @@ void Lowerer::recover_save_pairs_by_token() {
                     // Unknown cleanup (§3.5): only when the candidate is not
                     // on top. The unprotected words above it are this call's
                     // argument area and are consumed here.
+                    //
+                    // Before falling back to the pessimistic unknown-call
+                    // rules, locally reuse the existing call-site inference:
+                    // a live signature whose stack argument window equals the
+                    // pending depth d cannot consume a save token. The
+                    // synthetic pending mirrors the token model (save-like
+                    // placeholders below, d non-save placeholders above).
+                    bool call_site_args_exact = false;
+                    if (st.pending_order_simple && (st.d == 0 || !st.clobbered) &&
+                        find_indirect_override(insn.ea) == nullptr &&
+                        insn.branch != BranchKind::Direct &&
+                        insn.branch != BranchKind::None &&
+                        (idx >= target_resolutions_.size() ||
+                         target_resolutions_[idx].resolution ==
+                             TargetResolution::Unresolved ||
+                         target_resolutions_[idx].resolution ==
+                             TargetResolution::NotAttempted)) {
+                        std::string target_expr;
+                        std::string target_kind_text;
+                        std::string target_detail;
+                        bool has_abs_target = false;
+                        guest_ea abs_target = 0;
+                        const std::size_t call_block = block_of_insn(idx);
+                        if (call_block != kNpos &&
+                            call_block < blocks_.size() &&
+                            indirect_target_ok(insn, &target_expr,
+                                               &target_kind_text,
+                                               &target_detail,
+                                               &has_abs_target, &abs_target)) {
+                            std::vector<PendingRef> synthetic;
+                            synthetic.reserve(
+                                st.toks.size() +
+                                static_cast<std::size_t>(st.d));
+                            for (std::size_t k = 0; k < st.toks.size(); ++k) {
+                                PendingRef ref;
+                                ref.kind = PendingRef::Kind::Reserve;
+                                ref.save_like = true;
+                                synthetic.push_back(ref);
+                            }
+                            for (std::int64_t k = 0; k < st.d; ++k) {
+                                PendingRef ref;
+                                ref.kind = PendingRef::Kind::Reserve;
+                                synthetic.push_back(ref);
+                            }
+                            const CallSiteSignature sig =
+                                infer_call_site_signature(
+                                    idx, call_block, synthetic, false, false,
+                                    has_abs_target, abs_target);
+                            call_site_args_exact =
+                                sig.ok &&
+                                static_cast<std::int64_t>(sig.stack_args) ==
+                                    st.d;
+                        }
+                    }
                     if (st.d == 0) {
                         // H2: allow only a direct, resolved Typed target with
                         // a generated ABI declaring zero stack/register
@@ -7597,9 +7681,11 @@ void Lowerer::recover_save_pairs_by_token() {
                                 !abi->esi && !abi->edi &&
                                 resolution_st0_inputs(*abi) == 0;
                         }
-                        if (!direct_zero_unknown) return false;
-                        if (!st.clobbered) return false;
-                    } else if (!st.clobbered) {
+                        if (!call_site_args_exact) {
+                            if (!direct_zero_unknown) return false;
+                            if (!st.clobbered) return false;
+                        }
+                    } else if (!st.clobbered && !call_site_args_exact) {
                         st.relaxed_call = true;
                     }
                     // Whether r has already been rewritten as scratch is
@@ -7833,6 +7919,7 @@ void Lowerer::recover_save_pairs_by_token() {
         const Candidate& candidate = candidates[ci];
         states_[candidate.push].structural = true;
         states_[candidate.push].save_push = true;
+        states_[candidate.push].token_save_proven = true;
         for (const std::size_t q : candidate_qs[ci]) {
             states_[q].structural = true;
             states_[q].save_pop = true;
@@ -7849,6 +7936,10 @@ void Lowerer::mark_dominating_save_pops() {
     const std::size_t nb = blocks_.size();
     for (std::size_t p = 0; p < insns_.size(); ++p) {
         if (!states_[p].structural || !states_[p].save_push) continue;
+        // The token pass recorded every restore pop it proved for this push;
+        // an earlier same-register pop can still be a real pending pop (for
+        // example the `push imm; pop r` loop counter at 0x00512273).
+        if (states_[p].token_save_proven) continue;
         u8 reg = 0;
         if (!is_recoverable_save_push(insns_[p], &reg)) continue;
         const std::size_t pb = block_of_insn(p);

@@ -1957,9 +1957,13 @@ void guard_save_push_recovery() {
         remember("save recovery unknown call", r.definition);
     }
 
-    // Negative 1: candidate on top with unknown call (d == 0). The preceding
-    // caller-cleanup pop defeats the legacy backward search so only the new
-    // token pass is responsible for the rejection.
+    // Former Negative 1: candidate on top with unknown call (d == 0). The
+    // preceding caller-cleanup pop defeats the legacy backward search so only
+    // the token pass is responsible. The `call eax` target register is defined
+    // by the direct call above, so the token pass's local call-site inference
+    // now proves the live auto-inferred signature matches the pending window
+    // exactly (stack_args == d == 0): the unknown-call d==0 rejection no
+    // longer applies and this is a structural save pair.
     {
         BodyAbiResolution callee = make_callee(1, false);
         auto index_holder = make_index(&callee);
@@ -1978,10 +1982,96 @@ void guard_save_push_recovery() {
                                  0xC3});      // ret
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
         check(!has_spot_at(r, 0x0040100Du, Reason::PopWithoutPush),
-              "save recovery negative unknown d0: save-like pop paired");
-        check(r.definition.find("ebx = p0;") != std::string::npos,
-              "save recovery negative unknown d0: save pop emitted");
-        remember("save recovery negative unknown d0", r.definition);
+              "save recovery unknown d0: save-like pop paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery unknown d0: save pop emitted");
+        remember("save recovery unknown d0", r.definition);
+    }
+
+    // Token call-site inference positive: d > 0, unclobbered candidate and a
+    // target register (eax) defined by the preceding direct call. The token
+    // pass's local infer_call_site_signature proves a live auto-inferred
+    // signature whose argument window is exactly the pending depth
+    // (stack_args == d == 1), so the unknown call no longer sets relaxed_call
+    // and the restore is accepted without rewriting the saved register.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x6A, 0x77,  // push 0x77 (d == 1)
+                                 0xFF, 0xD0,  // call eax
+                                 0x5E,        // pop esi
+                                 0xC3});      // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "token call-site inference d1: save-like pop paired");
+        check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "token call-site inference d1: save pop emitted");
+        remember("token call-site inference d1", r.definition);
+
+        // Negative: the same shape with an undefined target register. edx is
+        // not written in this block and is not a caller entry parameter, so
+        // the signature is ambiguous, the call-site proof fails and the
+        // restore stays fail-closed.
+        std::vector<u8> undefined_target = bytes_of({
+            0x56,        // push esi
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(undefined_target, callee_ea);
+        undefined_target.insert(undefined_target.end(), {0x59,
+                                                         0x6A, 0x77,
+                                                         0xFF, 0xD2,  // call edx
+                                                         0x5E, 0xC3});
+        const EmitResult undefined_r =
+            emit_bytes(undefined_target, frameless, make_abi(), &index);
+        check(has_spot_at(undefined_r, 0x0040100Du,
+                          Reason::PopWithoutPush),
+              "token call-site inference undefined target: pop stays manual");
+        check(undefined_r.definition.find("\n    esi = 0;\n") ==
+                  std::string::npos,
+              "token call-site inference undefined target: no save restore");
+        remember("token call-site inference undefined target",
+                 undefined_r.definition);
+    }
+
+    // Negative: same-block `add esp` cleanup makes the inferred signature
+    // stack_args=1 while the pending depth is 2 (stack_args != d). The proof
+    // must not accept the call just because the signature is ok: the restore
+    // stays fail-closed.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,              // pop ecx (caller cleanup)
+                                 0x6A, 0x11,        // push 0x11 (d == 1)
+                                 0x6A, 0x22,        // push 0x22 (d == 2)
+                                 0xFF, 0xD0,        // call eax
+                                 0x83, 0xC4, 0x04,  // add esp, 4
+                                 0x5E,              // pop esi
+                                 0xC3});            // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, 0x00401000u, Reason::PushCrossBlock),
+              "token call-site inference cleanup mismatch: push stays pending");
+        check(r.definition.find("\n    esi = 0;\n") == std::string::npos,
+              "token call-site inference cleanup mismatch: no save restore");
+        check(r.definition.find("\n    esi = p1;\n") != std::string::npos,
+              "token call-site inference cleanup mismatch: plain pending pop");
+        remember("token call-site inference cleanup mismatch", r.definition);
     }
 
     // Negative 2: entry value passed as the only argument, never rewritten.
@@ -2313,8 +2403,10 @@ void guard_save_push_recovery() {
               "save recovery H2 zero-arg unknown direct: save pop emitted");
         remember("save recovery H2 zero-arg unknown direct", r.definition);
 
-        // Negative H2: indirect `call eax` at d==0 must remain rejected even
-        // with the candidate clobbered.
+        // Former Negative H2: indirect `call eax` at d==0. The token pass's
+        // local call-site inference now proves the live auto-inferred
+        // signature (target eax defined, stack_args == d == 0), so the call
+        // is accepted even though the candidate was clobbered.
         std::vector<u8> indirect = bytes_of({
             0x56,        // push esi
             0x89, 0xCE,  // mov esi, ecx
@@ -2328,10 +2420,10 @@ void guard_save_push_recovery() {
         const EmitResult neg =
             emit_bytes(indirect, frameless, abi, &index);
         check(!has_spot(neg, Reason::PopWithoutPush),
-              "save recovery H2 negative call eax: save-like pop paired");
-        check(neg.definition.find("esi = p0;") != std::string::npos,
-              "save recovery H2 negative call eax: save pop emitted");
-        remember("save recovery H2 negative call eax", neg.definition);
+              "save recovery H2 indirect call eax: save-like pop paired");
+        check(neg.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "save recovery H2 indirect call eax: save pop emitted");
+        remember("save recovery H2 indirect call eax", neg.definition);
     }
 
     // Negative H2I: the C1 Caller fallback also feeds the declared stack-slot
