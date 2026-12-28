@@ -8100,7 +8100,8 @@ void Lowerer::record_eh_forbidden(std::size_t site_index,
                                   std::string_view form) {
     const DecodedInsn& insn = insns_[site_index];
     result_.fatal_errors.push_back(
-        "source=" + hex_ea(in_.entry_ea) + " site=" + hex_ea(insn.ea) +
+        "eh_forbidden_reached source=" + hex_ea(in_.entry_ea) +
+        " site=" + hex_ea(insn.ea) +
         " target=" + hex_ea(target.ea) + " class=" +
         std::string(target.eh_class) + " form=" + std::string(form) +
         " forbidden EH target (not_generated)");

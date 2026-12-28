@@ -46,8 +46,8 @@ EH	0x005068D0	seh_unwind_helper	host_override	7 rows; 18 insns; call 0x5068E3 ->
 EH	0x00506F87	seh_misc	host_override	3 rows frame_slot_unknown; 109 insns; x87 exception filter helper
 EH	0x00506032	eh_unwind_helper	host_override	1 row frame_modified; 16 insns; EH4 filter-call helper (ecx+edx args)
 EH	0x00506049	eh_unwind_helper	host_override	1 row frame_modified; 11 insns; EH4 transfer-to-handler helper
-EH	0x004EFB42	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-10]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3GsEa; 0 generated callers
-EH	0x004EFB51	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-14]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3CatchGsEa; 0 generated callers
+EH	0x004EFB42	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-10]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3GsEa; S2 direct calls exist (4EAC10/4EF208/5127D5); Stage 5 eh_forbidden_reached
+EH	0x004EFB51	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-14]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3CatchGsEa; S2 direct call exists (4ECDD7); Stage 5 eh_forbidden_reached
 EH	0x004E7034	label_chunk	not_generated	label 3 insns pop ebx; leave; retn 8; RANGE _JumpToContinuation 0x4E7007..0x4E7034 ends here; 0 generated callers
 EH	0x004E7039	continuation_stub	host_override	collapsed 4 insns pop/pop/xchg esp,reg/jmp reg; RANGE 0x4E7039..0x4E7040; 6 generated call sites; design continuation_stub
 EH	0x004EFF86	label_chunk	not_generated	label 2 insns or [ebp-4],-1; call terminate; RANGE CallUnexpected 0x4EFF5E..0x4EFF86 ends here; .lst COLLAPSED CHUNK OF FUNCTION CallUnexpected; 0 generated callers
