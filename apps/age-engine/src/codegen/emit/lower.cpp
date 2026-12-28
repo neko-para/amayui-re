@@ -2519,6 +2519,7 @@ private:
     void analyze_esp_depth();
     void analyze_stack_relations();
     bool std_stack_anchors_active() const;
+    bool eh_plain_frame() const;
     bool std_esp_relation_known(std::size_t index,
                                 std::int64_t* ebp_delta) const;
     bool std_esp_mem_to_ebp(std::size_t index, const MemOperand& mem,
@@ -9431,10 +9432,17 @@ void Lowerer::analyze_esp_depth() {
 
 bool Lowerer::std_stack_anchors_active() const {
     return in_.facts != nullptr &&
-           in_.facts->frame == abi::BodyFrameKind::StandardEbp &&
+           (in_.facts->frame == abi::BodyFrameKind::StandardEbp ||
+            eh_plain_frame()) &&
            in_.facts->frame_recognized && !fuzzy_sp_aligned() &&
            stack_rel_valid_ &&
            stack_rel_before_.size() == insns_.size();
+}
+
+bool Lowerer::eh_plain_frame() const {
+    return in_.facts != nullptr &&
+           in_.facts->frame == abi::BodyFrameKind::EhEbp &&
+           in_.facts->eh_plain_prologue;
 }
 
 bool Lowerer::std_esp_relation_known(std::size_t index,
@@ -9469,20 +9477,24 @@ bool Lowerer::std_esp_mem_to_ebp(std::size_t index, const MemOperand& mem,
     return true;
 }
 
-// StandardEbp stack-relation analysis (unified ESP/EBP address model).
+// StandardEbp / plain-prologue EhEbp stack-relation analysis (unified ESP/EBP
+// address model).
 //
 // The relation is "ESP = anchor + delta" before each instruction and is
 // independent of the legacy esp_delta_* fields (which stay untouched so the
 // pending/EspSlot consumers keep their previous coordinates). Only
-// StandardEbp frames that are not fuzzy participate; EhEbp, frameless and
-// fuzzy functions keep their existing paths. The static __alloca_probe
+// StandardEbp frames and EhEbp frames whose own prologue established the EBP
+// frame (eh_plain_prologue) that are not fuzzy participate; helper EhEbp,
+// frameless and fuzzy functions keep their existing paths. The static
+// __alloca_probe
 // prologue allocation is part of the relation (so ESP/EBP stay consistent)
 // but never feeds the frame size D.
 void Lowerer::analyze_stack_relations() {
     stack_rel_before_.clear();
     stack_rel_valid_ = false;
     if (in_.facts == nullptr ||
-        in_.facts->frame != abi::BodyFrameKind::StandardEbp ||
+        !(in_.facts->frame == abi::BodyFrameKind::StandardEbp ||
+          eh_plain_frame()) ||
         !in_.facts->frame_recognized || fuzzy_sp_aligned()) {
         return;
     }

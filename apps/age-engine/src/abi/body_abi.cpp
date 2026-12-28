@@ -190,6 +190,7 @@ bool is_fs0_write(const DecodedInsn& insn, Gpr32* reg_out) {
 struct FrameInfo {
     BodyFrameKind kind = BodyFrameKind::Unknown;
     bool has_prologue = false;
+    bool eh_plain_prologue = false;
     bool fuzzy_sp_aligned = false;
     std::size_t fuzzy_sp_ebp_setup_index = 0;
     std::size_t prologue_last_index = 0;
@@ -590,6 +591,7 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
                                 insns[index].operands[0].reg.index) {
                             info.kind = BodyFrameKind::EhEbp;
                             info.has_prologue = true;
+                            info.eh_plain_prologue = true;
                             info.prologue_last_index = index + 1;
                             return info;
                         }
@@ -1189,6 +1191,7 @@ bool scan_body_function(
     facts.frame_recognized =
         frame.kind == BodyFrameKind::StandardEbp ||
         frame.kind == BodyFrameKind::EhEbp;
+    facts.eh_plain_prologue = frame.eh_plain_prologue;
     facts.fuzzy_sp_aligned = frame.fuzzy_sp_aligned;
     facts.decode_failed = decode_failures != 0;
     facts.decode_failures = decode_failures;

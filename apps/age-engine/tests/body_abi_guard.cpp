@@ -2529,6 +2529,8 @@ void guard_seh_prolog4_frame() {
           "seh prolog4: entry recognized as EhEbp");
     check(seh.abi.frame_recognized,
           "seh prolog4: frame_recognized is true");
+    check(!seh.abi.eh_plain_prologue,
+          "seh prolog4: helper prologue is not eh_plain_prologue");
     const BodyAbiResolution resolved = resolve_auto(seh.abi);
     check(resolved.generated,
           "seh prolog4: frame-recognized body resolves generated");
@@ -2600,6 +2602,8 @@ void guard_eh_prolog3_frame() {
             check(scan.abi.frame == BodyFrameKind::EhEbp &&
                       scan.abi.frame_recognized,
                   label + ": entry recognized as EhEbp");
+            check(!scan.abi.eh_plain_prologue,
+                  label + ": helper prologue is not eh_plain_prologue");
             check(scan.abi.ecx_param && scan.abi.edx_param,
                   label + ": helper call preserves ECX/EDX");
             check(resolve_auto(scan.abi).generated,
@@ -2690,6 +2694,49 @@ void guard_eh_prolog3_frame() {
                   !scan.abi.frame_recognized,
               "eh prolog3: hotpatch mov edi,edi stays Frameless");
     }
+}
+
+// 10a2) Plain C++ EH prologue (`push ebp; mov ebp, esp; push -1; push
+// handler; mov r, fs:[0]; push r; ...; lea r,[ebp-d]; mov fs:[0], r`) is the
+// only EhEbp shape that establishes EBP itself, so only it sets
+// eh_plain_prologue. Truncated EhPartial and StandardEbp keep the flag false.
+void guard_eh_plain_prologue_frame() {
+    const BodyFunctionScan plain = scan_bytes(bytes_of({
+        0x55,                          // push ebp
+        0x89, 0xE5,                    // mov ebp, esp
+        0x6A, 0xFF,                    // push -1
+        0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+        0x50,                          // push eax
+        0x83, 0xEC, 0x20,              // sub esp, 0x20
+        0x8D, 0x4D, 0xF4,              // lea ecx, [ebp-0x0C]
+        0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,  // mov fs:[0], ecx
+        0x8B, 0x45, 0xF4,              // mov eax, [ebp-0x0C]
+        0xC3,                          // ret
+    }));
+    check(plain.abi.frame == BodyFrameKind::EhEbp &&
+              plain.abi.frame_recognized &&
+              plain.abi.eh_plain_prologue,
+          "eh plain prologue: shape is EhEbp with eh_plain_prologue");
+
+    const BodyFunctionScan partial = scan_bytes(bytes_of({
+        0x55, 0x89, 0xE5,
+        0x6A, 0xFF,
+        0x68, 0x78, 0x56, 0x34, 0x12,
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,
+        0x50,
+        0xC3,                          // ret before lea/mov fs:[0]
+    }));
+    check(partial.abi.frame == BodyFrameKind::EhPartial &&
+              !partial.abi.eh_plain_prologue,
+          "eh plain prologue: truncated shape is EhPartial, flag false");
+
+    const BodyFunctionScan standard = scan_bytes(bytes_of({
+        0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x5D, 0xC3,
+    }));
+    check(standard.abi.frame == BodyFrameKind::StandardEbp &&
+              !standard.abi.eh_plain_prologue,
+          "eh plain prologue: StandardEbp keeps the flag false");
 }
 
 // 10b) Repeated REGS st0 token declares multiple hidden x87 inputs; a manual
@@ -4164,6 +4211,7 @@ int main() {
     guard_return_facts_scan();
     guard_seh_prolog4_frame();
     guard_eh_prolog3_frame();
+    guard_eh_plain_prologue_frame();
     guard_switch_extent_and_body();
     guard_alloca_probe_prologue();
     guard_switch_cmp_reg_const();

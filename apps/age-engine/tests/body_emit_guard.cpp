@@ -13418,6 +13418,214 @@ void guard_unified_stack_anchors() {
     }
 }
 
+// 34) Plain-prologue EhEbp: the entry establishes EBP itself
+// (`push ebp; mov ebp, esp` followed by the C++ EH prologue shape), so the
+// unified ESP/EBP stack-relation analysis may run for it. Helper-prologue
+// EhEbp (`__SEH_prolog4` / `__EH_prolog3*`) must stay excluded, and an
+// unresolved indirect call must still make following [esp] accesses fail
+// closed.
+void guard_unified_eh_plain_anchors() {
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const auto append_call = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto scan = [](const std::vector<u8>& bytes,
+                         BodyFunctionScan* out) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(bytes.size());
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull_base_ea = kEntry;
+        input.hull = std::span<const u8>(bytes.data(), bytes.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        std::string error;
+        return scan_body_function(input, out, &error);
+    };
+    const auto plain_prologue = []() {
+        return bytes_of({
+            0x55,                          // push ebp
+            0x89, 0xE5,                    // mov ebp, esp
+            0x6A, 0xFF,                    // push -1
+            0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+            0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+            0x50,                          // push eax
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x8D, 0x4D, 0xF4,              // lea ecx, [ebp-0x0C]
+            0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,  // mov fs:[0], ecx
+        });
+    };
+    const BodyAbiResolution abi = make_abi();
+    constexpr guest_ea kCallee = 0x00401100u;
+    BodyAbiResolution callee = make_abi();
+    callee.cleanup = CleanupOwner::Caller;
+    callee.ret_imm_bytes = 0;
+    for (u32 k = 0; k < 2; ++k) {
+        BodyStackArg arg{};
+        arg.stack_off = k * 4u;
+        arg.width_bits = 32;
+        callee.stack_params.push_back(arg);
+        callee.stack_offsets.push_back(k * 4u);
+    }
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{kCallee, &callee, false},
+    };
+    EmitIndex idx;
+    idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+
+    // Positive: plain-prologue EhEbp with an indexed frame array
+    // [ebp+ecx*4-0x1C] (cmp/jle/inc/lea). Scanning the real synthetic bytes
+    // must mark the plain prologue, and the relation gate must open the
+    // frame image so the indexed accesses lower through frame_indexed_offset
+    // (the jle also gets its flag definition from the lowered cmp).
+    {
+        std::vector<u8> code = plain_prologue();
+        code.insert(code.end(), {0x83, 0xEC, 0x08,  // sub esp, 8
+                                 0xD9, 0xE8,        // fld1
+                                 0xDD, 0x1C, 0x24});  // fstp qword [esp]
+        append_call(code, kCallee);
+        code.insert(code.end(), {0x83, 0xC4, 0x08});
+        const guest_ea cmp_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(),
+                    {0x83, 0xBC, 0x8D, 0xE4, 0xFF, 0xFF, 0xFF, 0x00});
+        const guest_ea jle_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(), {0x7E, 0x0E});  // jle over inc + lea
+        const guest_ea inc_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(),
+                    {0xFF, 0x84, 0x8D, 0xE4, 0xFF, 0xFF, 0xFF});
+        const guest_ea lea_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(),
+                    {0x8D, 0x84, 0x8D, 0xE4, 0xFF, 0xFF, 0xFF});
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+
+        BodyFunctionScan body;
+        check(scan(code, &body),
+              "unified eh plain anchors: plain prologue bytes scan");
+        check(body.abi.frame == BodyFrameKind::EhEbp &&
+                  body.abi.frame_recognized &&
+                  body.abi.eh_plain_prologue,
+              "unified eh plain anchors: scan marks eh_plain_prologue");
+        const EmitResult r = emit_bytes(code, body.abi, abi, &idx);
+        require_no_manual(r, "unified eh plain anchors indexed");
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "unified eh plain anchors indexed: emitted_auto, no spots");
+        check(has(r, "frame_buf") &&
+                  has(r, "rt::frame_indexed_offset("),
+              "unified eh plain anchors indexed: frame_buf + frame_indexed_offset");
+        check(!has_spot_at(r, jle_ea, Reason::FlagPrevNoProduce) &&
+                  !has(r, "// MANUAL @"),
+              "unified eh plain anchors indexed: jle flag spot resolved");
+        remember("unified eh plain anchors indexed", r.definition);
+
+        // Control: the same bytes/facts without the new flag keep the old
+        // fail-closed EhEbp lowering (the field is the only change).
+        BodyAbiFacts old_facts = body.abi;
+        old_facts.eh_plain_prologue = false;
+        const EmitResult old = emit_bytes(code, old_facts, abi, &idx);
+        check(old.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(old, cmp_ea, Reason::FrameIndexed) &&
+                  has_spot_at(old, jle_ea, Reason::FlagPrevNoProduce) &&
+                  has_spot_at(old, inc_ea, Reason::FrameIndexed) &&
+                  has_spot_at(old, lea_ea, Reason::ArgAddressTaken),
+              "unified eh plain anchors indexed: flag=false keeps old spots");
+        check(!has(old, "rt::frame_indexed_offset"),
+              "unified eh plain anchors indexed: flag=false has no frame image");
+        remember("unified eh plain anchors indexed control", old.definition);
+    }
+
+    // Positive: a known-ABI call after an ESP-relative stack argument write
+    // (`sub esp, 8; fstp qword [esp]`) is normalized to the EBP frame image
+    // because the plain EhEbp relation is known.
+    {
+        std::vector<u8> code = plain_prologue();
+        code.insert(code.end(), {0x83, 0xEC, 0x08,  // sub esp, 8
+                                 0xD9, 0xE8,        // fld1
+                                 0xDD, 0x1C, 0x24});  // fstp qword [esp]
+        append_call(code, kCallee);
+        code.insert(code.end(), {0x83, 0xC4, 0x08,  // add esp, 8
+                                 0x8D, 0x45, 0xF0,  // lea eax, [ebp-0x10]
+                                 0x8B, 0xE5, 0x5D, 0xC3});
+        BodyFunctionScan body;
+        check(scan(code, &body) && body.abi.eh_plain_prologue,
+              "unified eh plain anchors x87: plain prologue scan");
+        const EmitResult r = emit_bytes(code, body.abi, abi, &idx);
+        require_no_manual(r, "unified eh plain anchors x87 esp arg");
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty(),
+              "unified eh plain anchors x87 esp arg: emitted_auto");
+        check(has(r, "rt::addr32(&frame_buf[0x30])") &&
+                  !has_spot(r, Reason::EspRelative) &&
+                  !has_spot(r, Reason::FrameIndexed),
+              "unified eh plain anchors x87 esp arg: ESP stack arg normalized");
+        remember("unified eh plain anchors x87 esp arg", r.definition);
+    }
+
+    // Negative: helper-prologue EhEbp (`push imm; push imm32; call
+    // __SEH_prolog4`) has no own `push ebp; mov ebp, esp`; its scan must keep
+    // eh_plain_prologue false, and a bare EBP read (clean=false, feasible
+    // stays true) plus an indexed access must NOT open a frame image. If the
+    // gate were widened to every EhEbp, the indexed access would lower.
+    {
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x08, 0x68, 0x10, 0x20, 0x30, 0x40});
+        append_call(code, 0x004F1230u);  // __SEH_prolog4
+        code.insert(code.end(), {0x8B, 0xC5});  // mov eax, ebp (bare read)
+        const guest_ea idx_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(),
+                    {0x8B, 0x84, 0x8D, 0xE4, 0xFF, 0xFF, 0xFF});
+        append_call(code, 0x004F1275u);  // __SEH_epilog4
+        code.push_back(0xC3);
+        BodyFunctionScan body;
+        check(scan(code, &body) && body.abi.frame == BodyFrameKind::EhEbp,
+              "unified eh plain anchors helper: helper shape scans as EhEbp");
+        check(!body.abi.eh_plain_prologue,
+              "unified eh plain anchors helper: eh_plain_prologue stays false");
+        const EmitResult r = emit_bytes(code, body.abi, abi);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(r, idx_ea, Reason::FrameIndexed),
+              "unified eh plain anchors helper: indexed access stays manual");
+        check(!has(r, "rt::frame_indexed_offset") &&
+                  !has(r, "rt::frame_rd") &&
+                  !has(r, "rt::frame_wr"),
+              "unified eh plain anchors helper: no frame image helper");
+        remember("unified eh plain anchors helper", r.definition);
+    }
+
+    // Negative: plain-prologue EhEbp followed by an unresolved indirect call
+    // leaves the ESP relation unknown; the following [esp+4] must stay
+    // EspRelative with no frame image.
+    {
+        std::vector<u8> code = plain_prologue();
+        code.insert(code.end(), {0xFF, 0xD2});  // call edx (unresolved)
+        const guest_ea esp_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(), {0x8B, 0x44, 0x24, 0x04});  // mov eax,[esp+4]
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        BodyFunctionScan body;
+        check(scan(code, &body) && body.abi.eh_plain_prologue,
+              "unified eh plain anchors unresolved call: plain scan");
+        const EmitResult r = emit_bytes(code, body.abi, abi);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(r, esp_ea, Reason::EspRelative),
+              "unified eh plain anchors unresolved call: [esp+4] stays EspRelative");
+        check(!has(r, "frame_buf") &&
+                  !has(r, "rt::frame_indexed_offset"),
+              "unified eh plain anchors unresolved call: no frame image");
+        remember("unified eh plain anchors unresolved call", r.definition);
+    }
+}
+
 // String instructions: movs/stos lower directly to rt::rdN/wrN with forward
 // (+width) pointer updates and optional rep loops; DF is assumed zero and a
 // function containing `std` keeps every string op fail-closed. Cold forms
@@ -21710,6 +21918,7 @@ int main() {
     guard_frame_lea_lowering();
     guard_frame_indexed_lea();
     guard_unified_stack_anchors();
+    guard_unified_eh_plain_anchors();
     guard_string_ops();
     guard_manual_trap_emission();
     guard_int3_terminal_trap();

@@ -116,6 +116,12 @@ struct BodyStackArg {
 struct BodyAbiFacts {
     BodyFrameKind frame = BodyFrameKind::Unknown;
     bool frame_recognized = false;
+    // True only for an EhEbp frame whose entry establishes EBP itself
+    // (`push ebp; mov ebp, esp` followed by the C++ EH prologue shape). The
+    // __SEH_prolog4 / __EH_prolog3* helper entry shapes leave EBP/ESP
+    // establishment to the helper and keep this false. The unified
+    // ESP/EBP stack-relation analysis may only trust the plain shape.
+    bool eh_plain_prologue = false;
     // MSVC 16-byte aligned frame (`push ebx; mov ebx, esp; sub esp, 8 | push
     // ecx; push ecx; and esp, -16; add esp, 4; push ebp; mov ebp, [ebx+4];
     // mov [esp+4], ebp; mov ebp, esp`). Local frame stays StandardEbp while
