@@ -18094,11 +18094,14 @@ CallSiteSignature Lowerer::infer_call_site_signature(
     const bool block_head =
         (index == blocks_[block].begin && index != entry_index_) ||
         (index < is_branch_target_.size() && is_branch_target_[index]);
+    std::size_t block_head_ambiguous_pos = ambiguous.size();
+    bool block_head_ambiguous = false;
     if (block_head && !opt_.optimistic_indirect_pending) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
              std::string(tail_jump ? "tail jmp at block head/join"
                                    : "call at block head/join")});
+        block_head_ambiguous = true;
     }
     if (pending_lost && !opt_.optimistic_indirect_pending) {
         ambiguous.push_back(
@@ -18547,6 +18550,28 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             {Reason::IndirectSignatureUnsupported,
              "pending stack args " + std::to_string(effective_stack_args) +
                  " > " + std::to_string(kMaxInferredStackArgs)});
+    }
+    // R1: a block-head/join call is exempt from the ambiguity gate only when
+    // it has exactly one reachable predecessor, is not a tail jump, did not
+    // lose pending across a join, and the *final* inferred signature (after
+    // ABI entry backfill and add-esp cleanup) is all-zero.  The decision uses
+    // the final `out` fields, never the pre-backfill `cand` values.
+    if (block_head_ambiguous) {
+        std::size_t reachable_preds = 0;
+        if (block < block_preds_.size()) {
+            for (const std::size_t pred : block_preds_[block]) {
+                if (pred < blocks_.size() && blocks_[pred].reachable &&
+                    !is_noreturn_block_end(pred)) {
+                    ++reachable_preds;
+                }
+            }
+        }
+        const bool block_head_exempt =
+            !tail_jump && !pending_lost && reachable_preds == 1 &&
+            !out.ecx && !out.edx && out.stack_args == 0;
+        if (block_head_exempt) {
+            ambiguous.erase(ambiguous.begin() + block_head_ambiguous_pos);
+        }
     }
 
     if (!unsupported.empty() || !ambiguous.empty()) {

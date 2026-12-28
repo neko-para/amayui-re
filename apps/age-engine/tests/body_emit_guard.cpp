@@ -5462,22 +5462,98 @@ void guard_s2c_indirect_calls() {
         remember("s2c indirect inherited target", r.definition);
     }
 
-    // 5) block-head/branch-target call -> manual_ambiguous.
+    // 5) block-head call with one reachable predecessor and a final all-zero
+    // signature: R1 exempts it from the block-head/join ambiguity.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0xEB, 0x01, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                       0xC3}),
             frameless, abi);
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x12345678u))();"),
+              "s2c indirect block head: single predecessor zero signature is live");
+        check(!has_spot_at(r, 0x00401003u, Reason::IndirectSignatureAmbiguous),
+              "s2c indirect block head: no manual_ambiguous spot");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].stack_args == 0 &&
+                  !r.indirect[0].ecx && !r.indirect[0].edx,
+              "s2c indirect block head: auto_inferred zero signature record");
+        remember("s2c indirect block head", r.definition);
+    }
+
+    // 5b) a true join (two reachable predecessors) with mixed ECX state and
+    // candidate 0/0/0 is NOT exempt by the single-predecessor rule.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x07, 0xB9, 0x01, 0x00, 0x00, 0x00,
+                      0xEB, 0x05, 0xB9, 0x02, 0x00, 0x00, 0x00, 0xFF, 0x15,
+                      0x78, 0x56, 0x34, 0x12, 0xC3}),
+            frameless, abi);
+        const ManualSpot* spot =
+            find_spot(r, 0x00401010u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("call at block head/join") !=
+                      std::string::npos &&
+                  spot->detail.find("pending lost") == std::string::npos,
+              "s2c indirect block head join: still manual on true join");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].stack_args == 0 &&
+                  !r.indirect[0].ecx && !r.indirect[0].edx &&
+                  r.indirect[0].note.find("call at block head/join") !=
+                      std::string::npos,
+              "s2c indirect block head join: manual_ambiguous record");
+        remember("s2c indirect block head join", r.definition);
+    }
+
+    // 5c) a single reachable predecessor with stack_args=1 is not all-zero
+    // and stays blocked by the block-head ambiguity gate.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x01, 0x90, 0xFF,
+                      0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}),
+            frameless, abi);
+        const ManualSpot* spot =
+            find_spot(r, 0x00401008u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("call at block head/join") !=
+                      std::string::npos,
+              "s2c indirect block head stack: still manual with stack_args=1");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].stack_args == 1 &&
+                  r.indirect[0].note.find("call at block head/join") !=
+                      std::string::npos,
+              "s2c indirect block head stack: manual_ambiguous record");
+        remember("s2c indirect block head stack", r.definition);
+    }
+
+    // 5d) the outer ABI ecx entry backfill makes the final out.ecx=true even
+    // though the candidate was false; R1 must look at the final out and keep
+    // the single-predecessor block-head call manual.
+    {
+        BodyAbiResolution ecx_abi = abi;
+        ecx_abi.ecx = true;
+        const EmitResult r = emit_bytes(
+            bytes_of({0xEB, 0x01, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
+                      0xC3}),
+            frameless, ecx_abi);
         check(!has(r, "rt::resolve_fn<"),
-              "s2c indirect block head: no live call");
-        check(has_spot_at(r, 0x00401003u, Reason::IndirectSignatureAmbiguous),
-              "s2c indirect block head: manual_ambiguous spot");
+              "s2c indirect block head abi ecx: no live call");
         const ManualSpot* spot =
             find_spot(r, 0x00401003u, Reason::IndirectSignatureAmbiguous);
         check(spot != nullptr &&
-                  spot->detail.find("block head/join") != std::string::npos,
-              "s2c indirect block head: detail names the join");
-        remember("s2c indirect block head", r.definition);
+                  spot->detail.find("call at block head/join") !=
+                      std::string::npos,
+              "s2c indirect block head abi ecx: final out.ecx backfill blocks");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].ecx &&
+                  r.indirect[0].note.find("call at block head/join") !=
+                      std::string::npos,
+              "s2c indirect block head abi ecx: manual_ambiguous record");
+        remember("s2c indirect block head abi ecx", r.definition);
     }
 
     // 6) multi-predecessor pending disagreement with equal arity: the merge
