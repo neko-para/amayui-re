@@ -13159,6 +13159,94 @@ void guard_unified_stack_anchors() {
         remember("unified anchors indirect call", r.definition);
     }
 
+    // Positive (Stage3-a): a non-direct `call [abs]` whose target resolves
+    // to a Usable import contract contributes the import's ABI stack effect
+    // to the ESP relation, so the following [esp+4] maps to the EBP frame
+    // instead of staying EspRelative. Before the change the non-direct call
+    // made the relation Unknown.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500010u, "KERNEL32.dll",
+                                          "FnStdcall",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5,              // push ebp; mov ebp,esp
+                      0x83, 0xEC, 0x20,              // sub esp,0x20
+                      0x6A, 0x01,                    // push 1
+                      0xFF, 0x15, 0x10, 0x00, 0x50, 0x00,  // call [0x500010]
+                      0x8B, 0x44, 0x24, 0x04,        // mov eax,[esp+4]
+                      0xC9, 0xC3}),
+            facts, abi, nullptr, false, true, {}, {}, &target);
+        require_no_manual(r, "unified anchors resolved import call");
+        check(!has_spot_at(r, kEntry + 14, Reason::EspRelative),
+              "unified anchors resolved import call: [esp+4] no longer EspRelative");
+        check(has(r, "rt::rd32(rt::addr32(frame_buf + 0x20) + "
+                     "0xffffffe4u)"),
+              "unified anchors resolved import call: [esp+4] is EBP-0x1c");
+        remember("unified anchors resolved import call", r.definition);
+    }
+
+    // Negative (Stage3-a): the same non-direct `call [abs]` against a
+    // contract that is not usable still yields an unknown stack effect, so
+    // the following [esp+4] stays EspRelative and no frame image is built.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500010u, "KERNEL32.dll",
+                                          "FnStdcall",
+                                          ImportContractState::NonStdcall, 1));
+        auto target = t.target();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x6A, 0x01,
+                      0xFF, 0x15, 0x10, 0x00, 0x50, 0x00,
+                      0x8B, 0x44, 0x24, 0x04, 0xC9, 0xC3}),
+            facts, abi, nullptr, false, true, {}, {}, &target);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  !r.spots.empty(),
+              "unified anchors unusable import contract: stays manual");
+        check(has_spot_at(r, kEntry + 14, Reason::EspRelative),
+              "unified anchors unusable import contract: [esp+4] stays EspRelative");
+        check(!has(r, "frame_buf") && !has(r, "frame_indexed_offset"),
+              "unified anchors unusable import contract: no frame_buf / helper");
+        remember("unified anchors unusable import contract", r.definition);
+    }
+
+    // Positive (Stage3-a): a non-direct `call [abs]` that resolves through an
+    // absolute slot to a GroupFunction with a Callee-cleanup body ABI also
+    // contributes the target's stack effect to the relation.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.ecx = true;
+        callee.cleanup = CleanupOwner::Callee;
+        callee.ret_imm_bytes = 4;
+        callee.stack_offsets = {0};
+        BodyStackArg arg{};
+        arg.stack_off = 0;
+        arg.width_bits = 32;
+        callee.stack_params = {arg};
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600000u, 0x00402000u});
+        t.abis.push_back(EmitAbiEntry{0x00402000u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5,              // push ebp; mov ebp,esp
+                      0x83, 0xEC, 0x20,              // sub esp,0x20
+                      0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx,1
+                      0x6A, 0x01,                    // push 1
+                      0xFF, 0x15, 0x00, 0x00, 0x60, 0x00,  // call [0x600000]
+                      0x8B, 0x44, 0x24, 0x04,        // mov eax,[esp+4]
+                      0xC9, 0xC3}),
+            facts, abi, &index, false, true, {}, {}, &target);
+        require_no_manual(r, "unified anchors resolved group function call");
+        check(!has_spot_at(r, kEntry + 19, Reason::EspRelative),
+              "unified anchors resolved group function call: [esp+4] no longer EspRelative");
+        check(has(r, "rt::rd32(rt::addr32(frame_buf + 0x20) + "
+                     "0xffffffe4u)"),
+              "unified anchors resolved group function call: [esp+4] is EBP-0x1c");
+        remember("unified anchors resolved group function call", r.definition);
+    }
+
     // Negative (B2): ESP value materialization with an un-materialized
     // pending slot (push eax / mov ebx,esp / mov ecx,[ebx]) must fail closed;
     // the pending value must not be read back from zeroed frame memory.

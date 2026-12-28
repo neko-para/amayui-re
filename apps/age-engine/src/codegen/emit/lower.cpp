@@ -9568,57 +9568,58 @@ void Lowerer::analyze_stack_relations() {
             return state;
         }
         if (insn.op == Op::Call) {
-            if (insn.branch != BranchKind::Direct || !insn.branch_target) {
-                // Indirect calls (and calls without a resolved direct
-                // target) have an unknown stack effect until the indirect
-                // call ABI is proven.
-                return unknown_state();
-            }
-            const guest_ea target = *insn.branch_target;
-            if (target == kAllocaProbe16Ea) {
-                state.anchor = 3;
-                state.delta = 0;
-                return state;
-            }
-            if (target == kAllocaProbe8Ea) return unknown_state();
-            if (target == kAllocaProbeEa) {
-                if (idx >= states_.size() || !states_[idx].structural) {
-                    return unknown_state();
+            if (insn.branch == BranchKind::Direct && insn.branch_target) {
+                const guest_ea target = *insn.branch_target;
+                if (target == kAllocaProbe16Ea) {
+                    state.anchor = 3;
+                    state.delta = 0;
+                    return state;
                 }
-                // The structural prologue probe shape is
-                // `mov eax, imm; ...; call __alloca_probe`; only that
-                // recognized shape contributes its static allocation.
-                std::int64_t probe_bytes = 0;
-                bool found = false;
-                for (std::size_t j = idx; j-- > 0;) {
-                    if (j >= states_.size()) break;
-                    const DecodedInsn& prev = insns_[j];
-                    if (prev.op == Op::Call || prev.op == Op::Jmp ||
-                        prev.op == Op::Jcc || prev.op == Op::Ret) {
-                        break;
+                if (target == kAllocaProbe8Ea) return unknown_state();
+                if (target == kAllocaProbeEa) {
+                    if (idx >= states_.size() || !states_[idx].structural) {
+                        return unknown_state();
                     }
-                    if (prev.op == Op::Mov && prev.operand_count == 2 &&
-                        prev.operands[0].kind == OperandKind::Reg &&
-                        prev.operands[0].reg.cls == RegClass::Gpr32 &&
-                        prev.operands[0].reg.index == 0 &&
-                        prev.operands[1].kind == OperandKind::Imm) {
-                        if (states_[j].structural) {
-                            probe_bytes = static_cast<std::int64_t>(
-                                static_cast<std::uint32_t>(
-                                    prev.operands[1].imm));
-                            found = true;
+                    // The structural prologue probe shape is
+                    // `mov eax, imm; ...; call __alloca_probe`; only that
+                    // recognized shape contributes its static allocation.
+                    std::int64_t probe_bytes = 0;
+                    bool found = false;
+                    for (std::size_t j = idx; j-- > 0;) {
+                        if (j >= states_.size()) break;
+                        const DecodedInsn& prev = insns_[j];
+                        if (prev.op == Op::Call || prev.op == Op::Jmp ||
+                            prev.op == Op::Jcc || prev.op == Op::Ret) {
+                            break;
                         }
-                        break;
+                        if (prev.op == Op::Mov && prev.operand_count == 2 &&
+                            prev.operands[0].kind == OperandKind::Reg &&
+                            prev.operands[0].reg.cls == RegClass::Gpr32 &&
+                            prev.operands[0].reg.index == 0 &&
+                            prev.operands[1].kind == OperandKind::Imm) {
+                            if (states_[j].structural) {
+                                probe_bytes = static_cast<std::int64_t>(
+                                    static_cast<std::uint32_t>(
+                                        prev.operands[1].imm));
+                                found = true;
+                            }
+                            break;
+                        }
+                        if (prev.op == Op::Push ||
+                            is_sub_add_esp_imm(prev)) {
+                            continue;
+                        }
+                        if ((prev.gpr_write_mask & gpr_bit(0)) != 0) break;
                     }
-                    if (prev.op == Op::Push || is_sub_add_esp_imm(prev)) {
-                        continue;
-                    }
-                    if ((prev.gpr_write_mask & gpr_bit(0)) != 0) break;
+                    if (!found) return unknown_state();
+                    state.delta -= probe_bytes;
+                    return state;
                 }
-                if (!found) return unknown_state();
-                state.delta -= probe_bytes;
-                return state;
             }
+            // All other calls (direct, and non-direct calls whose target
+            // resolves to an Import contract / GroupFunction body ABI)
+            // contribute the stack effect of the resolved target ABI.
+            // Unresolved targets and unavailable ABIs stay fail-closed.
             bool known = false;
             const u32 words = callee_stack_effect(idx, &known);
             if (!known) return unknown_state();
