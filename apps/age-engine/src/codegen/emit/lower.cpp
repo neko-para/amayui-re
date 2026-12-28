@@ -18581,11 +18581,13 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                         if (is_known_indirect_call(j)) break;
                         if (ret_feeds_next ||
                             (next.gpr_read_mask & taint) != 0) {
-                            ambiguous.push_back(
-                                {Reason::IndirectSignatureAmbiguous,
-                                 "consecutive unresolved indirect calls: return "
-                                 "value flows into next call (next @" +
-                                     hex_ea(next.ea) + ")"});
+                            if (!opt_.optimistic_indirect_pending) {
+                                ambiguous.push_back(
+                                    {Reason::IndirectSignatureAmbiguous,
+                                     "consecutive unresolved indirect calls: return "
+                                     "value flows into next call (next @" +
+                                         hex_ea(next.ea) + ")"});
+                            }
                             break;
                         }
                         std::size_t local_push = 0;
