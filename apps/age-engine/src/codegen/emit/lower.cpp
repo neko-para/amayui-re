@@ -2724,10 +2724,6 @@ private:
                                   guest_ea* abs_ea,
                                   std::string* detail) const;
     bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
-    // Shared entry-stack tail-jump window proof: standard-prologue folding,
-    // the legacy Mov whitelist plus flags-only Cmp/Test, local Jcc and Nop,
-    // and the ESP-depth/unverified-adjustment proof.
-    bool entry_stack_prefix_neutral(std::size_t index) const;
     u8 push_width_at(std::size_t push_index) const;
     void analyze_switch_jumps();
     void analyze_indirect_tail_jumps();
@@ -18404,7 +18400,10 @@ CallSiteSignature Lowerer::infer_call_site_signature(
         }
         if (caller_slots != 0) {
             const bool stack_neutral_prefix =
-                entry_stack_prefix_neutral(index);
+                index < esp_delta_known_.size() && esp_delta_known_[index] &&
+                esp_delta_before_[index] == 0 &&
+                index < unverified_sp_before_.size() &&
+                !unverified_sp_before_[index];
             if (!stack_neutral_prefix) {
                 ambiguous.push_back(
                     {Reason::IndirectSignatureAmbiguous,
@@ -19677,71 +19676,6 @@ u8 Lowerer::push_width_at(std::size_t push_index) const {
 // function, and Nop are also neutral: they neither write memory nor write a
 // GPR/ESP/EBP. Every other instruction is rejected, including call/ret/
 // leave/int control transfers, memory writes, and writes to ESP/EBP. The
-// instruction whitelist is paired with the ESP-depth proof so a balanced
-// prefix alone is never sufficient:
-//   esp_delta_known_[index] && esp_delta_before_[index] == 0 &&
-//   !unverified_sp_before_[index].
-bool Lowerer::entry_stack_prefix_neutral(std::size_t index) const {
-    if (index >= insns_.size() || entry_index_ == kNpos ||
-        index < entry_index_) {
-        return false;
-    }
-    if (!(index < esp_delta_known_.size() && esp_delta_known_[index] &&
-          esp_delta_before_[index] == 0)) {
-        return false;
-    }
-    if (index >= unverified_sp_before_.size() ||
-        unverified_sp_before_[index]) {
-        return false;
-    }
-    if (index == entry_index_) return true;
-    std::size_t lo = entry_index_;
-    std::size_t hi = index;
-    bool allow_ebp = true;
-    if (hi - lo >= 3 &&
-        insns_[lo].op == Op::Push &&
-        insns_[lo].operand_count == 1 &&
-        insns_[lo].operands[0].kind == OperandKind::Reg &&
-        insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
-        insns_[lo].operands[0].reg.index == 5 &&
-        insns_[lo + 1].op == Op::Mov &&
-        insns_[lo + 1].operand_count == 2 &&
-        insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
-        insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
-        insns_[lo + 1].operands[0].reg.index == 5 &&
-        insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
-        insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
-        insns_[lo + 1].operands[1].reg.index == 4 &&
-        insns_[hi - 1].op == Op::Pop &&
-        insns_[hi - 1].operand_count == 1 &&
-        insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
-        insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
-        insns_[hi - 1].operands[0].reg.index == 5) {
-        lo += 2;
-        hi -= 1;
-        allow_ebp = false;
-    }
-    for (std::size_t k = lo; k < hi; ++k) {
-        const DecodedInsn& p = insns_[k];
-        if (p.op == Op::Mov && !p.operands.empty() &&
-            p.operands[0].kind == OperandKind::Reg &&
-            p.operands[0].reg.cls == RegClass::Gpr32 &&
-            p.operands[0].reg.index != 4 &&
-            (allow_ebp || p.operands[0].reg.index != 5)) {
-            continue;
-        }
-        if (p.op == Op::Cmp || p.op == Op::Test) continue;
-        if (p.op == Op::Nop) continue;
-        if (p.op == Op::Jcc && p.branch == BranchKind::Direct &&
-            p.branch_target.has_value() &&
-            block_for_start(*p.branch_target) != kNpos) {
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
-
 // Task5: generalized indirect tail-jump analysis. Runs after
 // analyze_indirect_calls() and before compute_push_usage() (the pending
 // materialization accounting for live plans lives there). The pending/lost
@@ -20015,7 +19949,12 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         return true;
                     }
                     if (plan.stack_args == 0) return true;
-                    if (!entry_stack_prefix_neutral(i)) {
+                    const bool stack_neutral_prefix =
+                        i < esp_delta_known_.size() && esp_delta_known_[i] &&
+                        esp_delta_before_[i] == 0 &&
+                        i < unverified_sp_before_.size() &&
+                        !unverified_sp_before_[i];
+                    if (!stack_neutral_prefix) {
                         finish_manual(
                             "no pending stack args for tail jmp stack args " +
                             std::to_string(plan.stack_args));
@@ -22113,7 +22052,11 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                         }
                     } else if (plan.uses_entry_stack) {
                         const bool stack_neutral_prefix =
-                            entry_stack_prefix_neutral(index);
+                            index < esp_delta_known_.size() &&
+                            esp_delta_known_[index] &&
+                            esp_delta_before_[index] == 0 &&
+                            index < unverified_sp_before_.size() &&
+                            !unverified_sp_before_[index];
                         if (!stack_neutral_prefix || !pending_.empty()) {
                             ready = false;
                             fail_detail =

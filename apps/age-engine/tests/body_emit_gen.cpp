@@ -543,9 +543,11 @@ bool parse_functions_tsv(const std::string& text,
     return true;
 }
 
-bool load_entries_v2_fence(const std::string& path,
-                           const std::vector<FunctionInput>& inputs,
-                           std::vector<guest_ea>* out, std::string* error) {
+bool load_entries_v2_fence(
+    const std::string& path, const std::vector<FunctionInput>& inputs,
+    std::vector<guest_ea>* out,
+    std::map<std::uint32_t, std::uint32_t>* tail_targets_out,
+    std::string* error) {
     constexpr std::string_view kHeaderV2 =
         "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
         "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence";
@@ -567,6 +569,7 @@ bool load_entries_v2_fence(const std::string& path,
     for (const FunctionInput& input : inputs) input_eas.insert(input.ea);
     std::set<guest_ea> seen;
     std::set<guest_ea> fence;
+    std::map<std::uint32_t, std::uint32_t> tail_targets;
     std::size_t expected_cols = 0;
     std::size_t line_number = 0;
     std::size_t begin = 0;
@@ -654,6 +657,17 @@ bool load_entries_v2_fence(const std::string& path,
                 return false;
             }
             if (fields[11] == "yes") fence.insert(ea);
+            if (fields[4] != "-") {
+                u32 tail_ea32 = 0;
+                if (!parse_hex_u32(fields[4], &tail_ea32)) {
+                    *error = "entries-v2 " + path + " line " +
+                             std::to_string(line_number) +
+                             " has an invalid tail_target_ea: " +
+                             std::string(fields[4]);
+                    return false;
+                }
+                tail_targets[ea32] = tail_ea32;
+            }
         }
         begin = end + 1;
     }
@@ -665,6 +679,9 @@ bool load_entries_v2_fence(const std::string& path,
         }
     }
     out->assign(fence.begin(), fence.end());
+    if (tail_targets_out != nullptr) {
+        *tail_targets_out = std::move(tail_targets);
+    }
     return true;
 }
 
@@ -894,8 +911,9 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::vector<guest_ea> fence_entries;
+    std::map<std::uint32_t, std::uint32_t> tail_targets_v2;
     if (!load_entries_v2_fence(entries_v2_path, inputs, &fence_entries,
-                               &error)) {
+                               &tail_targets_v2, &error)) {
         std::cerr << "[body-emit-gen] " << error << "\n";
         return 2;
     }
@@ -1420,20 +1438,15 @@ int main(int argc, char** argv) {
             }
             continue;
         }
-        if (entry.deny_reason.empty() && p.scan_ok) {
-            const std::vector<guest_ea>& tail_entries =
-                p.input.kind == "proc" ? proc_and_host_entries : all_entries;
-            const BodyTailTarget tail =
-                choose_tail_target(p.scan.abi, tail_entries, p.input.ea);
-            if (tail.inherit) {
-                entry.inherit_target = tail.target_ea;
-                entry.entry_stack_tail = tail.entry_stack;
-                if (tail.entry_stack) {
-                    entry.own_resolution = resolve_body_abi(
-                        body, entry.completion, nullptr, p.extent_ok,
-                        p.extent_complete);
-                    entry.caller_facts = &p.scan.abi;
-                }
+        const bool has_varargs_override =
+            have_overrides &&
+            overrides.varargs_min_fixed_slots.count(p.input.ea) != 0;
+        if (entry.deny_reason.empty() && p.scan_ok && !has_varargs_override) {
+            const auto v2_it =
+                tail_targets_v2.find(static_cast<std::uint32_t>(p.input.ea));
+            if (v2_it != tail_targets_v2.end()) {
+                entry.inherit_target = static_cast<guest_ea>(v2_it->second);
+                entry.entry_stack_tail = false;
                 entry.pending = true;
                 continue;
             }
@@ -1513,21 +1526,17 @@ int main(int argc, char** argv) {
             if (target_entry.pending || !target_entry.resolution.generated) {
                 continue;
             }
-            if (entry.entry_stack_tail) {
-                BodyAbiResolution merged = complete_tail_stack_abi(
-                    entry.own_resolution, target_entry.resolution,
-                    entry.inherit_target, entry.caller_facts);
-                // Merge refusal means "do not inherit the target's stack ABI";
-                // the caller's own resolution stays in place and the emitter's
-                // gate keeps the tail jmp fail-closed.
-                if (!merged.generated && entry.own_resolution.generated) {
-                    merged = entry.own_resolution;
-                }
-                entry.resolution = merged;
-            } else {
-                entry.resolution = inherit_tail_abi(
-                    target_entry.resolution, entry.inherit_target);
-            }
+            BodyAbiResolution result = target_entry.resolution;
+            result.generated = true;
+            result.manual = false;
+            result.manual_group.clear();
+            result.inherited = true;
+            result.inherited_from = entry.inherit_target;
+            result.ecx_source =
+                result.ecx ? BodyRegSource::Inherited : BodyRegSource::None;
+            result.edx_source =
+                result.edx ? BodyRegSource::Inherited : BodyRegSource::None;
+            entry.resolution = result;
             entry.pending = false;
             tail_changed = true;
         }

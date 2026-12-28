@@ -172,19 +172,6 @@ struct BodyAbiFacts {
     bool has_indirect_jump = false;
     bool esp_tail_pattern = false;  // sub [esp+arg_0], imm; jmp direct target
     guest_ea esp_tail_target = 0;
-    // StandardEbp/EhEbp tail-only thunk whose entry stack is provably intact
-    // at the unique external direct `jmp` (ESP delta 0, no call, no body stack
-    // args, no ESP memory access / address-taken argument). The generator may
-    // merge the target's stack parameters and cleanup while keeping the
-    // caller's own register ABI (complete_tail_stack_abi).
-    bool entry_stack_tail_ok = false;
-    guest_ea entry_stack_tail_target = 0;
-    // GPR32 bitmask (gpr index bits) of registers that the caller body
-    // definitely writes with a full 32-bit definition on every reachable path
-    // before the unique entry-stack tail jmp. Used to decide whether a target
-    // register parameter is forwarded from the caller input or from a body
-    // definition (complete_tail_stack_abi).
-    u8 entry_stack_tail_def_mask = 0;
     std::vector<guest_ea> direct_jump_targets;  // direct jmp targets, sorted/dedup
 
     bool has_ret = false;
@@ -442,34 +429,6 @@ bool validate_varargs_min_fixed(const BodyAbiResolution& resolution,
 // The ESP `sub [esp+arg_0],imm; jmp target` pattern wins; otherwise a
 // frameless no-ESP/no-indirect-jmp body with exactly one direct jump target in
 // the known entries inherits that target. Returns inherit=false when no
-// unambiguous in-corpus target exists.
-struct BodyTailTarget {
-    bool inherit = false;
-    // True when the inheritance comes from the entry-stack-intact StandardEbp
-    // thunk fact: the caller keeps its own register ABI and only merges the
-    // target's stack parameters/cleanup (complete_tail_stack_abi).
-    bool entry_stack = false;
-    guest_ea target_ea = 0;
-};
-BodyTailTarget choose_tail_target(const BodyAbiFacts& body,
-                                  std::span<const guest_ea> function_entries,
-                                  guest_ea self_ea);
-// Copy the target ABI shape into a tail caller. The caller is marked
-// inherited/auto, and keeps the target's parameters/cleanup/ret imm/unknowns.
-BodyAbiResolution inherit_tail_abi(const BodyAbiResolution& target,
-                                   guest_ea target_ea);
-// Merge the stack part of a tail target into the caller's own resolved ABI.
-// Caller registers/body observations are preserved; an empty caller stack
-// parameter list adopts the target's contiguous 32-bit stack slots and a
-// no_ret tail-only caller adopts the target's cleanup/ret_imm. Anything
-// inconsistent (non-contiguous/wide/unconfirmed target slots, varargs target,
-// conflicting stack slots/cleanup when the caller has its own, incompatible
-// known return kinds) fails closed with generated=false.
-BodyAbiResolution complete_tail_stack_abi(const BodyAbiResolution& caller_own,
-                                          const BodyAbiResolution& target,
-                                          guest_ea target_ea,
-                                          const BodyAbiFacts* caller_body = nullptr);
-
 // Deterministic skeleton rendering shared by the generator and the synthetic
 // guard. Names are ecx_arg / edx_arg / eax_arg / ebx_arg / esi_arg / edi_arg /
 // argN (stack_off/4); the word "this" is never used as a parameter label.
