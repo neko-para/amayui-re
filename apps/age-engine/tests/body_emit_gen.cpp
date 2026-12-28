@@ -666,7 +666,10 @@ bool load_entries_v2_fence(
                              std::string(fields[4]);
                     return false;
                 }
-                tail_targets[ea32] = tail_ea32;
+                if (fields[1] == "thunk.tail" ||
+                    fields[1] == "thunk.adjustor") {
+                    tail_targets[ea32] = tail_ea32;
+                }
             }
         }
         begin = end + 1;
@@ -1445,10 +1448,16 @@ int main(int argc, char** argv) {
             const auto v2_it =
                 tail_targets_v2.find(static_cast<std::uint32_t>(p.input.ea));
             if (v2_it != tail_targets_v2.end()) {
-                entry.inherit_target = static_cast<guest_ea>(v2_it->second);
-                entry.entry_stack_tail = false;
-                entry.pending = true;
-                continue;
+                const bool target_is_host =
+                    have_host_overrides &&
+                    host_overrides.entries.count(
+                        static_cast<guest_ea>(v2_it->second)) != 0;
+                if (!target_is_host) {
+                    entry.inherit_target = static_cast<guest_ea>(v2_it->second);
+                    entry.entry_stack_tail = false;
+                    entry.pending = true;
+                    continue;
+                }
             }
         }
         entry.resolution = resolve_body_abi(
