@@ -1,55 +1,67 @@
 # CTX — 交接快照（2026-12-28 · main）
 
 > 本文件仅记录当前交接状态；真源仍是 git、`docs/` 与源码。
-> 代码基线：`aae68983`（`fix(age-engine): preserve eax across __security_check_cookie calls and tail calls`，未 push）。
+> 代码基线：`c14d2f7c`（`fix(age-engine): keep ESP values on the legacy pending bridge`，未 push）。
+> `main` 与 `dev` 两个工作树都在 `c14d2f7c`（dev 已收口后 fast-forward），两树工作树干净。
 
-## 1. 本轮主要推进（`c79a7709 → aae68983`）
+## 1. 本轮主要推进（`aae68983 → c14d2f7c`）
 
-- **Tail-jmp / `esp` / 栈帧 / Rule C1 通用修复**：
-  - `fbfe281e`：`body_emit_gen.cpp` 将 `host_overrides` 并入 `proc` tail-jmp 边界（方案 A，清零 `P0` 吞并宿主函数）。
-  - `60f082bc`：`lower.cpp` `emit_tail_call` 支持 hidden `st0` 尾调用（`guest_fn_004B5500 @ 0x004B5545` 发射为 `return guest_fn_004E82C0(fp0);`）。
-  - `58a272ad` / `90a53756` / `e918f050`：`lower.cpp` 支持栈中性与平衡 `ebp` 帧前缀的间接 tail-jmp 推断与发射（`guest_fn_004BECD0` 转为 `emitted_auto`）。
-  - `65c8c38c` / `57687c76`：`lower.cpp` `direct_caller_cleanup_call` 放行 `Double` 返回、`EspSlot` 与 `Reserve` pending refs。
-  - `e246767d`：`lower.cpp` `has_cleanup` 分支改用 `cleanup_words > pending.size()` 并撤掉 `0x004D8DA2` 手工 override。
-  - `c4f46bfe`：`lower.cpp` `call_site_candidates` 在 `ecx` 被 `push ecx` 压作栈参数时不再误推 `out.ecx = true`（修复 `0x004D8DA2`/`0x004D8E11` 误推 `__thiscall`）。
-  - `10147acd`：`lower.cpp` 支持 `__cdecl` cleanup 残余槽深偏移 `[esp+off]` 复用（消除 `sub_4E2130 @ 0x004E2432` 与 `0x004E2442`）。
-  - `804b6657`：`lower.cpp` `simulate_dyn_block` 升级为 3 态格 `DynState { kind, delta }`（消除 `sub_4E2130 @ 0x004E222A mov ebx, esp` 等 4 处 `frame_register_read`）。
-  - `92daf46f`：`lower.cpp` 识别同基本块内连续 `__cdecl` 调用的合并 `add esp` 清理（**`sub_4E2130` 823/823 零陷阱转为 `emitted_auto`**）。
-  - `d770a663`：`body_emit_guard.cpp` 更新 4 条旧尾调用断言以匹配新契约。
-  - `bfd83582`：`body_abi.cpp` / `lower.cpp` 穿透 `sub/add ecx, imm; jmp loc_...` adjustor thunk 前缀识别序言（**`sub_4D7000` 19 → 0 转为 `emitted_auto`**）。
-  - `d27f411d`：`lower.cpp` `plan_frame_usage()` 放行 `/GS` 栈 cookie 的 `xor r32, ebp`（**`guest_fn_004D9270` 7 处 `frame_indexed` 全部消除**）。
-  - `b968c02b`：`lower.cpp` Rule C1 `local_push` 计数纳入前导 `PendingRef::Kind::Phi` 槽位（`manual_rows -36`、`sub_4C1EA0`/`sub_4C3290` `18 → 6`）。
-  - `faf72bcd`：`lower.cpp` `push_is_save_like` 要求函数内存在配对 `Op::Pop`（`0x004D7EB7` 自动识别为 2 栈参 `__cdecl` 调用）。
-  - `cdcd5d6e`：`pair_shrink_wrapped_callee_saves()` 在 `add esp` 清理时改为 `s.resize()` 而非 `s.clear()`（**`_qsort` `0x004ED5C0` 彻底清零为 0 陷阱**）。
-  - `5072d6ad` / `60353cf8`：`pair_shrink_wrapped_callee_saves()` 已知调用 resize 与未知调用按本块 push 数重试推断（`manual_rows -21`）。
-  - `a0ac245b`：新增可切换开关 `--optimistic-indirect-pending` / `AGE_ENGINE_OPTIMISTIC_PENDING=1`（默认 `false`，开启后对未解析间接调用放开 `block_head` / `pending_lost` veto，由运行时 `resolve_fn` 强校验兜底）。
-  - `aae68983`：`lower.cpp` 对 `0x004E73EB`（`__security_check_cookie`）调用/尾调用不写回 `eax`（改为 `(void)guest_fn_004E73EB(ecx); return eax;`，**修复 `guest_fn_004D9270` `_make_words` 恒返回 0 导致 libVorbis codebook 未建表崩溃 `rva=0xAA570`**）。
-- **GPR `live_in` 迁移与扫描工具**：
-  - `2a7bf18f`：新增跨函数错误内联扫描脚本 `apps/age-engine/scripts/check_cross_fn_inline.mjs`（`P0=0 P1=421 P2=0 P3=0`）。
-  - `0657baae` / `fb59876c` / `41881438` / `663d674d`：新增并精炼 `apps/age-engine/scripts/check_uninitialized_reg_reads.mjs`（`1,238 → 48`）。
-  - `795e07d8` / `7c416d2a` / `3fcbbe34`：从 `emulator-lift` 迁移块级 GPR `live_in` 分析至 `src/abi/gpr_liveness.{h,cpp}` + `tests/gpr_liveness_guard.cpp`，并喂入 `body_abi.cpp` 已过滤的 `use_masks`/`def_masks`。
-  - `8deadbe0` / `069b4d17`：`body_emit_gen.cpp` 自动输出 `redundant_override` 清单，累计清理 **60 个整组完全冗余的 `manual-overrides.tsv` 组（-222 行）**。
-- **ABI / `host-overrides` / `winmm` shim**：
-  - `9a266b86`：`winmm.cpp` `mmioRead` 改为共享底层 `FileState` 当前指针并一次性读取 `wanted` 字节（消除逐字节 `fseek+fread`）。
-  - `6267d0b4`：`host-overrides.tsv` + `crt_image.cpp` 新增 10 个核心 CRT SEH/EH 原语 `crt_eh_runtime` 显式桩（P0，`manual_rows -166`）。
-  - `90e927b1` / `1c6e85b2` / `1dec4de4` / `4d6a3ffd` / `21808170` / `d81c95a1` / `35861985` / `481b206f` / `5c63eac8` / `5e53a39a` / `15421bbe` / `2ea9032f`：补齐 `vtail_004BECD0`、`nullsub_004D44B0`、libvorbis `0x004D8880`/`0x004D8B00`/`0x004D8CB0`、`RETEA 0x004E2100 double`、`IDirectSoundBuffer::Restore/Unlock`、修正 `sub_406730` 5 个 `stack_args=1`、以及清理虚假 `ebx`/`edi` 并补齐确认漏参的 `thiscall ecx`/`usercall eax`。
+### 1.1 flag_prev_no_produce / flags 分析
+- `72ea8fd8`：`lower.cpp` 修正静态 8/16 位移位的 flags 分析（`flag_effect_for` 定义 ZF/SF/PF；CF 按 `count <= width` 定义且 CF 位按 `width - count`/`count - 1` 计算；OF 仅 `count == 1` 定义；`count >= width` 的 CF 保持未定义）。新增合成守卫 `guard_static_shift_flags`。
+- `0x00436921` 的 `flag_prev_no_produce` 消失，`sub_4367B0` 转为 `emitted_auto`。
+- 当前仍余 7 条 `flag_prev_no_produce`，均已确认是 manual 前驱的伴生（按用户 2026-12-28 口径不强行修复）：
+  - `0x0046259D`/`0x00463936`/`0x0046657D`/`0x00467A16`（`cmp [ebp+edi*4+var],0` 为 `frame_indexed` manual_pre）
+  - `0x004F7CAC`/`0x004F9AE5`（前驱 `bt esp,...` 为 `esp_relative` manual_pre）
+  - `0x00506EDC`（前驱 `dec` 为 `frame_register_read` manual_pre）
 
-## 2. 当前读数（`aae68983`，`--optimistic-indirect-pending` 模式，5,550 组）
+### 1.2 emulator-lift shim 同步（dev → main）
+按用户口径严格比照 emulator-lift 已实现语义（除可证明一致的重构不改行为）：
+- 新增 WinMM 多媒体定时器服务 `winmm_timers.{h,cpp}`：独立宿主线程 + 私有 guest `ThreadCtx`/TEB/arena `HostStack`/`ThreadActivation`；支持 one-shot/周期、`TIME_KILL_SYNCHRONOUS`、回调参数与错误码；`ProcessState::alloc_guest_thread_id()` 统一线程 id 发号；`address_layout.h` 预留 WinMM 回调栈区间。
+- DirectDraw：`DDRAW.dll!DirectDrawCreate` 动态导出 + `IDirectDraw2`/`IDirectDrawSurface3` COM 运行时（`src/runtime/win32/ddraw.cpp`）；动态导出表现在 14 项。
+- `ID3DXMesh::DrawSubset` 走现有 D3D9 pipeline 实现。
+- user32：CreateWindowExA 同步 WM_CREATE（返回 -1 销毁）、DestroyWindow WM_DESTROY、ShowWindow WM_SIZE、UpdateWindow WM_PAINT、SetTimer/KillTimer 定时器泵 WM_TIMER、WaitMessage 的 SDL 宿主事件非阻塞泵。
+- GDI DC 表面基建：DDraw `GetDC` 绑定的 GDI DC 按 lift `gdiDrawText` 语义栅格化写像素（FreeType 覆盖率、OPAQUE/TRANSPARENT、颜色、CP932/UTF-8、裁剪、16/32bpp 掩码）；屏幕/display DC 保持 lift 的记账语义；surface 销毁后旧 DC 的 TextOutA 按 lift 走 `surface_missing` 响亮 abort，`ReleaseDC` 返回 `DDERR_INVALIDOBJECT`，`Lock` 在有未释放 DC 时 `DDERR_SURFACEBUSY`；无宿主字体时 TextOutA 返回 0。
+- 与 lift 对齐的记录型/降级行为保留：`SetTimer lpTimerFunc` 只记录不调用（lift 口径）、无 surface DC 的 TextOutA 只记账、DDraw 未列槽 loud trap。
+- 相关提交：`5ecc8e4b`、`b666c8d2`、`0086f1cf`、`91ab452f`、`1ba5f5b5`、`d5756f10`、`62137ebc`、`efaffa69`、`8fa99dea`、`87881e2b`、`10e16de1`、`bfec1db2`；收口 merge：`cc3b192d`、`3599b345`。
+- 集成守卫修复：`3fb07636`（`body_emit_guard` 3 条过期 save-like fixture，按 `faf72bcd` 的配对 pop 契约更新）；`bfec1db2`（`runtime_l0_guard` 动态导出 13→14，含 DDraw DirectDrawCreate）。
 
-- `status_emitted_auto`：**5,243**（严格模式 `5,226`；起始 `5,194`）
-- `status_emitted_local_manual`：**180**（严格模式 `197`；起始 `239`）
-- `status_host_override`：**127**（起始 `117`，+10 SEH P0）
-- `manual_rows`：**582**（严格模式 `632`；起始 `1,088`，**-506**）
+### 1.3 SEH/EH 梳理与设计（仅设计，未实施）
+- 提交 `e1d8e91e`，落点 `docs/05-redesign/2026-12-28-seh-recognition/`：
+  - `survey.md`：52 个 SEH/EH 运行时/原语/碎片组（P0 10 已 host_override + 42 个 manual 函数/154 行），另 25 个含 EH 痕迹的普通函数 100 行；盘点是 `a1fef4a9` 快照，**栈重构后需复核**。
+  - `design.md`：显式冻结 EA 表 `abi/eh-runtime.tsv` + `EmitStatus::NotGenerated`；`host_override` / `not_generated` 两类处置；直接 call/tail-jmp 到 EH 目标在 ABI 门前直接 noreturn `rt::seh_unimplemented` abort；thunk 边界识别；可达 handler 升级 abort；父级裁决见 §0。
+- **尚未实施**；不涉及异常分发/展开支持（核心策略：不支持异常，触发点直接 abort）。
+
+### 1.4 sub_4DA000 分析与统一 ESP/EBP 帧寻址重构
+- 只读分析（`.tmp/manual-4da000/analysis.md`）：`sub_4DA000` 11 个 spot = 7 个 `lea arg_address_taken` + 4 个 `fld frame_indexed`，全部是局部数组索引；根因是 `plan_frame_usage` 按寄存器身份把 `base_esp` 判 `clean=false` 导致 frame image 关闭（5 处 `fstp [esp+disp]` 只是恰好触发），非形态不可算。
+- 实现（`415922db`、`9bca747d`、`4c73e60b`、`c14d2f7c`）：StandardEbp 栈关系分析（probe 只进 relation 不进 D、dyn alloca 处理、未知/间接 call → Unknown）、共享 resolver、ESP/EBP 同坐标；`plan_memory`/`plan_x87_memory`/LEA/`read_operand` 共用；统一 frame storage/anchor 发射（`FrameScope(D)` + `frame_buf_ptr_uninit(D)` + 单 `dyn_esp`）；任意 pending 存在时 ESP relation 值物化 fail-closed；新增 `frame_buf_ptr_uninit` 保持旧零化/非零化语义分离。
+- 复审：设计复审 + 3 轮变更复审均完成（报告 `.tmp/manual-4da000/impl-review.md`），临时变异均红→还原→绿，最终放行。
+- 结果：`0x004DA000` 11→0 `emitted_auto`（`FrameScope(0x7f40)` + `frame_buf_ptr_uninit(0x7f40)` + 单 `dyn_esp`，无 MANUAL）；`0x004E70FD` 1→0 `emitted_auto`；`0x0050C87B`、`0x004B06D0` 相对改前基线仍 manual；auto→non-auto=0。
+- 生成物变化：36 个函数 body 变化（主要为 `frame_base()` 文本 → typed `frame_buf` 等价改写）；4 个 dyn+frame 存储变化（`0x004DA000`、`0x004E2130`、`0x005085DE`、`0x0050C4D0`）；`0x004F7C70`/`0x004F9AB0` 仍 manual，仅 `bt/bts` reason 由 `esp_relative` 变 `form_unsupported`。
+
+## 2. 当前读数（`c14d2f7c`，5,550 组，`generated/` 已按当前 HEAD 重生成）
+
+默认模式（未开 `--optimistic-indirect-pending`）：
+- `status_emitted_auto`：**5,229**
+- `status_emitted_local_manual`：**194**
+- `status_host_override`：**127**
 - `status_manual_function`：**0**
-- `indirect_auto_inferred`：**5,499**（严格模式 `5,470`）
-- `indirect_manual_ambiguous`：**17**（严格模式 `46`）
-- `incompatible_calls`：**127**（严格模式基线）
-- 具名 CTest（提交前实测通过）：`age-engine-gpr-liveness`、`age-engine-body-emit`、`age-engine-host-fns`、`age-engine-runtime-l0`（**4/4 passed**）。
+- `manual_rows`：**619**（数据行）
+- `incompatible.tsv`：121 数据行
+- `indirect_calls.tsv`：5,666 数据行（`auto_inferred` 5,470 / `auto_override` 142 / `manual_ambiguous` 46 / `manual_unsupported` 8）
 
-## 3. 启动实跑进度（`age_engine_cli --appdata .tmp/cli-run --present hidden`）
+`--optimistic-indirect-pending` 模式（输出在 `.tmp/ctx-opt-out/`）：
+- `emitted_auto`：**5,246**；`emitted_local_manual`：**177**；`host_override`：**127**
+- `manual_rows`：**569**；`incompatible.tsv`：92 数据行
+- `indirect_calls.tsv`：5,666 数据行（`auto_inferred` 5,499 / `auto_override` 142 / `manual_ambiguous` 17 / `manual_unsupported` 8）
 
-- 已越过：`0x004BECD0`、`0x004D44B0`、`"This Ogg bitstream does not contain Vorbis audio data."`、`0x004D8CB0 @ 0x004D8DA2`/`0x004D8E11`、`0x004E49C0`、`0x004D9270 @ 0x004D9354`、`agerc!_GetInstance@0`、`0x004904D0`、`0x004E4BF0` (`0x004D7EB7`)、`_qsort` (`0x004ED5C0 @ 0x004ED65C`)、`0x004B6C30 @ 0x004B6EDB`（音频流写入与 Vorbis 解码主体）、`rva=0xAA570`（`__security_check_cookie` 覆盖 `eax` 导致的 Huffman 空指针崩溃）。
-- **当前停点**（`guest_fn_004B6C30` 函数尾声）：
+具名 CTest（当前 HEAD）：
+- main（最终状态无优化模式生成物）：`age-engine-body-emit`、`age-engine-body-abi`、`age-engine-group-corpus`、`age-engine-runtime-l0` → **4/4 passed**（`runtime-l0` 已在用当前 `generated/` 重建后复验，17.67s）。
+- 合并 shim 后曾跑：`age-engine-d3d9-com`、`age-engine-win32-semantics`、`age-engine-host-fns` 通过；dev 侧对应 `age-engine-d3d9-com`/`age-engine-win32-semantics`/`age-engine-runtime-l0` 通过；`gen_win32_shims.py --check` 8 files byte-identical。
+- 未跑全量 ctest（按 `AGENTS.md §18` 只跑改动面具名用例）。
+
+## 3. 启动实跑进度（本轮未重新运行，保留上轮记录）
+
+- **本轮没有重新跑 `age_engine_cli`/游戏**；以下为 `aae68983` 时的上一次实测停点，需用当前生成物重新跑确认：
   ```text
   ENCODER=DoSSOggWriter
 
@@ -58,10 +70,26 @@
 
   age-engine manual trap: func=0x004B6C30 spot=0x004B7092 mnemonic=pop reason=pop_without_push
   ```
+- 已越过（旧基线）：`0x004BECD0`、`0x004D44B0`、`0x004D9270 @ 0x004D9354`、`_qsort` (`0x004ED5C0 @ 0x004ED65C`)、`0x004B6C30 @ 0x004B6EDB`（音频流/Vorbis 主体）、`rva=0xAA570` 等。
+- 重新跑时注意使用本树 `--appdata .tmp/...`，不要写 `saves/` 或 main 之外树。
 
-## 4. 剩余待办
+## 4. 剩余待办 / 已知残余
 
-1. **当前 CLI 停点**：打通 `guest_fn_004B6C30` 的 `0x004B6C7B`/`0x004B6CC5`（`push_cross_block`）↔ `0x004B7092`/`0x004B7093`（`pop_without_push`）尾声配对。
-2. **SEH/EH 收敛后续**：P1（`__unwind_handler`/`__call_reportfault`/`__alloca_probe*`/`__NLG_*`，12 函数 / 66 行）、P2（其余 C++ EH / `__ExceptionPtr`，18 函数 / 48 行）、`sub_4137D1`（EH continuation thunk，9 行）。
-3. **跨函数内联债务**：`check_cross_fn_inline.mjs` 检出 `P0=0 P1=421 P2=0 P3=0`（主要为 CRT/Concurrency/EH 的 `proc → collapsed` 质量问题，不阻塞正确性）。
-4. **待同步的 `emulator-lift` shim**：同前（`user32!DispatchMessageA`/`SendMessageA`/`CreateWindowExA`/`ShowWindow`/`SetTimer`、`winmm!timeSetEvent`/`timeKillEvent`、`d3dx9_43!ID3DXMesh::DrawSubset`、`ddraw!DirectDrawCreate` + `IDirectDrawSurface3::*`、`kernel32!RaiseException`/`RtlUnwind` 等）。
+1. **启动/CLI 当前停点**：用当前 `generated/` 重跑 `age_engine_cli --appdata .tmp/cli-run --present hidden`（或游戏），确认 `0x004B6C30` 的 `0x004B6C7B`/`0x004B6CC5`（`push_cross_block`）↔ `0x004B7092`/`0x004B7093`（`pop_without_push`）是否仍阻塞；本轮未复测。
+2. **SEH/EH 实施**：设计已定稿在 `docs/05-redesign/2026-12-28-seh-recognition/`，待按 `design.md` §0 实施 `abi/eh-runtime.tsv`、`EmitStatus::NotGenerated`、EH 触发点 noreturn abort 与 host stubs；实施前按当前栈重构重新盘点（原 52 组/154 行是 `a1fef4a9` 快照）。
+3. **统一栈模型后续（未做，已记录）**：
+   - Stage3：pending 全坐标化、EspSlot 坐标/D/materialize 修正；5 个 `call edx` 函数仍 manual（间接调用 stack_args/ABI 未做）。
+   - Stage4：frameless/dynamic bounds、fuzzy/EhEbp 之外的 anchor 扩展。
+   - S2 已知残余：check 阶段与 emit 阶段的 `(!emit_active_ || pending_.empty())` 门差异（check 可能为不必要 frame image 放行，最终 emit fail-closed），代码注释已记。
+   - S5 已接受：ESP-base indexed LEA 与 EBP-indexed 一致走运行时 `frame_indexed_offset` abort。
+4. **flag_prev_no_produce 余 7 条**：均为 manual 前驱伴生（见 §1.1），不强行修复。
+5. **emulator-lift shim 同步**：本批无已知 lift 偏差；未列 DDraw 槽（如 back buffer/GetAttachedSurface/FlipToGDISurface）按 loud trap。`kernel32!RaiseException`/`RtlUnwind` 仍是诊断 + abort（无 guest SEH 分发）。
+6. **跨函数内联债务**：`check_cross_fn_inline.mjs` 本轮未复跑；上次读数 `P0=0 P1=421 P2=0 P3=0`（旧基线，主要 CRT/Concurrency/EH 的 `proc → collapsed` 质量问题，不阻塞正确性）。
+
+## 5. 报告与落点（本机 .tmp，未跟踪）
+
+- SEH/EH 设计：`docs/05-redesign/2026-12-28-seh-recognition/{README,survey,design}.md`
+- `sub_4DA000`：`.tmp/manual-4da000/analysis.md`、`design-esp-ebp.md`、`design-review.md`、`impl-review.md`
+- 栈重构生成物对比：`.tmp/esp-impl-out/{before,after}/`；optimistic 读数：`.tmp/ctx-opt-out/`
+- 默认生成物：`apps/age-engine/generated/`（gitignored，已按当前 HEAD 重生成）
+- 两棵工作树：`main` 与 `dev` 同在 `c14d2f7c`，工作树干净，未 push。
