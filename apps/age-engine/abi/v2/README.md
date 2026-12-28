@@ -3,8 +3,8 @@
 本目录是 Stage 2 冻结的**声明数据**。它**不是** emitter 生成物，也不是 v2 最终 body extent；
 `apps/age-engine/abi/` 下的 v1 表（`groups.tsv` / `group-ranges.tsv` / `host-overrides.tsv` /
 `manual-overrides.tsv` / `eh-runtime.tsv`）保持不变，Stage 2 没有任何 emitter / 生成器读取本目录。
-Stage 3 只消费 `entries-v2.tsv` 的 `fence` 列；`ownership-v2.tsv` 不是 body 范围，不得被
-emitter 当作 extent 读取。
+Stage 3 起 `body_emit_gen` 从 `entries-v2.tsv` 第 12 列（`fence`）读取 F；`tail_entries`
+不在 Stage 3 改；`ownership-v2.tsv` 不是 body 范围，不得被 emitter 当作 extent 读取。
 
 > 数据与 `SHA256SUMS` / `PROVENANCE.tsv` 是生成物。**不要手改**；改表必须按「怎么重建」重跑
 > builder，并同步更新这两份清单。

@@ -9,8 +9,8 @@
 | `manual-overrides.tsv` | 人工 ABI 签名覆盖（handler 组与少量人工函数）；body ABI driver 的签名来源。 |
 | `import-contracts.tsv` | S2c-r2 间接调用的 import 签名契约（310 个 PE import slot，10 列，表头含 PE/`.lst` sha256）；body emitter driver 的第 8 个位置参数。 |
 | `indirect-overrides.tsv` | 间接分支站点（调用 / 间接尾跳 `jmp r32`·`jmp [mem]`）的显式签名覆盖（9 列 `call_ea ecx edx eax ebx esi edi stack_args note`）；`regenerate.sh` 的第 1 个位置参数，缺省即读本文件。 |
-| `eh-runtime.tsv` | SEH/EH 运行时的显式 EA 冻结表（5 列 `EH ea class disposition note`，可选表头；`disposition = host_override \| not_generated`）。body emitter driver 的第 10 个位置参数（省略或 `-` = 不启用 EH plan）；`regenerate.sh` 末尾固定传入本文件。 |
-| `v2/entries-v2.tsv` · `v2/ownership-v2.tsv` · `v2/shared-tail-chunk-v2.tsv` | Stage 2 冻结的 entry/ownership v2 schema 数据（v1 全映射 12 列 / 逐指令声明的 owner / declared shared registry）；schema、枚举与不变量见 `v2/README.md`。**Stage 2 尚无 emitter 读者**（Stage 3 只消费 `entries-v2.fence`，`ownership-v2` 不是 emitter body extent）。 |
+| `eh-runtime.tsv` | SEH/EH 运行时的显式 EA 冻结表（5 列 `EH ea class disposition note`，可选表头；`disposition = host_override \| not_generated`）。body emitter driver 的第 10 个位置参数（`-` = 不启用 EH plan）；`regenerate.sh` 固定传入本文件。 |
+| `v2/entries-v2.tsv` · `v2/ownership-v2.tsv` · `v2/shared-tail-chunk-v2.tsv` | Stage 2 冻结的 entry/ownership v2 schema 数据（v1 全映射 12 列 / 逐指令声明的 owner / declared shared registry）；schema、枚举与不变量见 `v2/README.md`。**Stage 3 的 `body_emit_gen` 只消费 `entries-v2.fence`**（`entries-v2.tsv` 是 driver 的最后一个位置参数，必需）；`ownership-v2` 仍不是 body extent。 |
 | `v2/SHA256SUMS` · `v2/PROVENANCE.tsv` · `v2/README.md` | v2 数据表的哈希清单（guard 只对 3 张数据表逐字节校验）与来源记录（生成物，别手改）；校验命令：`ctest --test-dir apps/age-engine/out -R '^age-engine-entry-ownership-v2$' --output-on-failure`；读法与重建限制见 `v2/README.md`。 |
 
 生成/来源：

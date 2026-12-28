@@ -12,10 +12,13 @@
 #
 # Host-implemented bodies are always read from abi/host-overrides.tsv; the
 # Win32 shim manifest is passed explicitly (same file the driver would
-# auto-detect) because the host-overrides path is the final positional arg.
-# The EH runtime classification table (abi/eh-runtime.tsv) is passed as the
-# final positional arg (driver argv[10]); it enables the SEH/EH trigger rule
-# and the not_generated filtering.
+# auto-detect) instead of relying on auto-detection.
+# The EH runtime classification table (abi/eh-runtime.tsv) is passed as
+# driver argv[10]; it enables the SEH/EH trigger rule and the not_generated
+# filtering.
+# The entry/ownership v2 table (abi/v2/entries-v2.tsv) is passed as the new
+# final positional arg (driver argv[11]); Stage 3 reads only its `fence`
+# column as the body extent fence set.
 #
 # S2c compatibility mode (contracts='-') must write to an independent outdir
 # (e.g. /tmp/s2c-compat); writing it to the default generated/ directory is
@@ -64,4 +67,5 @@ apps/age-engine/out/bin/age_engine_body_emit_gen \
   "$import_contracts" \
   apps/age-engine/shim/generated/manifest.tsv \
   apps/age-engine/abi/host-overrides.tsv \
-  apps/age-engine/abi/eh-runtime.tsv
+  apps/age-engine/abi/eh-runtime.tsv \
+  apps/age-engine/abi/v2/entries-v2.tsv

@@ -2,12 +2,19 @@
 // CLI.
 //
 // Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir>
-//                                  [manual-overrides.tsv|-] [group-ranges.tsv|-]
-//                                  [indirect-overrides.tsv|-]
-//                                  [import-contracts.tsv|-]
-//                                  [shim-manifest.tsv|-]
-//                                  [host-overrides.tsv|-]
-//                                  [eh-runtime.tsv|-]
+//                                  <manual-overrides.tsv|-> <group-ranges.tsv|->
+//                                  <indirect-overrides.tsv|->
+//                                  <import-contracts.tsv|->
+//                                  <shim-manifest.tsv|->
+//                                  <host-overrides.tsv|->
+//                                  <eh-runtime.tsv|->
+//                                  <entries-v2.tsv>
+//
+// All positional arguments are required (pass "-" to disable an optional TSV).
+// entries-v2.tsv is required from Stage 3 on: only its `ea` and `fence`
+// columns are read, and the EAs with fence=="yes" form the body extent fence
+// F (disposition is not consulted). ownership-v2.tsv and
+// shared-tail-chunk-v2.tsv are not read by this driver.
 //
 // Two passes over the frozen group table:
 //   1) import-thunk classification -> ranges (extent for proc, union with the
@@ -536,6 +543,105 @@ bool parse_functions_tsv(const std::string& text,
     return true;
 }
 
+bool load_entries_v2_fence(const std::string& path,
+                           const std::vector<FunctionInput>& inputs,
+                           std::vector<guest_ea>* out, std::string* error) {
+    constexpr std::string_view kHeader =
+        "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
+        "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence";
+    std::string text;
+    if (!read_text_file(path, &text, error)) return false;
+    if (text.find('\r') != std::string::npos) {
+        *error = "entries-v2 " + path + " contains CR (expected LF)";
+        return false;
+    }
+    if (text.empty() || text.back() != '\n') {
+        *error = "entries-v2 " + path + " does not end with a newline";
+        return false;
+    }
+    std::set<guest_ea> seen;
+    std::set<guest_ea> fence;
+    std::size_t line_number = 0;
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        const std::size_t end = text.find('\n', begin);
+        const std::string line = text.substr(begin, end - begin);
+        ++line_number;
+        if (line.empty()) {
+            *error = "entries-v2 " + path + " has an empty line at line " +
+                     std::to_string(line_number);
+            return false;
+        }
+        if (line_number == 1) {
+            if (line != kHeader) {
+                *error = "entries-v2 " + path + " has an unexpected header";
+                return false;
+            }
+        } else {
+            std::vector<std::string_view> fields;
+            std::string_view view(line);
+            std::size_t field_begin = 0;
+            while (true) {
+                const std::size_t tab = view.find('\t', field_begin);
+                if (tab == std::string_view::npos) {
+                    fields.push_back(view.substr(field_begin));
+                    break;
+                }
+                fields.push_back(
+                    view.substr(field_begin, tab - field_begin));
+                field_begin = tab + 1;
+            }
+            if (fields.size() != 12) {
+                *error = "entries-v2 " + path + " line " +
+                         std::to_string(line_number) + " has " +
+                         std::to_string(fields.size()) +
+                         " tab-separated fields (expected 12)";
+                return false;
+            }
+            u32 ea32 = 0;
+            if (!parse_hex_u32(fields[0], &ea32)) {
+                *error = "entries-v2 " + path + " line " +
+                         std::to_string(line_number) + " has an invalid EA: " +
+                         std::string(fields[0]);
+                return false;
+            }
+            const guest_ea ea = static_cast<guest_ea>(ea32);
+            if (fields[11] != "yes" && fields[11] != "no") {
+                *error = "entries-v2 " + path + " line " +
+                         std::to_string(line_number) +
+                         " has an invalid fence value: " +
+                         std::string(fields[11]);
+                return false;
+            }
+            if (!seen.insert(ea).second) {
+                *error = "entries-v2 " + path + " has duplicate EA " +
+                         hex_ea(ea);
+                return false;
+            }
+            if (fields[11] == "yes") fence.insert(ea);
+        }
+        begin = end + 1;
+    }
+    std::set<guest_ea> input_eas;
+    for (const FunctionInput& input : inputs) input_eas.insert(input.ea);
+    for (const guest_ea ea : seen) {
+        if (input_eas.count(ea) == 0) {
+            *error = "entries-v2 " + path + " has EA " + hex_ea(ea) +
+                     " not present in the input group table";
+            return false;
+        }
+    }
+    for (const guest_ea ea : input_eas) {
+        if (seen.count(ea) == 0) {
+            *error = "entries-v2 " + path + " is missing input group EA " +
+                     hex_ea(ea);
+            return false;
+        }
+    }
+    out->assign(fence.begin(), fence.end());
+    return true;
+}
+
 bool write_temp_file(const std::filesystem::path& path,
                      const std::string& content, std::string* error) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -664,7 +770,7 @@ void print_usage() {
                  "[manual-overrides.tsv|-] [group-ranges.tsv|-] "
                  "[indirect-overrides.tsv|-] [import-contracts.tsv|-] "
                  "[shim-manifest.tsv|-] [host-overrides.tsv|-] "
-                 "[eh-runtime.tsv|-]\n"
+                 "[eh-runtime.tsv|-] <entries-v2.tsv>\n"
               << "  Writes functions_00..15.cpp, functions.hpp, "
                  "guest_dispatch_table.cpp, host_link_anchor.cpp, support.hpp, "
                  "manifest.tsv, manual.tsv, incompatible.tsv and "
@@ -674,12 +780,11 @@ void print_usage() {
                  "trailing empty note is allowed.\n"
               << "  Import contracts TSV: strict 10 tab-separated columns "
                  "(slot_ea dll import_key listing_name proto_conv proto_nargs "
-                 "varargs stack_slots status prototype); '-' or omitted "
-                 "keeps the S2c call-site-inference behavior.\n"
+                 "varargs stack_slots status prototype); '-' keeps the S2c "
+                 "call-site-inference behavior.\n"
               << "  Shim manifest TSV: optional Win32 shim identities "
                  "(slot_ea ... cpp_name ... disposition ... prototype ...); "
-                 "omitted auto-detects apps/age-engine/shim/generated/"
-                 "manifest.tsv, '-' disables it.\n"
+                 "'-' disables it; otherwise an explicit path is used.\n"
               << "  Host overrides TSV: HOST<TAB>ea<TAB>reason<TAB>note; those "
                  "bodies are hand-written (no emitted body) but keep their "
                  "prototype and dispatch-table entry. Requires "
@@ -690,7 +795,13 @@ void print_usage() {
                  "tail-jmp; not_generated entries are filtered out of the "
                  "emitted output and a direct reference is a build error "
                  "(exit 2). Cross-checked against groups/host-overrides/"
-                 "manual-overrides.\n";
+                 "manual-overrides.\n"
+              << "  Entries v2 TSV (required from Stage 3 on): exact 12-column "
+                 "header; only `ea` and `fence` are read. EAs with fence=yes "
+                 "form the extent fence set F; every group EA must appear "
+                 "exactly once. disposition is not consulted, and "
+                 "ownership-v2.tsv / shared-tail-chunk-v2.tsv are not read. "
+                 "The ABI tail target whitelist is unchanged.\n";
 }
 
 }  // namespace
@@ -714,7 +825,7 @@ int main(int argc, char** argv) {
     }
     argc = static_cast<int>(pos_argv.size());
     argv = pos_argv.data();
-    if (argc < 4 || argc > 11) {
+    if (argc != 12) {
         print_usage();
         return 2;
     }
@@ -739,6 +850,7 @@ int main(int argc, char** argv) {
     if (host_override_path == "-") host_override_path.clear();
     std::string eh_runtime_path = argc >= 11 ? argv[10] : std::string();
     if (eh_runtime_path == "-") eh_runtime_path.clear();
+    std::string entries_v2_path = argc >= 12 ? argv[11] : std::string();
     if (out_dir_text.empty()) {
         std::cerr << "output directory is required\n";
         return 2;
@@ -752,6 +864,12 @@ int main(int argc, char** argv) {
     }
     std::vector<FunctionInput> inputs;
     if (!parse_functions_tsv(tsv_text, &inputs, &error)) {
+        std::cerr << "[body-emit-gen] " << error << "\n";
+        return 2;
+    }
+    std::vector<guest_ea> fence_entries;
+    if (!load_entries_v2_fence(entries_v2_path, inputs, &fence_entries,
+                               &error)) {
         std::cerr << "[body-emit-gen] " << error << "\n";
         return 2;
     }
@@ -1061,8 +1179,7 @@ int main(int argc, char** argv) {
             p.extent_ok = true;
             p.extent_complete = true;
         } else {
-            const std::vector<guest_ea>& other_source =
-                input.kind == "proc" ? proc_and_host_entries : all_entries;
+            const std::vector<guest_ea>& other_source = fence_entries;
             std::vector<guest_ea> others;
             others.reserve(other_source.size() - 1);
             for (const guest_ea other : other_source) {
@@ -1155,9 +1272,10 @@ int main(int argc, char** argv) {
         if (sidecar_group && p.scan.abi.has_indirect_jump &&
             p.switch_tables.empty()) {
             std::vector<guest_ea> others;
-            others.reserve(all_entries.size() > 0 ? all_entries.size() - 1
-                                                  : 0);
-            for (const guest_ea other : all_entries) {
+            others.reserve(fence_entries.size() > 0
+                               ? fence_entries.size() - 1
+                               : 0);
+            for (const guest_ea other : fence_entries) {
                 if (other != input.ea) others.push_back(other);
             }
             FunctionExtentInputs extent_inputs;
