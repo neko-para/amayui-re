@@ -20747,6 +20747,150 @@ void guard_l1_self_loop_pending() {
     }
 }
 
+void guard_scc_save_like_seed() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+
+    // 1) Multi-block loop SCC with a join inside the loop (4851D0 shape):
+    //    entry: push ebx; xor eax,eax; jmp A; then a 5-block SCC
+    //      A: cmp eax,1; jz exit;          (fallthrough B)
+    //      B: cmp eax,2; jz E;             (fallthrough C)
+    //      C: cmp eax,3; jz exit;
+    //         mov eax,[ebx]; call eax;    (indirect call, not a save pair)
+    //      D: inc eax; cmp eax,4; jnz B; jmp exit
+    //      E: inc eax; cmp eax,5; jnz A;   (fallthrough exit)
+    //      exit: pop ebx; ret
+    //    The old single-block seed at A cannot get past the two-predecessor
+    //    join B (its back-edge is still empty in the trial), so the whole SCC
+    //    must be seeded with the shared `[push ebx]` prefix. The unresolved
+    //    call is part of the 4851D0 shape and also keeps the F-class token
+    //    save-pair recovery from proving the push structurally.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x53, 0x31, 0xC0, 0xEB, 0x01, 0x90, 0x83, 0xF8, 0x01,
+                      0x74, 0x1C, 0x83, 0xF8, 0x02, 0x74, 0x11, 0x83, 0xF8,
+                      0x03, 0x74, 0x12, 0x8B, 0x03, 0xFF, 0xD0, 0x40, 0x83,
+                      0xF8, 0x04, 0x75, 0xEC, 0xEB, 0x06, 0x40, 0x83, 0xF8,
+                      0x05, 0x75, 0xDF, 0x5B, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "save-like SCC widen loop");
+        remember("save-like SCC widen loop", r.definition);
+    }
+
+    // 2) Two loop SCCs in sequence (4B6C30 shape, with an unresolved indirect
+    //    call in the first loop): after the first SCC commits, the second
+    //    SCC's entry predecessor only then has pending `[push ebx]`, so
+    //    candidates must be recomputed and the commit loop iterated until a
+    //    round commits nothing (the call also blocks token save-pair recovery).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x53, 0x31, 0xC0, 0xEB, 0x02, 0x90, 0x90, 0x83, 0xF8,
+                      0x03, 0x7C, 0x02, 0xEB, 0x0E, 0x40, 0x8B, 0x03, 0xFF,
+                      0xD0, 0xEB, 0x00, 0x83, 0xF8, 0x05, 0x7C, 0xF4, 0xEB,
+                      0xEB, 0xEB, 0x01, 0x90, 0x83, 0xF8, 0x09, 0x7C, 0x02,
+                      0xEB, 0x0A, 0x40, 0xEB, 0x00, 0x83, 0xF8, 0x0B, 0x7C,
+                      0xF8, 0xEB, 0xEF, 0x5B, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "save-like SCC widen two rounds");
+        remember("save-like SCC widen two rounds", r.definition);
+    }
+
+    // 3) Negative: two entries bring different save-like prefixes
+    //    ([push ebx] vs [push edi]) into the same loop SCC. The candidates do
+    //    not share one identity, so widening must stay fail-closed.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x03, 0x53, 0xEB, 0x03, 0x57, 0xEB,
+                      0x00, 0x83, 0xF8, 0x03, 0x7C, 0x02, 0xEB, 0x0A, 0x40,
+                      0xEB, 0x00, 0x83, 0xF8, 0x05, 0x7C, 0xF8, 0xEB, 0xEF,
+                      0x5B, 0x5F, 0xC3}),
+            frameless, abi);
+        check(!r.spots.empty(),
+              "save-like SCC conflict join: stays fail-closed");
+        remember("save-like SCC conflict join", r.definition);
+    }
+
+    // 4) Negative: the loop prefix is an argument push (`push eax`, not a
+    //    callee-saved push). It is not save-like, so the SCC must not be
+    //    seeded even though the loop shape matches.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x50, 0x31, 0xC0, 0xEB, 0x02, 0x90, 0x90, 0x83, 0xF8,
+                      0x03, 0x7C, 0x02, 0xEB, 0x0A, 0x40, 0xEB, 0x00, 0x83,
+                      0xF8, 0x05, 0x7C, 0xF8, 0xEB, 0xEF, 0x58, 0xC3}),
+            frameless, abi);
+        check(!r.spots.empty(),
+              "save-like SCC non-save-like prefix: stays fail-closed");
+        remember("save-like SCC non-save-like prefix", r.definition);
+    }
+
+    // 5) Negative: a loop SCC where one member already has a non-empty
+    //    incoming pending stack (the `push ebx` lives at the end of H, so B
+    //    carries `[push ebx]` while H is still empty). Widening requires every
+    //    member to be empty and must not overwrite an existing pending value.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x31, 0xC0, 0xEB, 0x01, 0x90, 0x83, 0xF8, 0x03, 0x7D,
+                      0x0B, 0x53, 0xEB, 0x00, 0x40, 0x83, 0xF8, 0x05, 0x7C,
+                      0xF2, 0xEB, 0x00, 0x5B, 0xC3}),
+            frameless, abi);
+        check(!r.spots.empty(),
+              "save-like SCC partially non-empty pending: stays fail-closed");
+        remember("save-like SCC partially non-empty pending", r.definition);
+    }
+
+    // 6) Negative: a call in the loop clears the pending save-like prefix via
+    //    the caller-cleanup dual-use ClearAll branch (one declared slot, one
+    //    save-like pending slot, no argument window). simulate(S) != S must
+    //    reject the whole SCC.
+    {
+        constexpr guest_ea kCalleeEa = 0x00401100u;
+        BodyAbiResolution callee = make_stack_abi({0});
+        callee.cleanup = CleanupOwner::Caller;
+        callee.ret_imm_bytes = 0;
+        EmitAbiEntry entry{};
+        entry.ea = kCalleeEa;
+        entry.symbol = "sub_401100";
+        entry.abi = &callee;
+        std::vector<EmitAbiEntry> entries{entry};
+        EmitIndex index{entries};
+        const EmitResult r = emit_bytes(
+            bytes_of({0x53, 0x31, 0xC0, 0xEB, 0x02, 0x90, 0x90, 0x83, 0xF8,
+                      0x03, 0x7C, 0x02, 0xEB, 0x0D, 0x40, 0xE8, 0xEC, 0x00,
+                      0x00, 0x00, 0xEB, 0x00, 0x83, 0xF8, 0x05, 0x7C, 0xF3,
+                      0xEB, 0xEA, 0x5B, 0xC3}),
+            frameless, abi, &index);
+        check(!r.spots.empty(),
+              "save-like SCC cleared across call: stays fail-closed");
+        remember("save-like SCC cleared across call", r.definition);
+    }
+
+    // 7) Negative: a widened SCC seeds the loop prefix, but a Rule C1
+    //    consecutive-unresolved indirect call after the loop is still rejected
+    //    as ManualAmbiguous (4851D0@485222 shape). The two-call window is not
+    //    fixed by pending propagation.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x53, 0x31, 0xC0, 0xEB, 0x02, 0x90, 0x90, 0x83, 0xF8,
+                      0x03, 0x7C, 0x02, 0xEB, 0x0A, 0x40, 0xEB, 0x00, 0x83,
+                      0xF8, 0x05, 0x7C, 0xF8, 0xEB, 0xEF, 0x8B, 0x03, 0x6A,
+                      0x01, 0xFF, 0xD0, 0x50, 0x8B, 0x03, 0xFF, 0xD0, 0x5B,
+                      0xC3}),
+            frameless, abi);
+        bool c1_rejected = false;
+        for (const auto& record : r.indirect) {
+            if (record.status == IndirectStatus::ManualAmbiguous &&
+                record.note.find("return value flows into next call") !=
+                    std::string::npos) {
+                c1_rejected = true;
+            }
+        }
+        check(c1_rejected,
+              "save-like SCC widen: Rule C1 residual call still manual");
+        remember("save-like SCC widen Rule C1 residual", r.definition);
+    }
+}
+
 void guard_gp_u64_stack_arg_half_slot() {
     const std::vector<u8> bytes = bytes_of({
         0x55,                    // push ebp
@@ -22221,6 +22365,7 @@ int main() {
     guard_esp_slot_mov_to_ebp_local();
     guard_fuzzy_sp_frame_lowering();
     guard_l1_self_loop_pending();
+    guard_scc_save_like_seed();
     guard_gp_u64_stack_arg_half_slot();
     guard_x87_split64_stack_args();
     guard_packed_non_tail_stack_args();

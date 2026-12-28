@@ -15289,134 +15289,319 @@ void Lowerer::compute_pending_flow() {
     }
     pending_fixed_point_failed_ = changed;
     if (!changed) {
+        // Strongly connected components over the reachable CFG (same edge
+        // definition as the acyclic merge pass below): loop SCC blocks are
+        // frozen for that pass. `scc_id` / `loop_sccs` also feed the
+        // save-like seed widening just below.
+        std::vector<bool> cyclic(count, false);
+        std::vector<std::size_t> scc_id(count, kNpos);
+        std::vector<std::vector<std::size_t>> loop_sccs;
+        {
+            std::vector<int> index(count, -1);
+            std::vector<int> low(count, 0);
+            std::vector<bool> on_stack(count, false);
+            std::vector<std::size_t> stack;
+            int next_index = 0;
+            std::function<void(std::size_t)> strong = [&](std::size_t v) {
+                index[v] = low[v] = next_index++;
+                stack.push_back(v);
+                on_stack[v] = true;
+                if (!is_noreturn_block_end(v)) {
+                    for (const std::size_t s : blocks_[v].succ) {
+                        if (s >= count || !blocks_[s].reachable) continue;
+                        if (index[s] == -1) {
+                            strong(s);
+                            low[v] = std::min(low[v], low[s]);
+                        } else if (on_stack[s]) {
+                            low[v] = std::min(low[v], index[s]);
+                        }
+                    }
+                }
+                if (low[v] != index[v]) return;
+                std::vector<std::size_t> members;
+                for (;;) {
+                    const std::size_t w = stack.back();
+                    stack.pop_back();
+                    on_stack[w] = false;
+                    members.push_back(w);
+                    if (w == v) break;
+                }
+                bool loop = members.size() > 1;
+                if (!loop && !is_noreturn_block_end(v)) {
+                    for (const std::size_t s : blocks_[v].succ) {
+                        if (s == v) loop = true;
+                    }
+                }
+                if (loop) {
+                    for (const std::size_t w : members) cyclic[w] = true;
+                }
+                if (members.size() > 1) {
+                    const std::size_t id = loop_sccs.size();
+                    loop_sccs.push_back(members);
+                    for (const std::size_t w : members) scc_id[w] = id;
+                }
+            };
+            for (std::size_t b = 0; b < count; ++b) {
+                if (!blocks_[b].reachable || index[b] != -1) continue;
+                strong(b);
+            }
+        }
+        pending_cyclic_ = cyclic;
+
         // Optimistically propagate callee-save-like bottom prefixes across
         // cycles (e.g. `push esi` before a loop, `pop esi` after the loop).
         // Seed blocks whose incoming pending is empty and whose non-empty
         // reachable predecessors share a common `save_like` prefix, then verify
         // that every seeded block reaches a true fixed point where all
-        // reachable predecessors agree.
-        std::vector<bool> seeded(count, false);
-        std::vector<std::vector<PendingRef>> seed_val(count);
-        bool any_seeded = false;
-        for (std::size_t b = 0; b < count; ++b) {
-            if (b == entry_block_ || !blocks_[b].reachable ||
-                !pending_in_[b].empty()) {
-                continue;
-            }
-            std::vector<PendingRef> prefix;
-            bool has_prefix = false;
-            bool ok = true;
-            for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
-                    continue;
-                }
-                if (pending_out_[p].empty()) continue;
-                std::vector<PendingRef> p_prefix;
-                for (const PendingRef& ref : pending_out_[p]) {
-                    if (!pending_is_save_like(ref)) break;
-                    p_prefix.push_back(ref);
-                }
-                if (p_prefix.empty()) {
-                    ok = false;
-                    break;
-                }
-                if (!has_prefix) {
-                    prefix = std::move(p_prefix);
-                    has_prefix = true;
-                } else if (!pending_ref_stack_same_identity(p_prefix, prefix)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok && has_prefix) {
-                seeded[b] = true;
-                seed_val[b] = std::move(prefix);
-                any_seeded = true;
-            }
-        }
-        while (any_seeded) {
-            std::vector<std::vector<PendingRef>> trial_in = pending_in_;
-            std::vector<std::vector<PendingRef>> trial_out = pending_out_;
-            for (std::size_t b = 0; b < count; ++b) {
-                if (seeded[b]) {
-                    trial_in[b] = seed_val[b];
-                    trial_out[b] = simulate_pending(b, trial_in[b]);
-                    if (trial_out[b].size() > 256) trial_out[b].clear();
-                }
-            }
-            bool trial_changed = true;
-            std::size_t trial_iter = 0;
-            while (trial_changed && trial_iter++ < 64) {
-                trial_changed = false;
-                for (std::size_t b = 0; b < count; ++b) {
-                    if (b == entry_block_ || !blocks_[b].reachable) continue;
-                    std::vector<PendingRef> in;
-                    if (seeded[b]) {
-                        in = seed_val[b];
-                    } else {
-                        bool any = false;
-                        bool same = true;
-                        std::vector<PendingRef> first;
-                        for (const std::size_t p : block_preds_[b]) {
-                            if (!blocks_[p].reachable ||
-                                is_noreturn_block_end(p)) {
-                                continue;
-                            }
-                            if (!any) {
-                                first = trial_out[p];
-                                any = true;
-                            } else if (!pending_ref_stack_same_identity(
-                                           trial_out[p], first)) {
-                                same = false;
-                            }
-                        }
-                        if (any && same) in = first;
-                    }
-                    if (in.size() > 256) in.clear();
-                    if (!pending_ref_stack_same_identity(in, trial_in[b])) {
-                        trial_in[b] = in;
-                        trial_changed = true;
-                    }
-                    std::vector<PendingRef> out =
-                        simulate_pending(b, trial_in[b]);
-                    if (out.size() > 256) out.clear();
-                    if (!pending_ref_stack_same_identity(out, trial_out[b])) {
-                        trial_out[b] = out;
-                        trial_changed = true;
-                    }
-                }
-            }
-            if (trial_changed) {
+        // reachable predecessors agree. A candidate inside a multi-block loop
+        // SCC may instead seed its whole SCC with the shared prefix, but only
+        // after the SCC conditions below hold and the same trial/all_valid
+        // verification passes; a failed seed group is revoked as a whole.
+        std::size_t seed_rounds = 0;
+        bool any_commit_round = true;
+        while (any_commit_round) {
+            any_commit_round = false;
+            if (seed_rounds++ >= count + 1) {
+                // Bound the commit/recompute loop; declare the fixed point
+                // failed (existing fail-closed path clears all pending).
+                pending_fixed_point_failed_ = true;
+                changed = true;
                 break;
             }
-            bool all_valid = true;
+            std::vector<bool> seeded(count, false);
+            std::vector<std::vector<PendingRef>> seed_val(count);
+            std::vector<std::size_t> seed_group(count, kNpos);
+            std::vector<bool> group_widened;
+            std::vector<std::vector<std::size_t>> groups;
+            std::vector<bool> has_cand(count, false);
+            std::vector<std::vector<PendingRef>> cand_val(count);
             for (std::size_t b = 0; b < count; ++b) {
-                if (!seeded[b]) continue;
-                bool preds_agree = true;
+                if (b == entry_block_ || !blocks_[b].reachable ||
+                    !pending_in_[b].empty()) {
+                    continue;
+                }
+                std::vector<PendingRef> prefix;
+                bool has_prefix = false;
+                bool ok = true;
                 for (const std::size_t p : block_preds_[b]) {
                     if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
                         continue;
                     }
-                    if (!pending_ref_stack_same_identity(trial_out[p],
-                                                         seed_val[b])) {
-                        preds_agree = false;
+                    if (pending_out_[p].empty()) continue;
+                    std::vector<PendingRef> p_prefix;
+                    for (const PendingRef& ref : pending_out_[p]) {
+                        if (!pending_is_save_like(ref)) break;
+                        p_prefix.push_back(ref);
+                    }
+                    if (p_prefix.empty()) {
+                        ok = false;
+                        break;
+                    }
+                    if (!has_prefix) {
+                        prefix = std::move(p_prefix);
+                        has_prefix = true;
+                    } else if (!pending_ref_stack_same_identity(p_prefix, prefix)) {
+                        ok = false;
                         break;
                     }
                 }
-                if (!preds_agree) {
-                    seeded[b] = false;
-                    all_valid = false;
+                if (!ok || !has_prefix) continue;
+                if (prefix.empty() || prefix.size() > 256) continue;
+                bool seed_refs_ok = true;
+                for (const PendingRef& ref : prefix) {
+                    if (ref.kind != PendingRef::Kind::Push ||
+                        !pending_is_save_like(ref) || ref.width_bits != 32) {
+                        seed_refs_ok = false;
+                        break;
+                    }
+                }
+                if (!seed_refs_ok) continue;
+                has_cand[b] = true;
+                cand_val[b] = std::move(prefix);
+            }
+            // Widen a multi-block loop SCC when every member has empty
+            // incoming pending and all candidates in the SCC share the same
+            // save-like push prefix.
+            std::vector<bool> widen_scc(loop_sccs.size(), false);
+            std::vector<std::vector<PendingRef>> scc_seed(loop_sccs.size());
+            for (std::size_t id = 0; id < loop_sccs.size(); ++id) {
+                bool any_cand = false;
+                bool widen_ok = true;
+                bool has_shared = false;
+                std::vector<PendingRef> shared;
+                for (const std::size_t w : loop_sccs[id]) {
+                    if (!pending_in_[w].empty()) {
+                        widen_ok = false;
+                        break;
+                    }
+                    if (!has_cand[w]) continue;
+                    any_cand = true;
+                    if (!has_shared) {
+                        shared = cand_val[w];
+                        has_shared = true;
+                    } else if (!pending_ref_stack_same_identity(
+                                   cand_val[w], shared)) {
+                        widen_ok = false;
+                        break;
+                    }
+                }
+                if (!any_cand || !has_shared) widen_ok = false;
+                if (widen_ok && (shared.empty() || shared.size() > 256)) {
+                    widen_ok = false;
+                }
+                if (widen_ok) {
+                    widen_scc[id] = true;
+                    scc_seed[id] = std::move(shared);
                 }
             }
-            if (all_valid) {
-                pending_in_ = std::move(trial_in);
-                pending_out_ = std::move(trial_out);
-                break;
+            for (std::size_t b = 0; b < count; ++b) {
+                if (!has_cand[b]) continue;
+                const std::size_t id = scc_id[b];
+                if (id != kNpos && widen_scc[id]) continue;  // seeded via SCC
+                seeded[b] = true;
+                seed_val[b] = cand_val[b];
+                seed_group[b] = groups.size();
+                groups.push_back({b});
+                group_widened.push_back(false);
             }
-            any_seeded = false;
+            for (std::size_t id = 0; id < loop_sccs.size(); ++id) {
+                if (!widen_scc[id]) continue;
+                const std::size_t gid = groups.size();
+                groups.push_back(loop_sccs[id]);
+                group_widened.push_back(true);
+                for (const std::size_t w : loop_sccs[id]) {
+                    seeded[w] = true;
+                    seed_val[w] = scc_seed[id];
+                    seed_group[w] = gid;
+                }
+            }
+            bool any_seeded = false;
             for (std::size_t b = 0; b < count; ++b) {
                 if (seeded[b]) {
                     any_seeded = true;
+                    break;
+                }
+            }
+            if (!any_seeded) break;
+            while (any_seeded) {
+                std::vector<std::vector<PendingRef>> trial_in = pending_in_;
+                std::vector<std::vector<PendingRef>> trial_out = pending_out_;
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (seeded[b]) {
+                        trial_in[b] = seed_val[b];
+                        trial_out[b] = simulate_pending(b, trial_in[b]);
+                        if (trial_out[b].size() > 256) trial_out[b].clear();
+                    }
+                }
+                bool trial_changed = true;
+                std::size_t trial_iter = 0;
+                while (trial_changed && trial_iter++ < 64) {
+                    trial_changed = false;
+                    for (std::size_t b = 0; b < count; ++b) {
+                        if (b == entry_block_ || !blocks_[b].reachable) continue;
+                        std::vector<PendingRef> in;
+                        if (seeded[b]) {
+                            in = seed_val[b];
+                        } else {
+                            bool any = false;
+                            bool same = true;
+                            std::vector<PendingRef> first;
+                            for (const std::size_t p : block_preds_[b]) {
+                                if (!blocks_[p].reachable ||
+                                    is_noreturn_block_end(p)) {
+                                    continue;
+                                }
+                                if (!any) {
+                                    first = trial_out[p];
+                                    any = true;
+                                } else if (!pending_ref_stack_same_identity(
+                                               trial_out[p], first)) {
+                                    same = false;
+                                }
+                            }
+                            if (any && same) in = first;
+                        }
+                        if (in.size() > 256) in.clear();
+                        if (!pending_ref_stack_same_identity(in, trial_in[b])) {
+                            trial_in[b] = in;
+                            trial_changed = true;
+                        }
+                        std::vector<PendingRef> out =
+                            simulate_pending(b, trial_in[b]);
+                        if (out.size() > 256) out.clear();
+                        if (!pending_ref_stack_same_identity(out, trial_out[b])) {
+                            trial_out[b] = out;
+                            trial_changed = true;
+                        }
+                    }
+                }
+                if (trial_changed) {
+                    break;
+                }
+                bool all_valid = true;
+                const std::size_t group_count = groups.size();
+                std::vector<bool> bad_group(group_count, false);
+                for (std::size_t b = 0; b < count; ++b) {
+                    if (!seeded[b]) continue;
+                    bool preds_agree = true;
+                    for (const std::size_t p : block_preds_[b]) {
+                        if (!blocks_[p].reachable || is_noreturn_block_end(p)) {
+                            continue;
+                        }
+                        if (!pending_ref_stack_same_identity(trial_out[p],
+                                                             seed_val[b])) {
+                            preds_agree = false;
+                            break;
+                        }
+                    }
+                    const std::size_t gid = seed_group[b];
+                    bool self_ok = true;
+                    if (gid != kNpos && group_widened[gid]) {
+                        self_ok = pending_ref_stack_same_identity(
+                            simulate_pending(b, seed_val[b]), seed_val[b]);
+                    }
+                    if (!preds_agree || !self_ok) {
+                        all_valid = false;
+                        if (gid != kNpos) bad_group[gid] = true;
+                    }
+                }
+                if (!all_valid) {
+                    for (std::size_t gid = 0; gid < group_count; ++gid) {
+                        if (!bad_group[gid]) continue;
+                        if (group_widened[gid]) {
+                            // All-or-nothing: drop every widened member, then
+                            // retry the pre-existing per-candidate seed for
+                            // this SCC (old candidate semantics).
+                            for (const std::size_t w : groups[gid]) {
+                                seeded[w] = false;
+                            }
+                            for (const std::size_t w : groups[gid]) {
+                                if (!has_cand[w]) continue;
+                                seeded[w] = true;
+                                seed_val[w] = cand_val[w];
+                                seed_group[w] = groups.size();
+                                groups.push_back({w});
+                                group_widened.push_back(false);
+                            }
+                        } else {
+                            for (const std::size_t w : groups[gid]) {
+                                seeded[w] = false;
+                            }
+                        }
+                    }
+                    any_seeded = false;
+                    for (std::size_t b = 0; b < count; ++b) {
+                        if (seeded[b]) {
+                            any_seeded = true;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if (all_valid) {
+                    pending_in_ = std::move(trial_in);
+                    pending_out_ = std::move(trial_out);
+                    any_commit_round = true;
                     break;
                 }
             }
@@ -15653,55 +15838,7 @@ void Lowerer::compute_pending_flow() {
     if (changed) return;  // baseline did not converge: no merge at all
 
     // --- acyclic equal-arity join slot merge pass -------------------------
-    // Cyclic SCC blocks (size > 1 or a self-loop, over the reachable CFG) are
-    // frozen to their baseline pending values and can never be merge joins.
-    std::vector<bool> cyclic(count, false);
-    {
-        std::vector<int> index(count, -1);
-        std::vector<int> low(count, 0);
-        std::vector<bool> on_stack(count, false);
-        std::vector<std::size_t> stack;
-        int next_index = 0;
-        std::function<void(std::size_t)> strong = [&](std::size_t v) {
-            index[v] = low[v] = next_index++;
-            stack.push_back(v);
-            on_stack[v] = true;
-            if (!is_noreturn_block_end(v)) {
-                for (const std::size_t s : blocks_[v].succ) {
-                    if (s >= count || !blocks_[s].reachable) continue;
-                    if (index[s] == -1) {
-                        strong(s);
-                        low[v] = std::min(low[v], low[s]);
-                    } else if (on_stack[s]) {
-                        low[v] = std::min(low[v], index[s]);
-                    }
-                }
-            }
-            if (low[v] != index[v]) return;
-            std::vector<std::size_t> members;
-            for (;;) {
-                const std::size_t w = stack.back();
-                stack.pop_back();
-                on_stack[w] = false;
-                members.push_back(w);
-                if (w == v) break;
-            }
-            bool loop = members.size() > 1;
-            if (!loop && !is_noreturn_block_end(v)) {
-                for (const std::size_t s : blocks_[v].succ) {
-                    if (s == v) loop = true;
-                }
-            }
-            if (loop) {
-                for (const std::size_t w : members) cyclic[w] = true;
-            }
-        };
-        for (std::size_t b = 0; b < count; ++b) {
-            if (!blocks_[b].reachable || index[b] != -1) continue;
-            strong(b);
-        }
-    }
-    pending_cyclic_ = cyclic;
+    // Cyclic SCC flags were computed before the seed pass above.
 
     const std::vector<std::vector<PendingRef>> baseline_in = pending_in_;
     const std::vector<std::vector<PendingRef>> baseline_out = pending_out_;
