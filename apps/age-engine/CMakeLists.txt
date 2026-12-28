@@ -244,6 +244,25 @@ add_test(NAME age-engine-body-abi
          COMMAND $<TARGET_FILE:age_engine_body_abi_guard>)
 add_test(NAME age-engine-gpr-liveness
          COMMAND $<TARGET_FILE:age_engine_gpr_liveness_guard>)
+
+# Frozen v2 entry/ownership schema guard (tracked data only; top-level
+# unconditional CTest registration: pure tier).
+add_executable(age_engine_entry_ownership_v2_guard
+    tests/entry_ownership_v2_guard.cpp
+)
+target_link_libraries(age_engine_entry_ownership_v2_guard PRIVATE age_engine_core)
+set_target_properties(age_engine_entry_ownership_v2_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME age-engine-entry-ownership-v2
+         COMMAND $<TARGET_FILE:age_engine_entry_ownership_v2_guard>
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/v2"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/groups.tsv"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/group-ranges.tsv"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/eh-runtime.tsv"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/host-overrides.tsv"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/manual-overrides.tsv")
+
 if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_test(NAME age-engine-group-corpus
              COMMAND $<TARGET_FILE:age_engine_group_corpus_guard>
