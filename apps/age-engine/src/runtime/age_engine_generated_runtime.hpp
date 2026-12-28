@@ -372,6 +372,18 @@ inline cpuid_result cpuid(std::uint32_t leaf) {
     std::abort();
 }
 
+// Structured fail-closed abort for an SEH/EH runtime entry point that is not
+// supported (`abi/eh-runtime.tsv` host_override). Never returns; the emitted
+// placeholder after the call is unreachable at runtime but keeps the
+// non-runtime syntax shape identical.
+[[noreturn]] inline void seh_unimplemented(std::uint32_t ea,
+                                           const char* name) {
+    std::fprintf(stderr, "func=0x%08X name=%s reason=seh_unimplemented\n",
+                 static_cast<unsigned>(ea), name != nullptr ? name : "?");
+    std::fflush(stderr);
+    std::abort();
+}
+
 // Fixed-ABI dynamic call dispatch: rt::resolve_fn<Fn>(target) validates the
 // target against the dynamic shim / guest function tables and returns a
 // strongly typed Fn*; the generated code calls it as

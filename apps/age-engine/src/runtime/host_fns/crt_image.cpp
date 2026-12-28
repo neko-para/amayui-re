@@ -354,4 +354,263 @@ std::uint32_t guest_fn_004F1275() {
     seh_unimplemented(0x004F1275u, "__SEH_epilog4");
 }
 
+std::uint32_t guest_fn_004E7007(std::uint32_t arg0, std::uint32_t arg1) {
+    (void)arg0;
+    (void)arg1;
+    seh_unimplemented(0x004E7007u, "_JumpToContinuation(void *,EHRegistrationNode *)");
+}
+
+std::uint32_t guest_fn_004E7039(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    seh_unimplemented(0x004E7039u, "sub_4E7039");
+}
+
+std::uint32_t guest_fn_004E7094(std::uint32_t eax, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)eax;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x004E7094u, "___CxxFrameHandler3");
+}
+
+std::uint32_t guest_fn_004E70CA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x004E70CAu, "CatchGuardHandler(EHExceptionRecord *,CatchGuardRN *,void *,void *)");
+}
+
+std::uint32_t guest_fn_004E70FD(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    (void)arg4;
+    (void)arg5;
+    (void)arg6;
+    seh_unimplemented(0x004E70FDu, "_CallSETranslator(EHExceptionRecord *,EHRegistrationNode *,void *,void *,_s_FuncInfo const *,int,EHRegistrationNode *)");
+}
+
+std::uint32_t guest_fn_004E71D4(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x004E71D4u, "TranslatorGuardHandler(EHExceptionRecord *,TranslatorGuardRN *,void *,void *)");
+}
+
+std::uint32_t guest_fn_004E7273(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    (void)arg4;
+    seh_unimplemented(0x004E7273u, "_GetRangeOfTrysToCheck(_s_FuncInfo const *,int,int,uint *,uint *)");
+}
+
+std::uint32_t guest_fn_004E7339(std::uint32_t arg0) {
+    (void)arg0;
+    seh_unimplemented(0x004E7339u, "__FindAndUnlinkFrame");
+}
+
+std::uint32_t guest_fn_004E7480(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x004E7480u, "__alloca_probe");
+}
+
+std::uint32_t guest_fn_004EEB20(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x004EEB20u, "__alloca_probe_16");
+}
+
+std::uint32_t guest_fn_004EEB36(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x004EEB36u, "__alloca_probe_8");
+}
+
+std::uint32_t guest_fn_004EFD38(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x004EFD38u, "___FrameUnwindToState");
+}
+
+std::uint32_t guest_fn_004EFEE8(std::uint32_t edi, std::uint32_t arg0) {
+    (void)edi;
+    (void)arg0;
+    seh_unimplemented(0x004EFEE8u, "IsInExceptionSpec(EHExceptionRecord *,_s_ESTypeList const *)");
+}
+
+std::uint32_t guest_fn_004EFF5E(std::uint32_t arg0) {
+    (void)arg0;
+    seh_unimplemented(0x004EFF5Eu, "CallUnexpected(_s_ESTypeList const *)");
+}
+
+std::uint32_t guest_fn_004F0143(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x004F0143u, "___BuildCatchObjectHelper");
+}
+
+std::uint32_t guest_fn_004F02C2(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x004F02C2u, "___BuildCatchObject");
+}
+
+std::uint32_t guest_fn_004F03C2(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    (void)arg4;
+    (void)arg5;
+    (void)arg6;
+    (void)arg7;
+    seh_unimplemented(0x004F03C2u, "FindHandlerForForeignException(EHExceptionRecord *,EHRegistrationNode *,_CONTEXT *,void *,_s_FuncInfo const *,int,int,EHRegistrationNode *)");
+}
+
+std::uint32_t guest_fn_004F04C9(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    (void)arg4;
+    (void)arg5;
+    (void)arg6;
+    (void)arg7;
+    seh_unimplemented(0x004F04C9u, "FindHandler(EHExceptionRecord *,EHRegistrationNode *,_CONTEXT *,void *,_s_FuncInfo const *,uchar,int,EHRegistrationNode *)");
+}
+
+std::uint32_t guest_fn_004F0F00(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x004F0F00u, "_CallSettingFrame(x,x,x)");
+}
+
+std::uint32_t guest_fn_004F1290(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x004F1290u, "SEH_505240");
+}
+
+std::uint32_t guest_fn_004F142E(std::uint32_t esi, std::uint32_t edi, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)esi;
+    (void)edi;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x004F142Eu, "__call_reportfault");
+}
+
+std::uint32_t guest_fn_004FA18A(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    seh_unimplemented(0x004FA18Au, "__XcptFilter");
+}
+
+std::uint32_t guest_fn_00505BBA(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint64_t arg2, std::uint64_t arg4, std::uint64_t arg6, std::uint32_t arg8) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg4;
+    (void)arg6;
+    (void)arg8;
+    seh_unimplemented(0x00505BBAu, "__except2");
+}
+
+std::uint32_t guest_fn_00506016() {
+    seh_unimplemented(0x00506016u, "_seh_longjmp_unwind4(x)");
+}
+
+std::uint32_t guest_fn_00506032(std::uint32_t ecx, std::uint32_t edx) {
+    (void)ecx;
+    (void)edx;
+    seh_unimplemented(0x00506032u, "_EH4_CallFilterFunc(x,x)");
+}
+
+std::uint32_t guest_fn_00506049(std::uint32_t ecx, std::uint32_t edx) {
+    (void)ecx;
+    (void)edx;
+    seh_unimplemented(0x00506049u, "_EH4_TransferToHandler(x,x)");
+}
+
+std::uint32_t guest_fn_0050607B(std::uint32_t ecx, std::uint32_t edx) {
+    (void)ecx;
+    (void)edx;
+    seh_unimplemented(0x0050607Bu, "_EH4_LocalUnwind(x,x,x,x)");
+}
+
+std::uint32_t guest_fn_005068D0(std::uint32_t arg0) {
+    (void)arg0;
+    seh_unimplemented(0x005068D0u, "__global_unwind2");
+}
+
+std::uint32_t guest_fn_005068F0() {
+    seh_unimplemented(0x005068F0u, "__unwind_handler");
+}
+
+std::uint32_t guest_fn_005069DC(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x005069DCu, "__NLG_Notify1");
+}
+
+std::uint32_t guest_fn_005069E5(std::uint32_t ecx, std::uint32_t eax, std::uint32_t arg0) {
+    (void)ecx;
+    (void)eax;
+    (void)arg0;
+    seh_unimplemented(0x005069E5u, "__NLG_Notify");
+}
+
+std::uint32_t guest_fn_00506A04() {
+    seh_unimplemented(0x00506A04u, "__NLG_Call");
+}
+
+std::uint32_t guest_fn_00506F87(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x00506F87u, "__87except");
+}
+
+std::uint32_t guest_fn_0050C2BA(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x0050C2BAu, "__ExceptionPtr::_CallCopyCtor(void *,void *,uint,_s_CatchableType const * const)");
+}
+
+std::uint32_t guest_fn_0050C46C(std::uint32_t ecx) {
+    (void)ecx;
+    seh_unimplemented(0x0050C46Cu, "__ExceptionPtr::~__ExceptionPtr(void)");
+}
+
+std::uint32_t guest_fn_0050C87B(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    (void)ecx;
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    seh_unimplemented(0x0050C87Bu, "std::tr1::shared_ptr<__ExceptionPtr>::reset<__ExceptionPtr,void (*)(__ExceptionPtr *),_DebugMallocator<int>>(__ExceptionPtr *,void (*)(__ExceptionPtr *),_DebugMallocator<int>)");
+}
+
+std::uint32_t guest_fn_0050CA1F(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    seh_unimplemented(0x0050CA1Fu, "__ExceptionPtr::_CopyException(void const *,_s_ThrowInfo const *,bool)");
+}
 }  // namespace age::generated

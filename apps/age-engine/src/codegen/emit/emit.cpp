@@ -10,6 +10,7 @@ const char* emit_status_name(EmitStatus status) noexcept {
         case EmitStatus::EmittedLocalManual: return "emitted_local_manual";
         case EmitStatus::HostOverride: return "host_override";
         case EmitStatus::ManualFunction: return "manual_function";
+        case EmitStatus::NotGenerated: return "not_generated";
     }
     return "manual_function";
 }

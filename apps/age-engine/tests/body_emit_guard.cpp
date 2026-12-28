@@ -27,6 +27,7 @@
 #include "age/contracts/types.h"
 #include "codegen/decode.h"
 #include "codegen/emit/emit.h"
+#include "codegen/emit/eh_runtime.h"
 #include "codegen/emit/host_overrides.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
@@ -9518,10 +9519,10 @@ void guard_eh_epilogue_pop_ecx() {
 }
 
 // 32c) MSVC __SEH_prolog4 / __SEH_epilog4 frame shape. The helper owns the
-// EBP frame; a `mov esp, [ebp-d]` in an unreachable SEH handler block is a
-// local manual spot (frame_modified) while the normal path emits. The same
-// store on a reachable path stays whole-manual fail-closed. Any stack-base
-// write in an unreachable block is dead-block eliminated.
+// EBP frame; a `mov esp, [ebp-d]` in an unreachable SEH handler block is dead
+// code, while the normal path emits. The same store on a reachable path is
+// upgraded to a structured rt::seh_unimplemented abort (no manual spot).
+// Any stack-base write in an unreachable block is dead-block eliminated.
 void guard_seh_prolog4_frame() {
     const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
     const BodyAbiResolution abi = make_abi();
@@ -9566,14 +9567,22 @@ void guard_seh_prolog4_frame() {
         0xE8, 0x61, 0x02, 0x0F, 0x00,  // call 0x004F1275
         0xC3,                          // ret
     }), eh, abi);
-    check(reachable.status == EmitStatus::EmittedLocalManual &&
-              has_spot(reachable, Reason::FrameModified),
-          "seh prolog4: reachable mov esp emits local manual frame_modified");
-    check(reachable.definition.find("rt::manual_trap(") != std::string::npos &&
-              reachable.definition.find("frame_modified") != std::string::npos,
-          "seh prolog4: reachable mov esp emits local manual_trap");
-    check(reachable.definition.find("0x0040100C") != std::string::npos,
-          "seh prolog4: reachable local manual names the mov esp EA");
+    check(reachable.status == EmitStatus::EmittedAuto &&
+              reachable.spots.empty() && reachable.incompatible.empty(),
+          "seh prolog4: reachable mov esp is a structured EH abort");
+    check(reachable.definition.find("rt::seh_unimplemented(") !=
+              std::string::npos &&
+              reachable.definition.find("0x0040100C") != std::string::npos,
+          "seh prolog4: reachable mov esp emits rt::seh_unimplemented at "
+          "the mov esp EA");
+    check(reachable.definition.find("rt::manual_trap(") ==
+              std::string::npos &&
+              reachable.definition.find("frame_modified") ==
+                  std::string::npos,
+          "seh prolog4: reachable mov esp emits no manual trap/spot");
+    check(std::find(reachable.notes.begin(), reachable.notes.end(),
+                    "seh_handler_reachable") != reachable.notes.end(),
+          "seh prolog4: reachable mov esp records seh_handler_reachable");
 
     // An unreachable stack-base write (mov ebp,eax) is dead-block eliminated
     // and does not fail the function with frame_modified.
@@ -14888,12 +14897,22 @@ void guard_cxx_frame_handler3_tail() {
         mov_eax_imm32(code, 0x00000004u);
         jmp_direct(code, 0x004E7094u);
         const EmitResult r = emit_bytes(code, frameless, abi);
-        check(r.definition.find("seh_cxx_frame_handler3") ==
-                  std::string::npos,
-              "cxx frame handler3 reachable entry: structured trap is not "
-              "emitted");
-        check(!r.spots.empty() && !r.incompatible.empty(),
-              "cxx frame handler3 reachable entry: fail-closed call gate");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                  std::string::npos &&
+                  r.definition.find("0x004E7094") != std::string::npos,
+              "cxx frame handler3 reachable entry: structured EH abort");
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty(),
+              "cxx frame handler3 reachable entry: no manual/incompatible");
+        check(r.definition.find("guest_fn_004E7094") ==
+                  std::string::npos &&
+                  r.definition.find("rt::manual_trap(") ==
+                      std::string::npos,
+              "cxx frame handler3 reachable entry: no guest call/manual trap");
+        check(std::find(r.notes.begin(), r.notes.end(),
+                        "seh_handler_reachable") != r.notes.end(),
+              "cxx frame handler3 reachable entry: seh_handler_reachable "
+              "note");
     }
 }
 
@@ -20427,6 +20446,775 @@ void guard_epilogue_scan_diamond_step() {
     remember("epilogue scan diamond", r.definition);
 }
 
+// SEH/EH runtime table: strict parser + pure cross-table validator.
+void guard_eh_runtime_table() {
+    using age::engine::codegen::emit::EhDisposition;
+    using age::engine::codegen::emit::EhRuntimeCrossCheck;
+    using age::engine::codegen::emit::EhRuntimePlan;
+    using age::engine::codegen::emit::eh_target_for_disposition;
+    using age::engine::codegen::emit::parse_eh_runtime;
+    using age::engine::codegen::emit::validate_eh_runtime_plan;
+
+    check(std::string(emit_status_name(EmitStatus::NotGenerated)) ==
+              "not_generated",
+          "eh runtime: NotGenerated status name");
+    check(eh_target_for_disposition(EhDisposition::HostOverride) ==
+                  EhTarget::AbortTrigger &&
+              eh_target_for_disposition(EhDisposition::NotGenerated) ==
+                  EhTarget::Forbidden,
+          "eh runtime: disposition maps to the emitter target");
+
+    {
+        EhRuntimePlan parsed;
+        std::string error;
+        const std::string text =
+            "\xEF\xBB\xBF# eh runtime table\n"
+            "\n"
+            "EH\tea\tclass\tdisposition\tnote\n"
+            "EH\t0x004E7094\tcxx_handler\thost_override\tcxx handler\r\n"
+            "EH\t0x004137D1\tcontinuation_thunk\tnot_generated\tthunk\n";
+        check(parse_eh_runtime(text, &parsed, &error),
+              "eh runtime: valid table parses" +
+                  (error.empty() ? std::string() : ": " + error));
+        check(parsed.entries.size() == 2, "eh runtime: two entries");
+        const auto* host = parsed.find(0x004E7094u);
+        check(host != nullptr && host->eh_class == "cxx_handler" &&
+                  host->disposition == EhDisposition::HostOverride &&
+                  host->note == "cxx handler",
+              "eh runtime: host_override fields preserved");
+        const auto* forbidden = parsed.find(0x004137D1u);
+        check(forbidden != nullptr &&
+                  forbidden->disposition == EhDisposition::NotGenerated,
+              "eh runtime: not_generated entry parsed");
+        check(parsed.entries.front().ea == 0x004137D1u &&
+                  parsed.entries.back().ea == 0x004E7094u,
+              "eh runtime: entries sorted by EA");
+        EhRuntimePlan no_header;
+        check(parse_eh_runtime(
+                  "EH\t0x004E7094\tcxx_handler\thost_override\tnote\n",
+                  &no_header, &error),
+              "eh runtime: header is optional");
+        check(parse_eh_runtime("", &parsed, &error) &&
+                  parsed.entries.empty(),
+              "eh runtime: empty table parses");
+        EhRuntimePlan thrown;
+        check(parse_eh_runtime(
+                  "EH\t0x004E8A6E\tthrow_trigger\thost_override\tthrow\n",
+                  &thrown, &error),
+              "eh runtime: throw_trigger class is a legal enum value");
+    }
+    const auto rejects = [](const std::string& text,
+                            const std::string& label, const char* needle) {
+        EhRuntimePlan parsed;
+        std::string error;
+        const bool ok = parse_eh_runtime(text, &parsed, &error);
+        check(!ok, "eh runtime: rejects " + label);
+        check(!ok && error.find(needle) != std::string::npos,
+              "eh runtime: rejection names " + label, error.c_str());
+    };
+    rejects("BODY\t0x004E7094\tcxx_handler\thost_override\tnote\n",
+            "unknown record", "unknown record type");
+    rejects("EH\t0x004E7094\tcxx_handler\thost_override\n", "4 fields",
+            "expected 5 tab-separated fields");
+    rejects("EH\t0x004E7094\tcxx_handler\thost_override\tnote\textra\n",
+            "6 fields", "expected 5 tab-separated fields");
+    rejects("EH\t0x004E7094\tno_such_class\thost_override\tnote\n",
+            "unknown class", "unknown class");
+    rejects("EH\t0x004E7094\tcxx_handler\tbogus\tnote\n",
+            "bad disposition", "unknown disposition");
+    rejects("EH\t0x004E7094\tcxx_handler\thost_override\t\n", "empty note",
+            "empty note");
+    rejects("EH\t0x004E7094\tcxx_handler\thost_override\tnote\n"
+            "EH\t0x004E7094\tcxx_handler\thost_override\tother\n",
+            "duplicate EA", "duplicate EA 0x004E7094");
+    rejects("EH\t0\tcxx_handler\thost_override\tnote\n", "zero EA",
+            "invalid EA");
+    rejects("EH\t0x4E7094\tcxx_handler\thost_override\tnote\n",
+            "short EA", "invalid EA");
+    rejects("EH\t0x004e7094\tcxx_handler\thost_override\tnote\n",
+            "lowercase EA", "invalid EA");
+    rejects("EH\t0x004E7094\tcxx_handler\thost_override\tnote\rjunk\n",
+            "bare CR", "bare CR");
+
+    EhRuntimePlan plan;
+    std::string parse_error;
+    check(parse_eh_runtime(
+              "EH\t0x004E7094\tcxx_handler\thost_override\tcxx handler\n"
+              "EH\t0x004137D1\tcontinuation_thunk\tnot_generated\tthunk\n",
+              &plan, &parse_error),
+          "eh runtime: validator test plan parses");
+    const std::vector<guest_ea> groups = {0x004E7094u, 0x004137D1u,
+                                           0x00401000u};
+    HostBodyOverrides hosts;
+    hosts.entries.emplace(
+        0x004E7094u,
+        HostBodyOverride{0x004E7094u, "crt_eh_runtime", "cxx handler"});
+    ManualAbiOverride no_deny;
+    const auto validate = [](const EhRuntimePlan& p,
+                             const std::vector<guest_ea>& group_eas,
+                             const HostBodyOverrides* host_overrides,
+                             const ManualAbiOverride* manual,
+                             std::string* out_error) {
+        EhRuntimeCrossCheck cross;
+        cross.group_eas =
+            std::span<const guest_ea>(group_eas.data(), group_eas.size());
+        cross.host_overrides = host_overrides;
+        cross.manual_overrides = manual;
+        return validate_eh_runtime_plan(p, cross, out_error);
+    };
+    std::string validation_error;
+    check(validate(plan, groups, &hosts, &no_deny, &validation_error),
+          "eh validator: valid plan passes" +
+              (validation_error.empty() ? std::string()
+                                         : ": " + validation_error));
+    {
+        EhRuntimePlan empty;
+        std::string empty_error;
+        check(parse_eh_runtime("", &empty, &empty_error) &&
+                  empty.entries.empty(),
+              "eh validator: empty table still parses");
+        check(!validate(empty, groups, &hosts, &no_deny,
+                        &validation_error),
+              "eh validator: empty plan is rejected (fail-closed)");
+        check(validation_error.find("empty") != std::string::npos,
+              "eh validator: empty-plan rejection names the empty plan",
+              validation_error.c_str());
+    }
+    {
+        const std::vector<guest_ea> missing = {0x004E7094u, 0x00401000u};
+        check(!validate(plan, missing, &hosts, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("not present in the input group") !=
+                      std::string::npos,
+              "eh validator: EA must exist in groups",
+              validation_error.c_str());
+    }
+    {
+        HostBodyOverrides empty_hosts;
+        check(!validate(plan, groups, &empty_hosts, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("has no HOST record") !=
+                      std::string::npos,
+              "eh validator: missing HOST record rejects",
+              validation_error.c_str());
+        check(!validate(plan, groups, nullptr, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("has no HOST record") !=
+                      std::string::npos,
+              "eh validator: null host table rejects host_override",
+              validation_error.c_str());
+    }
+    {
+        HostBodyOverrides wrong_reason;
+        wrong_reason.entries.emplace(
+            0x004E7094u,
+            HostBodyOverride{0x004E7094u, "crt_memory", "wrong"});
+        check(!validate(plan, groups, &wrong_reason, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("expected crt_eh_runtime") !=
+                      std::string::npos,
+              "eh validator: HOST reason must be crt_eh_runtime",
+              validation_error.c_str());
+    }
+    {
+        HostBodyOverrides extra = hosts;
+        extra.entries.emplace(
+            0x00401000u,
+            HostBodyOverride{0x00401000u, "crt_eh_runtime", "extra"});
+        check(!validate(plan, groups, &extra, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("not present in eh-runtime.tsv") !=
+                      std::string::npos,
+              "eh validator: extra crt_eh_runtime HOST rejected",
+              validation_error.c_str());
+    }
+    {
+        HostBodyOverrides notgen_host = hosts;
+        notgen_host.entries.emplace(
+            0x004137D1u,
+            HostBodyOverride{0x004137D1u, "crt_eh_runtime", "notgen"});
+        check(!validate(plan, groups, &notgen_host, &no_deny,
+                        &validation_error) &&
+                  validation_error.find("must not have a HOST record") !=
+                      std::string::npos,
+              "eh validator: not_generated with HOST rejected",
+              validation_error.c_str());
+    }
+    {
+        ManualAbiOverride deny;
+        deny.denied[0x004E7094u] = "manual_001";
+        check(!validate(plan, groups, &hosts, &deny, &validation_error) &&
+                  validation_error.find("conflicts with manual DENY") !=
+                      std::string::npos,
+              "eh validator: DENY conflict rejected",
+              validation_error.c_str());
+    }
+}
+
+// SEH/EH trigger: direct call / tail-jmp to an AbortTrigger EA emits the
+// structured noreturn abort before the ABI gate, clears pending and ends the
+// block. A Forbidden (not_generated) target records a fatal error instead.
+void guard_eh_trigger_call_abort() {
+    constexpr guest_ea kTarget = 0x00401100u;
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution target_abi = make_abi();
+    target_abi.width_unconfirmed = true;
+    std::vector<EmitAbiEntry> abis;
+    abis.push_back(EmitAbiEntry{kTarget, &target_abi, false});
+    std::vector<EmitEhTarget> abort_targets;
+    {
+        EmitEhTarget target;
+        target.ea = kTarget;
+        target.target = EhTarget::AbortTrigger;
+        target.symbol = "__local_unwind2";
+        target.eh_class = "cxx_handler";
+        abort_targets.push_back(target);
+    }
+    EmitIndex abort_index;
+    abort_index.abis =
+        std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    abort_index.eh_targets = std::span<const EmitEhTarget>(
+        abort_targets.data(), abort_targets.size());
+    EmitIndex control_index;
+    control_index.abis = abort_index.abis;
+
+    const auto append_branch = [](std::vector<u8>& code, u8 opcode,
+                                  guest_ea target) {
+        const guest_ea site = kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t diff = static_cast<std::int64_t>(target) -
+                                  static_cast<std::int64_t>(site + 5);
+        code.push_back(opcode);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>(
+                (static_cast<u32>(diff) >> (8 * k)) & 0xFFu));
+        }
+    };
+
+    const auto expect_abort = [](const EmitResult& r,
+                                 const std::string& label) {
+        check(r.status == EmitStatus::EmittedAuto,
+              label + ": EmittedAuto");
+        check(!r.whole_reason.has_value(), label + ": no whole_reason");
+        check(r.spots.empty() && r.incompatible.empty(),
+              label + ": no spot and no incompatible");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                      std::string::npos &&
+                  r.definition.find("0x00401100") != std::string::npos &&
+                  r.definition.find("__local_unwind2") != std::string::npos,
+              label + ": structured abort names target EA and symbol");
+        check(r.definition.find("guest_fn_00401100(") == std::string::npos,
+              label + ": no guest_fn call");
+        check(r.definition.find("manual_trap") == std::string::npos &&
+                  r.definition.find("callee_abi_unsupported") ==
+                      std::string::npos &&
+                  r.definition.find("call_args_unconsumed") ==
+                      std::string::npos &&
+                  r.definition.find("push_surplus") == std::string::npos &&
+                  r.definition.find("call_arg_missing") ==
+                      std::string::npos,
+              label + ": no manual diagnostics");
+    };
+
+    // Block-end form: the trigger call is the last instruction of the block
+    // (is_noreturn_block_end sees it) with two pending pushes.
+    {
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02};
+        const guest_ea call_ea = kEntry + 4;
+        append_branch(code, 0xE8, kTarget);
+        const EmitResult r =
+            emit_bytes(code, frameless, caller_abi, &abort_index);
+        expect_abort(r, "eh trigger direct call block end");
+        const EmitResult control =
+            emit_bytes(code, frameless, caller_abi, &control_index);
+        check(has_spot_at(control, call_ea,
+                          Reason::CalleeAbiUnsupported) &&
+                  !control.incompatible.empty(),
+              "eh trigger direct call block end: control stays manual");
+        remember("eh trigger direct call block end", r.definition);
+    }
+
+    // Mid-block form: a following instruction that would be manual must not
+    // be lowered once the trigger terminates the block.
+    {
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02};
+        append_branch(code, 0xE8, kTarget);
+        code.insert(code.end(), {0x8B, 0x54, 0x24, 0x08});
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, frameless, caller_abi, &abort_index);
+        expect_abort(r, "eh trigger direct call mid-block");
+        const EmitResult control =
+            emit_bytes(code, frameless, caller_abi, &control_index);
+        check(!control.spots.empty(),
+              "eh trigger direct call mid-block: control has manual spots");
+        remember("eh trigger direct call mid-block", r.definition);
+    }
+
+    // Tail-jmp form with two pending pushes.
+    {
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02};
+        append_branch(code, 0xE9, kTarget);
+        const EmitResult r =
+            emit_bytes(code, frameless, caller_abi, &abort_index);
+        expect_abort(r, "eh trigger tail jmp");
+        check(r.definition.find("return guest_fn_") == std::string::npos,
+              "eh trigger tail jmp: no guest_fn return");
+        const EmitResult control =
+            emit_bytes(code, frameless, caller_abi, &control_index);
+        check(!control.spots.empty() && !control.incompatible.empty(),
+              "eh trigger tail jmp: control stays manual");
+        remember("eh trigger tail jmp", r.definition);
+    }
+
+    // Forbidden (not_generated) target: build-time fatal error (exit 2
+    // semantics), not a runtime abort.
+    {
+        std::vector<EmitEhTarget> forbidden_targets;
+        EmitEhTarget target;
+        target.ea = kTarget;
+        target.target = EhTarget::Forbidden;
+        target.symbol = "sub_401100";
+        target.eh_class = "continuation_thunk";
+        forbidden_targets.push_back(target);
+        EmitIndex forbidden_index;
+        forbidden_index.eh_targets = std::span<const EmitEhTarget>(
+            forbidden_targets.data(), forbidden_targets.size());
+        std::vector<u8> code;
+        append_branch(code, 0xE8, kTarget);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, frameless, caller_abi, &forbidden_index);
+        check(!r.fatal_errors.empty(),
+              "eh forbidden direct call: fatal_errors is non-empty");
+        if (!r.fatal_errors.empty()) {
+            const std::string& message = r.fatal_errors.front();
+            check(message.find("source=0x00401000") != std::string::npos &&
+                      message.find("site=0x00401000") != std::string::npos &&
+                      message.find("target=0x00401100") !=
+                          std::string::npos &&
+                      message.find("class=continuation_thunk") !=
+                          std::string::npos,
+                  "eh forbidden direct call: fatal message names "
+                  "source/site/target/class",
+                  message.c_str());
+        }
+        check(r.definition.find("rt::seh_unimplemented") ==
+                  std::string::npos,
+              "eh forbidden direct call: not emitted as a runtime abort");
+        check(r.spots.empty() && r.incompatible.empty(),
+              "eh forbidden direct call: no manual/incompatible rows");
+    }
+}
+
+// Reachable handler/funclet blocks upgrade to the structured abort (no
+// manual spot); unreachable blocks stay dead-code omitted.
+void guard_eh_handler_reachable_fail_closed() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((value >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto mov_eax_imm32 = [&](std::vector<u8>& code, u32 value) {
+        code.push_back(0xB8);
+        append32(code, value);
+    };
+    const auto jmp_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE9);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto has_note = [](const EmitResult& r, const char* note) {
+        return std::find(r.notes.begin(), r.notes.end(), note) !=
+               r.notes.end();
+    };
+
+    {
+        std::vector<u8> code;
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7094u);
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty(),
+              "eh handler reachable funclet tail: abort with no manual rows");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                      std::string::npos &&
+                  r.definition.find("0x004E7094") != std::string::npos,
+              "eh handler reachable funclet tail: names 0x004E7094");
+        check(has_note(r, "seh_handler_reachable"),
+              "eh handler reachable funclet tail: seh_handler_reachable note");
+        check(r.definition.find("rt::manual_trap(") == std::string::npos,
+              "eh handler reachable funclet tail: no manual trap");
+        remember("eh handler reachable funclet tail", r.definition);
+    }
+    {
+        std::vector<u8> code;
+        code.insert(code.end(), {0x8B, 0x54, 0x24, 0x08});
+        code.insert(code.end(), {0x8D, 0x42, 0x0C});
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7094u);
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        check(!has_spot(r, Reason::EspRelative),
+              "eh handler stub entry: no EspRelative spot");
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty(),
+              "eh handler stub entry: abort with no manual rows");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                  std::string::npos,
+              "eh handler stub entry: structured abort");
+        check(has_note(r, "seh_handler_reachable"),
+              "eh handler stub entry: seh_handler_reachable note");
+        remember("eh handler stub entry", r.definition);
+    }
+    {
+        const std::vector<u8> code = bytes_of({
+            0x6A, 0x08,
+            0x68, 0x10, 0x20, 0x30, 0x40,
+            0xE8, 0x24, 0x02, 0x0F, 0x00,
+            0x8B, 0x65, 0xE8,
+            0xE8, 0x61, 0x02, 0x0F, 0x00,
+            0xC3,
+        });
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(!has_spot(r, Reason::FrameModified) && r.spots.empty(),
+              "eh reachable mov esp: no FrameModified spot");
+        check(r.status == EmitStatus::EmittedAuto &&
+                  r.incompatible.empty(),
+              "eh reachable mov esp: abort with no manual rows");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                      std::string::npos &&
+                  r.definition.find("0x0040100C") != std::string::npos,
+              "eh reachable mov esp: names the mov esp EA");
+        check(has_note(r, "seh_handler_reachable"),
+              "eh reachable mov esp: seh_handler_reachable note");
+        remember("eh reachable mov esp", r.definition);
+    }
+    {
+        // Unreachable control: the dead funclet tail is still elided.
+        std::vector<u8> code = bytes_of({0x55, 0x89, 0xE5, 0xC9, 0xC3});
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7094u);
+        const EmitResult r =
+            emit_bytes(code, make_facts(BodyFrameKind::StandardEbp), abi);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty(),
+              "eh handler unreachable control: still omitted");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                  std::string::npos,
+              "eh handler unreachable control: no abort emitted");
+    }
+}
+
+// R1/R2 ordering: the alloca16 special case and the structural prologue/
+// epilogue / static alloca-probe marks stay ahead of the EhTarget lookup even
+// when the target is in the EH table.
+void guard_eh_target_exception_ordering() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append_call = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea site = kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t diff = static_cast<std::int64_t>(target) -
+                                  static_cast<std::int64_t>(site + 5);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>(
+                (static_cast<u32>(diff) >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto make_target = [](guest_ea ea, EhTarget target,
+                                std::string_view symbol,
+                                std::string_view eh_class) {
+        EmitEhTarget entry;
+        entry.ea = ea;
+        entry.target = target;
+        entry.symbol = symbol;
+        entry.eh_class = eh_class;
+        return entry;
+    };
+
+    // Dynamic alloca16 special lowering (0x004EEB20) beats AbortTrigger.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004EEB20u, EhTarget::AbortTrigger,
+                                      "__alloca_probe_16", "alloca_probe"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code = {0x55, 0x89, 0xE5, 0x57,
+                                0xB8, 0x40, 0x00, 0x00, 0x00};
+        append_call(code, 0x004EEB20u);
+        code.insert(code.end(),
+                    {0x89, 0xE7, 0x89, 0xF8, 0x5F, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              "eh target ordering: alloca16 stays normal");
+        check(r.definition.find("frame_scope.alloca_16(") !=
+                      std::string::npos &&
+                  r.definition.find("rt::seh_unimplemented") ==
+                      std::string::npos,
+              "eh target ordering: alloca16 beats AbortTrigger");
+        remember("eh target ordering alloca16", r.definition);
+    }
+
+    // Structural prolog3/epilog3 calls stay structural even when both
+    // helpers are in the EH table.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004EFA56u, EhTarget::AbortTrigger,
+                                      "__EH_prolog3", "eh_prolog_helper"));
+        targets.push_back(make_target(0x004EFB2Eu, EhTarget::AbortTrigger,
+                                      "__EH_epilog3", "eh_epilog_helper"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x08, 0xB8, 0x11, 0x22, 0x33, 0x44});
+        append_call(code, 0x004EFA56u);
+        code.insert(code.end(), {0x8B, 0x45, 0xFC, 0x89, 0x45, 0xFC});
+        append_call(code, 0x004EFB2Eu);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              "eh target ordering: prolog3/epilog3 stays structural");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                  std::string::npos,
+              "eh target ordering: structural epilog3 emits no abort");
+        remember("eh target ordering prolog3 epilog3", r.definition);
+    }
+
+    // 0x004EFB42 (not_generated -> Forbidden) is still a structural epilog3
+    // helper: no fatal error, no abort.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004EFB42u, EhTarget::Forbidden,
+                                      "sub_4EFB42", "epilog_fragment"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x08, 0xB8, 0x11, 0x22, 0x33, 0x44});
+        append_call(code, 0x004EFA56u);
+        code.insert(code.end(), {0x8B, 0x45, 0xFC, 0x89, 0x45, 0xFC});
+        append_call(code, 0x004EFB42u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              "eh target ordering: 0x004EFB42 epilog fragment stays structural");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                  std::string::npos,
+              "eh target ordering: no abort for epilog fragment");
+        remember("eh target ordering epilog fragment", r.definition);
+    }
+
+    // Static __alloca_probe (0x004E7480) prologue stays structural.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004E7480u, EhTarget::AbortTrigger,
+                                      "__alloca_probe", "alloca_probe"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code = {0x55, 0x89, 0xE5,
+                                0xB8, 0x20, 0x00, 0x01, 0x00};
+        append_call(code, 0x004E7480u);
+        const std::vector<u8> tail = {
+            0xC6, 0x85, 0xE0, 0xFF, 0xFE, 0xFF, 0x01,
+            0x8B, 0x85, 0xE0, 0xFF, 0xFE, 0xFF,
+            0xC9, 0xC3,
+        };
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              "eh target ordering: static alloca probe stays structural");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                  std::string::npos &&
+                  r.definition.find("manual_trap") == std::string::npos,
+              "eh target ordering: static alloca probe is not aborted");
+        remember("eh target ordering static alloca probe", r.definition);
+    }
+}
+
+// B2 sensitivity: the shared EhTarget predicate (non-structural, non-alloca16)
+// is observable only when the call is the last instruction of a block, because
+// is_noreturn_block_end / analyze_x87_heights then change pending or x87
+// propagation. These synthetic block-end cases fail if the structural
+// exception, the alloca16 exception, or the is_noreturn AbortTrigger branch
+// is removed.
+void guard_eh_noreturn_boundary_sensitivity() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append_branch = [](std::vector<u8>& code, u8 opcode,
+                                  guest_ea target) {
+        const guest_ea site = kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t diff = static_cast<std::int64_t>(target) -
+                                  static_cast<std::int64_t>(site + 5);
+        code.push_back(opcode);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>(
+                (static_cast<u32>(diff) >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto make_target = [](guest_ea ea, EhTarget target,
+                                std::string_view symbol,
+                                std::string_view eh_class) {
+        EmitEhTarget entry;
+        entry.ea = ea;
+        entry.target = target;
+        entry.symbol = symbol;
+        entry.eh_class = eh_class;
+        return entry;
+    };
+
+    // (1) block-end alloca16 call + AbortTrigger + pending push: the alloca16
+    // exception keeps the call non-noreturn, so the dead pending push is
+    // reported (PushCrossBlock at the push EA). Deleting the exception treats
+    // the call as a noreturn terminal and silently clears pending instead.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004EEB20u, EhTarget::AbortTrigger,
+                                      "__alloca_probe_16", "alloca_probe"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code = {0x6A, 0x01};
+        append_branch(code, 0xE8, 0x004EEB20u);
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(has_spot_at(r, kEntry, Reason::PushCrossBlock),
+              "eh noreturn boundary: block-end alloca16 keeps the "
+              "pending-unconsumed spot");
+        check(r.status == EmitStatus::EmittedLocalManual,
+              "eh noreturn boundary: block-end alloca16 pending spot is a "
+              "local manual");
+        check(r.definition.find("frame_scope.alloca_16(") !=
+                      std::string::npos &&
+                  r.definition.find("rt::seh_unimplemented") ==
+                      std::string::npos,
+              "eh noreturn boundary: block-end alloca16 still lowers via "
+              "alloca_16 and is not aborted");
+        remember("eh noreturn boundary alloca16 block end", r.definition);
+    }
+
+    // (2) block-end prologue-helper call (0x004EFA56) + AbortTrigger: the
+    // structural exception keeps it non-noreturn, so the successor block
+    // still inherits x87 height 0 and fld1 lowers natively. Deleting the
+    // structural exception makes the call a noreturn terminal, the successor
+    // loses its height and fld1 becomes a manual spot.
+    {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(0x004EFA56u, EhTarget::AbortTrigger,
+                                      "__EH_prolog3", "eh_prolog_helper"));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x08, 0xB8, 0x11, 0x22, 0x33, 0x44});
+        append_branch(code, 0xE8, 0x004EFA56u);
+        const guest_ea fld1_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(), {0xD9, 0xE8, 0xC3});  // fld1; ret
+        append_branch(code, 0xE9, fld1_ea);  // makes fld1 a block leader
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        check(r.definition.find("fp0 = 1.0;") != std::string::npos,
+              "eh noreturn boundary: block-end structural prolog call is "
+              "not a noreturn terminal (x87 height survives)");
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              "eh noreturn boundary: block-end structural prolog call stays "
+              "auto with no fatal/manual rows");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                      std::string::npos &&
+                  r.definition.find("manual_trap") == std::string::npos,
+              "eh noreturn boundary: block-end structural prolog call emits "
+              "no abort/trap");
+        remember("eh noreturn boundary structural prolog block end",
+                 r.definition);
+    }
+
+    // (2b) block-end epilog structural shapes (call followed by a ret that is
+    // split into its own block): both 0x004EFB2E (AbortTrigger) and
+    // 0x004EFB42 (Forbidden) stay structural, with no fatal/abort.
+    const auto check_epilog_block_end = [&](guest_ea helper_ea,
+                                            EhTarget target,
+                                            std::string_view eh_class,
+                                            const char* label) {
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(helper_ea, target, "eh_epilog",
+                                      eh_class));
+        EmitIndex index;
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code =
+            bytes_of({0x6A, 0x08, 0xB8, 0x11, 0x22, 0x33, 0x44});
+        append_branch(code, 0xE8, 0x004EFA56u);
+        append_branch(code, 0xE8, helper_ea);
+        const guest_ea ret_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.push_back(0xC3);
+        append_branch(code, 0xE9, ret_ea);  // makes ret a block leader
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty() && r.fatal_errors.empty(),
+              std::string("eh noreturn boundary: block-end ") + label +
+                  " stays structural");
+        check(r.definition.find("rt::seh_unimplemented") ==
+                      std::string::npos &&
+                  r.definition.find("manual_trap") == std::string::npos,
+              std::string("eh noreturn boundary: block-end ") + label +
+                  " emits no abort/trap");
+        remember(std::string("eh noreturn boundary epilog block end ") + label,
+                 r.definition);
+    };
+    check_epilog_block_end(0x004EFB2Eu, EhTarget::AbortTrigger,
+                           "eh_epilog_helper", "0x004EFB2E");
+    check_epilog_block_end(0x004EFB42u, EhTarget::Forbidden,
+                           "epilog_fragment", "0x004EFB42");
+
+    // (3) block-end real AbortTrigger call with a fallthrough successor: the
+    // is_noreturn AbortTrigger branch suppresses pending propagation to the
+    // next block, so its ret sees an empty pending stack (no spot). Without
+    // that branch the static pending flow inherits the push and the successor
+    // reports PushCrossBlock at the push EA.
+    {
+        constexpr guest_ea kTrigger = 0x00401100u;
+        BodyAbiResolution trigger_abi = make_abi();
+        std::vector<EmitAbiEntry> abis;
+        abis.push_back(EmitAbiEntry{kTrigger, &trigger_abi, false});
+        std::vector<EmitEhTarget> targets;
+        targets.push_back(make_target(kTrigger, EhTarget::AbortTrigger,
+                                      "__local_unwind2", "cxx_handler"));
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.eh_targets = std::span<const EmitEhTarget>(
+            targets.data(), targets.size());
+        std::vector<u8> code = {0x6A, 0x01};
+        append_branch(code, 0xE8, kTrigger);
+        const guest_ea ret_ea = kEntry + static_cast<guest_ea>(code.size());
+        code.push_back(0xC3);
+        append_branch(code, 0xE9, ret_ea);  // makes ret a block leader
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(r.status == EmitStatus::EmittedAuto && r.spots.empty() &&
+                  r.incompatible.empty(),
+              "eh noreturn boundary: block-end trigger suppresses pending "
+              "propagation to the next block");
+        check(r.definition.find("rt::seh_unimplemented(") !=
+                  std::string::npos,
+              "eh noreturn boundary: block-end trigger emits the abort");
+        check(!has_spot(r, Reason::PushCrossBlock),
+              "eh noreturn boundary: block-end trigger next block has no "
+              "pending-unconsumed spot");
+        remember("eh noreturn boundary trigger block end", r.definition);
+    }
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -20486,6 +21274,11 @@ int main() {
     guard_s2c_r2_driver_support();
     guard_s2c_driver_support();
     guard_host_overrides();
+    guard_eh_runtime_table();
+    guard_eh_trigger_call_abort();
+    guard_eh_handler_reachable_fail_closed();
+    guard_eh_target_exception_ordering();
+    guard_eh_noreturn_boundary_sensitivity();
     guard_iat_jump_lowering();
     guard_indirect_tail_jump_lowering();
     guard_indirect_tail_jump_callsite_inference();

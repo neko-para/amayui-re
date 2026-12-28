@@ -269,6 +269,13 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    (void)mnemonic;\n";
     text += "    (void)reason;\n";
     text += "}\n";
+    // Non-runtime SEH/EH structured-abort placeholder: no-op so the emitted
+    // body stays syntactically valid outside the runtime branch (the runtime
+    // branch defines the [[noreturn]] loud-abort implementation instead).
+    text += "inline void seh_unimplemented(std::uint32_t ea, const char* name) {\n";
+    text += "    (void)ea;\n";
+    text += "    (void)name;\n";
+    text += "}\n";
     // Fixed-ABI dynamic call dispatch stub: Fn is the target function type.
     // Only the non-runtime -fsyntax-only path sees this stub; resolve_fn
     // returns nullptr and is never executed there. The runtime branch maps

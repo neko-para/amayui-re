@@ -128,3 +128,40 @@ HOST	0x004EFA89	crt_eh_runtime	__EH_prolog3_catch
 HOST	0x004EFA56	crt_eh_runtime	__EH_prolog3
 HOST	0x004EFB2E	crt_eh_runtime	__EH_epilog3
 HOST	0x004F1275	crt_eh_runtime	__SEH_epilog4
+HOST	0x004E7007	crt_eh_runtime	_JumpToContinuation(void *,EHRegistrationNode *)
+HOST	0x004E7039	crt_eh_runtime	sub_4E7039
+HOST	0x004E7094	crt_eh_runtime	___CxxFrameHandler3
+HOST	0x004E70CA	crt_eh_runtime	CatchGuardHandler(EHExceptionRecord *,CatchGuardRN *,void *,void *)
+HOST	0x004E70FD	crt_eh_runtime	_CallSETranslator(EHExceptionRecord *,EHRegistrationNode *,void *,void *,_s_FuncInfo const *,int,EHRegistrationNode *)
+HOST	0x004E71D4	crt_eh_runtime	TranslatorGuardHandler(EHExceptionRecord *,TranslatorGuardRN *,void *,void *)
+HOST	0x004E7273	crt_eh_runtime	_GetRangeOfTrysToCheck(_s_FuncInfo const *,int,int,uint *,uint *)
+HOST	0x004E7339	crt_eh_runtime	__FindAndUnlinkFrame
+HOST	0x004E7480	crt_eh_runtime	__alloca_probe
+HOST	0x004EEB20	crt_eh_runtime	__alloca_probe_16
+HOST	0x004EEB36	crt_eh_runtime	__alloca_probe_8
+HOST	0x004EFD38	crt_eh_runtime	___FrameUnwindToState
+HOST	0x004EFEE8	crt_eh_runtime	IsInExceptionSpec(EHExceptionRecord *,_s_ESTypeList const *)
+HOST	0x004EFF5E	crt_eh_runtime	CallUnexpected(_s_ESTypeList const *)
+HOST	0x004F0143	crt_eh_runtime	___BuildCatchObjectHelper
+HOST	0x004F02C2	crt_eh_runtime	___BuildCatchObject
+HOST	0x004F03C2	crt_eh_runtime	FindHandlerForForeignException(EHExceptionRecord *,EHRegistrationNode *,_CONTEXT *,void *,_s_FuncInfo const *,int,int,EHRegistrationNode *)
+HOST	0x004F04C9	crt_eh_runtime	FindHandler(EHExceptionRecord *,EHRegistrationNode *,_CONTEXT *,void *,_s_FuncInfo const *,uchar,int,EHRegistrationNode *)
+HOST	0x004F0F00	crt_eh_runtime	_CallSettingFrame(x,x,x)
+HOST	0x004F1290	crt_eh_runtime	SEH_505240
+HOST	0x004F142E	crt_eh_runtime	__call_reportfault
+HOST	0x004FA18A	crt_eh_runtime	__XcptFilter
+HOST	0x00505BBA	crt_eh_runtime	__except2
+HOST	0x00506016	crt_eh_runtime	_seh_longjmp_unwind4(x)
+HOST	0x00506032	crt_eh_runtime	_EH4_CallFilterFunc(x,x)
+HOST	0x00506049	crt_eh_runtime	_EH4_TransferToHandler(x,x)
+HOST	0x0050607B	crt_eh_runtime	_EH4_LocalUnwind(x,x,x,x)
+HOST	0x005068D0	crt_eh_runtime	__global_unwind2
+HOST	0x005068F0	crt_eh_runtime	__unwind_handler
+HOST	0x005069DC	crt_eh_runtime	__NLG_Notify1
+HOST	0x005069E5	crt_eh_runtime	__NLG_Notify
+HOST	0x00506A04	crt_eh_runtime	__NLG_Call
+HOST	0x00506F87	crt_eh_runtime	__87except
+HOST	0x0050C2BA	crt_eh_runtime	__ExceptionPtr::_CallCopyCtor(void *,void *,uint,_s_CatchableType const * const)
+HOST	0x0050C46C	crt_eh_runtime	__ExceptionPtr::~__ExceptionPtr(void)
+HOST	0x0050C87B	crt_eh_runtime	std::tr1::shared_ptr<__ExceptionPtr>::reset<__ExceptionPtr,void (*)(__ExceptionPtr *),_DebugMallocator<int>>(__ExceptionPtr *,void (*)(__ExceptionPtr *),_DebugMallocator<int>)
+HOST	0x0050CA1F	crt_eh_runtime	__ExceptionPtr::_CopyException(void const *,_s_ThrowInfo const *,bool)

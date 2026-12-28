@@ -214,6 +214,9 @@ if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_executable(age_engine_group_corpus_guard
         tests/group_corpus_guard.cpp
     )
+    target_link_libraries(age_engine_group_corpus_guard PRIVATE
+        age_engine_emit
+    )
     set_target_properties(age_engine_group_corpus_guard PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
@@ -244,7 +247,10 @@ add_test(NAME age-engine-gpr-liveness
 if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_test(NAME age-engine-group-corpus
              COMMAND $<TARGET_FILE:age_engine_group_corpus_guard>
-                     "${AGE_ENGINE_GROUP_TABLE}" "${AGE_ENGINE_GROUP_RANGES}")
+                     "${AGE_ENGINE_GROUP_TABLE}" "${AGE_ENGINE_GROUP_RANGES}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/abi/eh-runtime.tsv"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/abi/host-overrides.tsv"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/abi/manual-overrides.tsv")
 endif()
 
 # ABI-only prototype over the real AGE asset (asset-gated; needs the read-only
@@ -259,6 +265,7 @@ endif()
 # Body C++ emitter (S1a): mechanical per-instruction lowering of a decoded
 # function body. Public API in src/codegen/emit/emit.h.
 add_library(age_engine_emit STATIC
+    src/codegen/emit/eh_runtime.cpp
     src/codegen/emit/emit.cpp
     src/codegen/emit/host_overrides.cpp
     src/codegen/emit/lower.cpp

@@ -17,6 +17,7 @@ const STATUS_ORDER = [
   'emitted_local_manual',
   'manual_function',
   'host_override',
+  'not_generated',
 ];
 
 function usage() {

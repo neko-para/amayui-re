@@ -7,6 +7,7 @@
 //                                  [import-contracts.tsv|-]
 //                                  [shim-manifest.tsv|-]
 //                                  [host-overrides.tsv|-]
+//                                  [eh-runtime.tsv|-]
 //
 // Two passes over the frozen group table:
 //   1) import-thunk classification -> ranges (extent for proc, union with the
@@ -43,6 +44,7 @@
 #include "analysis/thunk_classification.h"
 #include "codegen/decode.h"
 #include "codegen/emit/emit.h"
+#include "codegen/emit/eh_runtime.h"
 #include "codegen/emit/host_overrides.h"
 #include "codegen/function_extent.h"
 #include "codegen/ir.h"
@@ -651,11 +653,18 @@ struct ManualRow {
     std::string detail;
 };
 
+struct NotGeneratedRow {
+    const FunctionInput* input = nullptr;
+    std::string eh_class;
+    std::string note;
+};
+
 void print_usage() {
     std::cerr << "Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir> "
                  "[manual-overrides.tsv|-] [group-ranges.tsv|-] "
                  "[indirect-overrides.tsv|-] [import-contracts.tsv|-] "
-                 "[shim-manifest.tsv|-] [host-overrides.tsv|-]\n"
+                 "[shim-manifest.tsv|-] [host-overrides.tsv|-] "
+                 "[eh-runtime.tsv|-]\n"
               << "  Writes functions_00..15.cpp, functions.hpp, "
                  "guest_dispatch_table.cpp, host_link_anchor.cpp, support.hpp, "
                  "manifest.tsv, manual.tsv, incompatible.tsv and "
@@ -674,7 +683,14 @@ void print_usage() {
               << "  Host overrides TSV: HOST<TAB>ea<TAB>reason<TAB>note; those "
                  "bodies are hand-written (no emitted body) but keep their "
                  "prototype and dispatch-table entry. Requires "
-                 "resolution.generated == true for every listed EA.\n";
+                 "resolution.generated == true for every listed EA.\n"
+              << "  EH runtime TSV: EH<TAB>ea<TAB>class<TAB>disposition<TAB>"
+                 "note (optional exact header line); '-': no EH plan (legacy "
+                 "behavior). host_override entries abort on direct call/"
+                 "tail-jmp; not_generated entries are filtered out of the "
+                 "emitted output and a direct reference is a build error "
+                 "(exit 2). Cross-checked against groups/host-overrides/"
+                 "manual-overrides.\n";
 }
 
 }  // namespace
@@ -698,7 +714,7 @@ int main(int argc, char** argv) {
     }
     argc = static_cast<int>(pos_argv.size());
     argv = pos_argv.data();
-    if (argc < 4 || argc > 10) {
+    if (argc < 4 || argc > 11) {
         print_usage();
         return 2;
     }
@@ -721,6 +737,8 @@ int main(int argc, char** argv) {
     }
     std::string host_override_path = argc >= 10 ? argv[9] : std::string();
     if (host_override_path == "-") host_override_path.clear();
+    std::string eh_runtime_path = argc >= 11 ? argv[10] : std::string();
+    if (eh_runtime_path == "-") eh_runtime_path.clear();
     if (out_dir_text.empty()) {
         std::cerr << "output directory is required\n";
         return 2;
@@ -757,6 +775,16 @@ int main(int argc, char** argv) {
             return 2;
         }
         have_host_overrides = true;
+    }
+
+    EhRuntimePlan eh_runtime_plan;
+    bool have_eh_runtime = false;
+    if (!eh_runtime_path.empty()) {
+        if (!load_eh_runtime_file(eh_runtime_path, &eh_runtime_plan, &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+        have_eh_runtime = true;
     }
 
     GroupSidecar sidecar;
@@ -957,6 +985,19 @@ int main(int argc, char** argv) {
     proc_and_host_entries.erase(
         std::unique(proc_and_host_entries.begin(), proc_and_host_entries.end()),
         proc_and_host_entries.end());
+    if (have_eh_runtime) {
+        EhRuntimeCrossCheck cross;
+        cross.group_eas =
+            std::span<const guest_ea>(all_entries.data(), all_entries.size());
+        cross.host_overrides =
+            have_host_overrides ? &host_overrides : nullptr;
+        cross.manual_overrides = have_overrides ? &overrides : nullptr;
+        std::string eh_error;
+        if (!validate_eh_runtime_plan(eh_runtime_plan, cross, &eh_error)) {
+            std::cerr << "[body-emit-gen] " << eh_error << "\n";
+            return 2;
+        }
+    }
     const auto has_sidecar_entry = [&](guest_ea ea) {
         return have_sidecar &&
                (sidecar.ranges.count(ea) != 0 ||
@@ -966,7 +1007,20 @@ int main(int argc, char** argv) {
     // ---- pass 1: ranges, hull, body ABI scan ----
     std::vector<Prepared> prepared;
     prepared.reserve(inputs.size());
+    std::vector<NotGeneratedRow> not_generated_rows;
     for (const FunctionInput& input : inputs) {
+        if (have_eh_runtime) {
+            const EhRuntimeEntry* eh = eh_runtime_plan.find(input.ea);
+            if (eh != nullptr &&
+                eh->disposition == EhDisposition::NotGenerated) {
+                NotGeneratedRow row;
+                row.input = &input;
+                row.eh_class = eh->eh_class;
+                row.note = eh->note;
+                not_generated_rows.push_back(std::move(row));
+                continue;
+            }
+        }
         Prepared p;
         p.input = input;
         {
@@ -1536,6 +1590,71 @@ int main(int argc, char** argv) {
         std::span<const EmitAbiEntry>(abi_entries.data(), abi_entries.size());
     emit_index.imports = std::span<const EmitImportThunk>(
         import_entries.data(), import_entries.size());
+    std::vector<EmitEhTarget> eh_entries;
+    if (have_eh_runtime) {
+        std::map<guest_ea, std::string_view> input_symbols;
+        for (const FunctionInput& input : inputs) {
+            input_symbols[input.ea] = input.symbol;
+        }
+        eh_entries.reserve(eh_runtime_plan.entries.size());
+        std::size_t forbidden_count = 0;
+        for (const EhRuntimeEntry& eh : eh_runtime_plan.entries) {
+            EmitEhTarget entry;
+            entry.ea = eh.ea;
+            entry.target = eh_target_for_disposition(eh.disposition);
+            const auto symbol_it = input_symbols.find(eh.ea);
+            if (symbol_it == input_symbols.end() ||
+                symbol_it->second.empty()) {
+                std::cerr << "[body-emit-gen] eh runtime EA "
+                          << hex_ea(eh.ea)
+                          << " is missing from the input group table or has "
+                             "an empty symbol\n";
+                return 2;
+            }
+            entry.symbol = symbol_it->second;
+            entry.eh_class = eh.eh_class;
+            if (entry.target == EhTarget::Forbidden) ++forbidden_count;
+            eh_entries.push_back(entry);
+        }
+        std::size_t input_eh_matches = 0;
+        for (const FunctionInput& input : inputs) {
+            if (eh_runtime_plan.find(input.ea) != nullptr) {
+                ++input_eh_matches;
+            }
+        }
+        if (input_eh_matches != eh_runtime_plan.entries.size()) {
+            std::cerr << "[body-emit-gen] eh runtime table has "
+                      << eh_runtime_plan.entries.size()
+                      << " entries but only " << input_eh_matches
+                      << " match the input group table\n";
+            return 2;
+        }
+        if (eh_entries.size() != eh_runtime_plan.entries.size()) {
+            std::cerr << "[body-emit-gen] eh target span size mismatch\n";
+            return 1;
+        }
+        for (std::size_t i = 1; i < eh_entries.size(); ++i) {
+            if (eh_entries[i].ea <= eh_entries[i - 1].ea) {
+                std::cerr << "[body-emit-gen] eh target span is not strictly "
+                             "EA-ascending at "
+                          << hex_ea(eh_entries[i].ea) << "\n";
+                return 1;
+            }
+        }
+        std::size_t plan_forbidden = 0;
+        for (const EhRuntimeEntry& eh : eh_runtime_plan.entries) {
+            if (eh.disposition == EhDisposition::NotGenerated) {
+                ++plan_forbidden;
+            }
+        }
+        if (forbidden_count != plan_forbidden) {
+            std::cerr << "[body-emit-gen] eh target span is missing a "
+                         "not_generated EA\n";
+            return 1;
+        }
+    }
+    emit_index.eh_targets =
+        std::span<const EmitEhTarget>(eh_entries.data(), eh_entries.size());
 
     // ---- prototypes (same signature source as definitions) ----
     std::string prototypes;
@@ -1616,8 +1735,19 @@ int main(int argc, char** argv) {
         }
         return ok;
     };
+    const auto check_fatal_errors = [&]() {
+        bool ok = true;
+        for (const EmitResult& result : results) {
+            for (const std::string& message : result.fatal_errors) {
+                std::cerr << "[body-emit-gen] fatal: " << message << "\n";
+                ok = false;
+            }
+        }
+        return ok;
+    };
 
     run_emit({});
+    if (!check_fatal_errors()) return 2;
     if (!check_override_errors()) return 2;
 
     // S2c/Task5: every override call_ea must name an emitted indirect call or
@@ -1659,6 +1789,7 @@ int main(int argc, char** argv) {
             all_indirect_records);
     if (!conflict_slots.empty()) {
         run_emit(conflict_slots);
+        if (!check_fatal_errors()) return 2;
         if (!check_override_errors()) return 2;
     }
 
@@ -1878,8 +2009,48 @@ int main(int argc, char** argv) {
     std::size_t status_local = 0;
     std::size_t status_whole = 0;
     std::size_t status_host = 0;
+    std::size_t status_not_generated = 0;
     std::map<std::string, std::size_t> primary_reason_counts;
+    const auto append_not_generated_row = [&](const NotGeneratedRow& ng) {
+        const FunctionInput& input = *ng.input;
+        std::string row;
+        row += hex_ea(input.ea);
+        row += '\t'; row += escape_field(input.symbol);
+        row += '\t'; row += escape_field(input.kind);
+        row += '\t'; row += escape_field(input.parent);
+        row += '\t'; row += escape_field(input.owner);
+        row += '\t'; row += emit_status_name(EmitStatus::NotGenerated);
+        row += '\t'; row += escape_field(ng.eh_class);
+        row += '\t'; row += "0";
+        row += '\t'; row += "-";
+        row += '\t'; row += "0";
+        row += '\t'; row += "0";
+        row += '\t'; row += "false";
+        row += '\t'; row += "none";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\t'; row += std::to_string(input.static_insns);
+        row += '\t'; row += "-";
+        row += '\t'; row += escape_field(ng.note);
+        row += '\t'; row += "-";
+        row += '\t'; row += "NA";
+        row += '\t'; row += "NA";
+        row += '\n';
+        manifest += row;
+        ++status_not_generated;
+    };
+    std::size_t next_not_generated = 0;
     for (std::size_t i = 0; i < prepared.size(); ++i) {
+        while (next_not_generated < not_generated_rows.size() &&
+               not_generated_rows[next_not_generated].input->ea <
+                   prepared[i].input.ea) {
+            append_not_generated_row(not_generated_rows[next_not_generated]);
+            ++next_not_generated;
+        }
         const Prepared& p = prepared[i];
         const BodyAbiResolution& resolution = entries[i].resolution;
         const EmitResult& result = results[i];
@@ -2001,6 +2172,10 @@ int main(int argc, char** argv) {
             manual_rows.push_back(std::move(manual));
         }
     }
+    while (next_not_generated < not_generated_rows.size()) {
+        append_not_generated_row(not_generated_rows[next_not_generated]);
+        ++next_not_generated;
+    }
     std::sort(manual_rows.begin(), manual_rows.end(),
               [](const ManualRow& a, const ManualRow& b) {
                   return std::tie(a.func_ea, a.spot_ea, a.reason, a.mnemonic,
@@ -2026,12 +2201,13 @@ int main(int argc, char** argv) {
     }
 
     // ---- self-checks ----
-    if (results.size() != inputs.size()) {
+    if (results.size() != prepared.size() ||
+        prepared.size() + not_generated_rows.size() != inputs.size()) {
         std::cerr << "[body-emit-gen] result count mismatch\n";
         return 1;
     }
-    if (status_auto + status_local + status_whole + status_host !=
-        inputs.size()) {
+    if (status_auto + status_local + status_whole + status_host +
+            status_not_generated != inputs.size()) {
         std::cerr << "[body-emit-gen] status total mismatch\n";
         return 1;
     }
@@ -2454,6 +2630,7 @@ int main(int argc, char** argv) {
     std::cout << "status_emitted_local_manual=" << status_local << "\n";
     std::cout << "status_manual_function=" << status_whole << "\n";
     std::cout << "status_host_override=" << status_host << "\n";
+    std::cout << "status_not_generated=" << status_not_generated << "\n";
     std::cout << "manual_spots_local=" << total_spots << "\n";
     std::cout << "manual_rows=" << manual_rows.size() << "\n";
     std::cout << "output_parts=16\n";

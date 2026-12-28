@@ -6,9 +6,13 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
+
+#include "abi/body_abi.h"
+#include "codegen/emit/eh_runtime.h"
 
 namespace {
 
@@ -55,8 +59,10 @@ int fail(const std::string& message) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "usage: group_corpus_guard <groups.tsv> <group-ranges.tsv>\n";
+    if (argc != 3 && argc != 6) {
+        std::cerr << "usage: group_corpus_guard <groups.tsv> <group-ranges.tsv>"
+                     " [<eh-runtime.tsv> <host-overrides.tsv> "
+                     "<manual-overrides.tsv>]\n";
         return 2;
     }
     std::ifstream groups_in(argv[1]);
@@ -204,6 +210,42 @@ int main(int argc, char** argv) {
     }
     if (!memcpy_found) {
         return fail("_memcpy collapsed owner group is missing");
+    }
+    if (argc == 6) {
+        age::engine::codegen::emit::EhRuntimePlan plan;
+        std::string error;
+        if (!age::engine::codegen::emit::load_eh_runtime_file(
+                argv[3], &plan, &error)) {
+            return fail(error);
+        }
+        age::engine::codegen::emit::HostBodyOverrides hosts;
+        if (!age::engine::codegen::emit::load_host_overrides_file(
+                argv[4], &hosts, &error)) {
+            return fail(error);
+        }
+        age::engine::abi::ManualAbiOverride manual;
+        if (!age::engine::abi::load_manual_overrides_file(
+                argv[5], &manual, &error)) {
+            return fail(error);
+        }
+        std::vector<age::engine::guest_ea> group_eas;
+        group_eas.reserve(groups.size());
+        for (const auto& [ea, row] : groups) {
+            (void)row;
+            group_eas.push_back(ea);
+        }
+        age::engine::codegen::emit::EhRuntimeCrossCheck cross;
+        cross.group_eas = std::span<const age::engine::guest_ea>(group_eas.data(),
+                                                     group_eas.size());
+        cross.host_overrides = &hosts;
+        cross.manual_overrides = &manual;
+        if (!age::engine::codegen::emit::validate_eh_runtime_plan(
+                plan, cross, &error)) {
+            return fail(error);
+        }
+        std::cout << "eh runtime table: " << plan.entries.size()
+                  << " entries cross-checked against groups/host-overrides/"
+                     "manual-overrides\n";
     }
     std::cout << "group corpus guard: " << group_rows << " groups ("
               << proc_rows << " proc + " << collapsed_rows << " collapsed + "

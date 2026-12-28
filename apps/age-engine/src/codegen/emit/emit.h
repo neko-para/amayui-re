@@ -37,6 +37,10 @@ enum class EmitStatus : u8 {
     // dispatch table entry are still generated.
     HostOverride,
     ManualFunction,
+    // The EA is a compiler artifact/fragment listed in abi/eh-runtime.tsv as
+    // `not_generated`: no body, prototype, dispatch entry or part definition
+    // is generated for it.
+    NotGenerated,
 };
 
 const char* emit_status_name(EmitStatus status) noexcept;
@@ -276,10 +280,29 @@ struct EmitImportThunk {
     guest_ea slot_ea = 0;
 };
 
+// abi/eh-runtime.tsv disposition as seen by the emitter.
+// AbortTrigger: direct call / tail-jmp to this EA emits the structured
+//               noreturn `rt::seh_unimplemented` abort (never a guest call).
+// Forbidden:    the EA is not a function; an emitted direct reference is a
+//               build error (EmitResult::fatal_errors).
+enum class EhTarget : u8 { None = 0, AbortTrigger, Forbidden };
+
+struct EmitEhTarget {
+    guest_ea ea = 0;
+    EhTarget target = EhTarget::None;
+    // Diagnostic group symbol / name (from the input group table).
+    std::string_view symbol;
+    // eh-runtime class value (e.g. continuation_thunk).
+    std::string_view eh_class;
+};
+
 // Sorted by EA. Two-pass index: known group ABI + import thunk identity.
 struct EmitIndex {
     std::span<const EmitAbiEntry> abis;
     std::span<const EmitImportThunk> imports;
+    // Sorted by EA; covers every EA in abi/eh-runtime.tsv (including any
+    // filtered not_generated entries that have no ABI entry).
+    std::span<const EmitEhTarget> eh_targets;
 };
 
 struct EmitInput {
@@ -356,6 +379,9 @@ struct EmitResult {
     std::vector<IndirectCallRecord> indirect_jumps;
     // S2c: invalid override definitions (driver must fail closed).
     std::vector<std::string> override_errors;
+    // EH runtime guard: an emitted direct call / tail-jmp to a `not_generated`
+    // EA. The driver fails closed (exit 2); never emitted as a guest call.
+    std::vector<std::string> fatal_errors;
     // Manifest notes (no_ret, fallthrough_return, ret_imm_conflict, ...).
     std::vector<std::string> notes;
     // S2c-r2: the finite target worklist hit its defensive bound; resolvable

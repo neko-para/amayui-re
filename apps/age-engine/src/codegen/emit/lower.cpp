@@ -2483,6 +2483,9 @@ private:
     bool frame_check(Reason* reason, std::string* detail);
     void analyze_esp_slot_addrs();
     bool is_unreachable_frame_reset(std::size_t index) const;
+    // Same exact `mov esp, [ebp-d]` shape in a block forward-reachable from the
+    // entry (an SEH handler frame reset on a live path -> structured abort).
+    bool is_reachable_frame_reset(std::size_t index) const;
     bool check_instruction(std::size_t index);
     bool check_mmx_instruction(std::size_t index);
     void compute_frame_depth();
@@ -2566,6 +2569,9 @@ private:
     std::size_t next_contiguous(std::size_t index) const;
     std::size_t block_of_insn(std::size_t index) const;
     bool is_cxx_frame_handler3_funclet_tail(std::size_t index) const;
+    // The same exact `mov eax, imm32(state, 4-aligned); jmp ___CxxFrameHandler3`
+    // shape without the "block must be unreachable" precondition.
+    bool is_cxx_frame_handler3_funclet_tail_shape(std::size_t index) const;
     bool is_seh_handler_stub_establisher_frame_load(std::size_t index) const;
     std::size_t fallthrough_block(std::size_t block_index) const;
     std::size_t block_for_start(guest_ea ea) const;
@@ -2783,7 +2789,20 @@ private:
                           const std::string& mnemonic, Reason reason) const;
     void emit_push_snapshot(std::size_t index, const std::string& value,
                             std::string& code);
-    void emit_direct_call(std::size_t index, std::string& code);
+    // EH runtime table lookup (sorted span). Null / None when the index is
+    // null, the EA is absent, or the site is structural / the alloca16
+    // special case (both remain exempt from the trigger rule).
+    const EmitEhTarget* find_eh_target(guest_ea ea) const;
+    EhTarget eh_target_for(guest_ea ea) const;
+    const EmitEhTarget* eh_target_for_site(std::size_t index) const;
+    void emit_eh_unimplemented(std::string& code, guest_ea target_ea,
+                               std::string_view name) const;
+    void record_eh_forbidden(std::size_t site_index,
+                             const EmitEhTarget& target,
+                             std::string_view form);
+    // Returns true when the call site terminated the block with a structured
+    // EH abort (or a forbidden-target fatal error).
+    bool emit_direct_call(std::size_t index, std::string& code);
     bool try_inline_intra_function_call(std::size_t call_index,
                                          guest_ea target, std::string& code);
     void emit_tail_call(std::size_t index, const TargetInfo& target,
@@ -4126,7 +4145,8 @@ std::size_t Lowerer::block_of_insn(std::size_t index) const {
 // tail-call gate (which turns every funclet into an incompatible call). Only
 // the exact MSVC shape in an unreachable block is recognized; everything else
 // stays on the fail-closed tail-call path.
-bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
+bool Lowerer::is_cxx_frame_handler3_funclet_tail_shape(
+    std::size_t index) const {
     if (index >= insns_.size()) return false;
     const DecodedInsn& insn = insns_[index];
     if (insn.op != Op::Jmp || insn.branch != BranchKind::Direct ||
@@ -4137,7 +4157,7 @@ bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
     }
     if (block_for_start(*insn.branch_target) != kNpos) return false;
     const std::size_t block = block_of_insn(index);
-    if (block == kNpos || blocks_[block].reachable) return false;
+    if (block == kNpos) return false;
     if (!pending_.empty()) return false;
     if (index == 0) return false;
     const DecodedInsn& prev = insns_[index - 1];
@@ -4161,6 +4181,12 @@ bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
         return false;
     }
     return true;
+}
+
+bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
+    if (!is_cxx_frame_handler3_funclet_tail_shape(index)) return false;
+    const std::size_t block = block_of_insn(index);
+    return block != kNpos && !blocks_[block].reachable;
 }
 
 // The entry of an unreachable MSVC C++ EH funclet reads the establisher frame
@@ -7853,6 +7879,66 @@ bool Lowerer::is_unreachable_frame_reset(std::size_t index) const {
     return !reachable[block];
 }
 
+bool Lowerer::is_reachable_frame_reset(std::size_t index) const {
+    if (index >= insns_.size() ||
+        !is_mov_esp_from_ebp_disp(insns_[index])) {
+        return false;
+    }
+    const std::size_t block = block_of_insn(index);
+    return block != kNpos && block < blocks_.size() &&
+           blocks_[block].reachable;
+}
+
+const EmitEhTarget* Lowerer::find_eh_target(guest_ea ea) const {
+    if (in_.index == nullptr) return nullptr;
+    const auto& targets = in_.index->eh_targets;
+    const auto it = std::lower_bound(
+        targets.begin(), targets.end(), ea,
+        [](const EmitEhTarget& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == targets.end() || it->ea != ea) return nullptr;
+    return &*it;
+}
+
+EhTarget Lowerer::eh_target_for(guest_ea ea) const {
+    const EmitEhTarget* entry = find_eh_target(ea);
+    return entry == nullptr ? EhTarget::None : entry->target;
+}
+
+const EmitEhTarget* Lowerer::eh_target_for_site(std::size_t index) const {
+    if (index >= insns_.size()) return nullptr;
+    if (states_[index].structural) return nullptr;
+    const DecodedInsn& insn = insns_[index];
+    if ((insn.op != Op::Call && insn.op != Op::Jmp) ||
+        insn.branch != BranchKind::Direct || !insn.branch_target) {
+        return nullptr;
+    }
+    const guest_ea target = *insn.branch_target;
+    if (target == kAllocaProbe16Ea) return nullptr;
+    return find_eh_target(target);
+}
+
+void Lowerer::emit_eh_unimplemented(std::string& code, guest_ea target_ea,
+                                    std::string_view name) const {
+    code += kIndent + "rt::seh_unimplemented(" + hex_ea(target_ea) + ", " +
+            cpp_string_literal(comment_safe(
+                name.empty() ? std::string("?") : std::string(name))) +
+            ");\n";
+    emit_return_value(code, true);
+}
+
+void Lowerer::record_eh_forbidden(std::size_t site_index,
+                                  const EmitEhTarget& target,
+                                  std::string_view form) {
+    const DecodedInsn& insn = insns_[site_index];
+    result_.fatal_errors.push_back(
+        "source=" + hex_ea(in_.entry_ea) + " site=" + hex_ea(insn.ea) +
+        " target=" + hex_ea(target.ea) + " class=" +
+        std::string(target.eh_class) + " form=" + std::string(form) +
+        " forbidden EH target (not_generated)");
+}
+
 void Lowerer::analyze_esp_slot_addrs() {
     esp_slot_allocs_.clear();
     esp_slot_by_sub_.clear();
@@ -11004,6 +11090,10 @@ bool Lowerer::is_noreturn_direct_call(std::size_t index) const {
         return false;
     }
     const guest_ea target = *insn.branch_target;
+    if (const EmitEhTarget* eh = eh_target_for_site(index);
+        eh != nullptr && eh->target == EhTarget::AbortTrigger) {
+        return true;
+    }
     if (is_known_noreturn_address(target)) return true;
     if (in_.index == nullptr) return false;
     const auto& imports = in_.index->imports;
@@ -20433,7 +20523,13 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
                 falls_through = false;
             } else if (insn.op == Op::Call) {
                 const std::size_t spots_before = result_.spots.size();
-                emit_direct_call(i, inline_code);
+                if (emit_direct_call(i, inline_code)) {
+                    // Structured EH abort inside the inlined local helper: the
+                    // abort is part of the expansion (not a reason to roll it
+                    // back). It is noreturn, so the rest of this block is
+                    // unreachable; stop lowering this segment.
+                    break;
+                }
                 if (result_.spots.size() != spots_before) {
                     emitted_ok = false;
                     break;
@@ -20477,7 +20573,7 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
     return true;
 }
 
-void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
+bool Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
     if (target_ea == kAllocaProbe16Ea) {
@@ -20489,11 +20585,23 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         code += kIndent + "dyn_esp = frame_scope.alloca_16(" +
                 (eax_val.ok ? eax_val.expr : std::string("rt::eax()")) +
                 ");\n";
-        return;
+        return false;
     }
     if (target_ea != 0 &&
         try_inline_intra_function_call(index, target_ea, code)) {
-        return;
+        return false;
+    }
+    if (const EmitEhTarget* eh = eh_target_for_site(index)) {
+        if (eh->target == EhTarget::AbortTrigger) {
+            emit_eh_unimplemented(code, eh->ea, eh->symbol);
+            pending_.clear();
+            return true;
+        }
+        if (eh->target == EhTarget::Forbidden) {
+            record_eh_forbidden(index, *eh, "direct_call");
+            pending_.clear();
+            return true;
+        }
     }
     const CallGate gate = evaluate_call_gate(
         index, target_ea, pending_.size(), pending_entry_all_32(pending_),
@@ -20557,7 +20665,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 use.is_cdecl_varargs = varargs;
                 result_.imports.push_back(use);
                 pending_.clear();
-                return;
+                return false;
             }
             const Reason reason = Reason::CalleeAbiUnsupported;
             IncompatibleCall record;
@@ -20570,7 +20678,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             record.detail = detail;
             result_.incompatible.push_back(record);
             handle_manual_call(index, reason, detail, code, false);
-            return;
+            return false;
         }
         bool ready = true;
         for (const PendingEntry& entry : pending_) {
@@ -20591,7 +20699,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             use.arity = arity;
             result_.imports.push_back(use);
             pending_.clear();
-            return;
+            return false;
         }
         const Reason reason = ready ? Reason::CalleeAbiUnsupported
                                     : Reason::CalleeAbiUnsupported;
@@ -20608,7 +20716,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         record.detail = detail;
         result_.incompatible.push_back(record);
         handle_manual_call(index, reason, detail, code, false);
-        return;
+        return false;
     }
     if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
         std::string va_setup;
@@ -20636,7 +20744,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             record.detail = detail;
             result_.incompatible.push_back(record);
             handle_manual_call(index, Reason::FpOrVector, detail, code, false);
-            return;
+            return false;
         }
         if (ready) {
             std::string arg_text;
@@ -20685,7 +20793,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     result_.incompatible.push_back(record);
                     handle_manual_call(index, Reason::FpOrVector, detail, code,
                                        false);
-                    return;
+                    return false;
                 }
                 const int result_slot =
                     cur_x87_depth_ - static_cast<int>(st0_in);
@@ -20713,7 +20821,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     pop_non_save_pending(pending_);
                 }
             }
-            return;
+            return false;
         }
         const Reason reason = Reason::CalleeAbiUnsupported;
         const std::string detail =
@@ -20728,7 +20836,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         record.detail = detail;
         result_.incompatible.push_back(record);
         handle_manual_call(index, reason, detail, code, false);
-        return;
+        return false;
     }
     record_gate_diagnostics(gate.target, insn.ea, insn.length,
                             insn.mnemonic, code);
@@ -20742,6 +20850,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     record.detail = gate.detail;
     result_.incompatible.push_back(record);
     handle_manual_call(index, gate.reason, gate.detail, code, false);
+    return false;
 }
 
 void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
@@ -21643,6 +21752,18 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             code += kIndent + "goto " + label_for(blocks_[target].start) +
                     ";\n";
             return;
+        }
+        if (const EmitEhTarget* eh = eh_target_for_site(index)) {
+            if (eh->target == EhTarget::AbortTrigger) {
+                emit_eh_unimplemented(code, eh->ea, eh->symbol);
+                pending_.clear();
+                return;
+            }
+            if (eh->target == EhTarget::Forbidden) {
+                record_eh_forbidden(index, *eh, "tail_jmp");
+                pending_.clear();
+                return;
+            }
         }
         if (is_cxx_frame_handler3_funclet_tail(index)) {
             code += kIndent + "rt::manual_trap(" + hex_u32(in_.entry_ea) +
@@ -23445,7 +23566,20 @@ void Lowerer::emit_body(std::string* body) {
         }
         std::string block_text;
         bool terminated = false;
-        for (std::size_t i = block.begin; i < block.end; ++i) {
+        // Reachable MSVC C++ EH funclet tail (same exact shape as the dead
+        // block predicate, without the "block must be unreachable" guard):
+        // emit the structured abort for the whole block before lowering any
+        // of its instructions, so a handler-stub entry load never becomes an
+        // EspRelative manual spot.
+        if (block.end > block.begin &&
+            is_cxx_frame_handler3_funclet_tail_shape(block.end - 1)) {
+            emit_eh_unimplemented(block_text, kCxxFrameHandler3Ea,
+                                  "___CxxFrameHandler3");
+            result_.notes.push_back("seh_handler_reachable");
+            pending_.clear();
+            terminated = true;
+        }
+        for (std::size_t i = block.begin; i < block.end && !terminated; ++i) {
             const DecodedInsn& insn = insns_[i];
             cur_x87_depth_ = x87_depth_before_[i];
             if (states_[i].structural) {
@@ -23489,6 +23623,18 @@ void Lowerer::emit_body(std::string* body) {
             if (states_[i].structural_noop) {
                 continue;
             }
+            // A reachable `mov esp, [ebp-d]` (SEH handler frame restore on a
+            // live path) is upgraded from the FrameModified manual spot to a
+            // structured abort. `is_unreachable_frame_reset` keeps its
+            // unreachable-only semantics.
+            if (is_reachable_frame_reset(i)) {
+                emit_eh_unimplemented(block_text, insn.ea,
+                                      "seh_handler_reachable");
+                result_.notes.push_back("seh_handler_reachable");
+                pending_.clear();
+                terminated = true;
+                break;
+            }
             if (insn.op == Op::Jmp || insn.op == Op::Jcc ||
                 insn.op == Op::Ret || insn.op == Op::Int3) {
                 handle_control(b, i, block_text);
@@ -23512,7 +23658,10 @@ void Lowerer::emit_body(std::string* body) {
             }
             if (insn.op == Op::Call) {
                 if (insn.branch == BranchKind::Direct) {
-                    emit_direct_call(i, block_text);
+                    if (emit_direct_call(i, block_text)) {
+                        terminated = true;
+                        break;
+                    }
                 } else {
                     emit_indirect_call(i, block_text);
                 }
@@ -24039,6 +24188,11 @@ EmitResult Lowerer::run() {
     }
     if (!in_.extent_complete) result.notes.push_back("extent_incomplete");
     if (note_fallthrough_) result.notes.push_back("fallthrough_return");
+    // Lowering-side notes (e.g. seh_handler_reachable) live in result_ and
+    // must be merged into the final EmitResult before the sort/dedup.
+    for (const std::string& note : result_.notes) {
+        result.notes.push_back(note);
+    }
     std::sort(result.notes.begin(), result.notes.end());
     result.notes.erase(std::unique(result.notes.begin(), result.notes.end()),
                        result.notes.end());
@@ -24111,6 +24265,7 @@ EmitResult Lowerer::run() {
     result.indirect = std::move(result_.indirect);
     result.indirect_jumps = std::move(result_.indirect_jumps);
     result.override_errors = std::move(result_.override_errors);
+    result.fatal_errors = std::move(result_.fatal_errors);
     result.target_worklist_failed = target_worklist_failed_;
     return result;
 }

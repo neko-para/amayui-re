@@ -1,0 +1,53 @@
+EH	ea	class	disposition	note
+EH	0x00505AF0	seh_misc	host_override	existing HOST crt_eh_runtime (P0); SEH filter helper; 0 manual rows, 73 static insns, kind=collapsed
+EH	0x004F1230	seh_prolog_helper	host_override	existing HOST crt_eh_runtime (P0); lower.cpp kSehProlog4HelperEa: push imm; push imm32; call this EA prolog shape; 0 rows
+EH	0x00505F40	seh_unwind_helper	host_override	existing HOST crt_eh_runtime (P0); target of __local_unwind call sites 0x506026/0x506086; 0 rows
+EH	0x004EFAF5	eh_prolog_helper	host_override	existing HOST crt_eh_runtime (P0); in lower.cpp kEhProlog3HelperEas: push imm; mov eax,imm32; call helper; 0 rows
+EH	0x00506935	seh_unwind_helper	host_override	existing HOST crt_eh_runtime (P0); __unwind_handler call 0x50691C targets this EA; 0 rows
+EH	0x004EFABF	eh_prolog_helper	host_override	existing HOST crt_eh_runtime (P0); in lower.cpp kEhProlog3HelperEas: push imm; mov eax,imm32; call helper; 0 rows
+EH	0x004EFA89	eh_prolog_helper	host_override	existing HOST crt_eh_runtime (P0); in lower.cpp kEhProlog3HelperEas: push imm; mov eax,imm32; call helper; 0 rows
+EH	0x004EFA56	eh_prolog_helper	host_override	existing HOST crt_eh_runtime (P0); in lower.cpp kEhProlog3HelperEas: push imm; mov eax,imm32; call helper; 0 rows
+EH	0x004EFB2E	eh_epilog_helper	host_override	existing HOST crt_eh_runtime (P0); lower.cpp kEhEpilog3HelperEa; call followed by ret is structural; 2 current generated callers
+EH	0x004F1275	seh_epilog_helper	host_override	existing HOST crt_eh_runtime (P0); lower.cpp kSehEpilog4HelperEa; call+ret structural tail; 0 rows
+EH	0x005068F0	seh_unwind_helper	host_override	11 rows; calls __local_unwind2 at 0x50691C and jz to _uh_return 0x506934; cleanup=Unknown; SEH unwind path
+EH	0x004F142E	seh_misc	host_override	10 rows; 6 form_unsupported mov(m_ebp16,seg) at 0x4F14AA-0x4F14CD plus pushfd/pop/frame_slot; fault-report path
+EH	0x004E7480	alloca_probe	host_override	6 rows; lower.cpp kAllocaProbeEa; entry push/lea [esp]/mov esp dynamic-probe shape
+EH	0x004EEB20	alloca_probe	host_override	2 rows; lower.cpp kAllocaProbe16Ea; tail-jmp 0x004E7480 at 0x4EEB31 callee_abi_unsupported
+EH	0x004EEB36	alloca_probe	host_override	2 rows; lower.cpp kAllocaProbe8Ea; tail-jmp 0x004E7480 at 0x4EEB47 callee_abi_unsupported
+EH	0x005069DC	eh_unwind_helper	host_override	3 rows; 4 insns; tail-jmp 0x005069F0 inside __NLG_Notify RANGE (unknown_target); NLG non-local-goto helper
+EH	0x005069E5	eh_unwind_helper	host_override	1 row frame_register_read; 16 insns; NLG helper whose RANGE contains 0x005069F0
+EH	0x00506A04	eh_unwind_helper	host_override	1 row indirect_target_ambiguous; 2 insns; call(r32) target inherited from entry; NLG call helper
+EH	0x004F1290	seh_misc	host_override	10 rows at 0x4F13C0/0x4F1415 calls to _EH4_LocalUnwind (callee_abi_unsupported + pushes); SEH handler body 131 insns
+EH	0x00506016	seh_unwind_helper	host_override	9 rows; call 0x00505F40 __local_unwind4 at 0x506026; longjmp unwind helper; 10 insns
+EH	0x0050607B	eh_unwind_helper	host_override	9 rows; call 0x00505F40 __local_unwind4 at 0x506086; EH4 local-unwind helper; 9 insns
+EH	0x00505BBA	seh_misc	host_override	2 rows pop_without_push; SEH filter helper paired with __except1; 78 insns
+EH	0x004E7094	cxx_handler	host_override	1 row cld op_unsupported at 0x4E709D; lower.cpp kCxxFrameHandler3Ea; mov eax,state; jmp 0x004E7094 funclet tail target
+EH	0x004E70CA	cxx_handler	host_override	1 row op_unsupported; 22 insns; CatchGuardHandler with EHExceptionRecord* args (C++ EH handler chain)
+EH	0x004E70FD	cxx_handler	host_override	0 rows now (was 1 manual row); 66 insns; 7-arg EHExceptionRecord/RegistrationNode/_FuncInfo handler signature; 2 generated callers
+EH	0x004E71D4	cxx_handler	host_override	4 rows frame_modified x2 + op_unsupported + indirect_jump; 60 insns; TranslatorGuardHandler with EHExceptionRecord* args
+EH	0x004E7273	cxx_handler	host_override	2 rows callee_abi_unsupported; 50 insns; _GetRangeOfTrysToCheck walks _s_FuncInfo try ranges
+EH	0x004EFD38	eh_unwind_helper	host_override	2 rows callee_abi_unsupported; 63 insns; ___FrameUnwindToState state-unwind loop
+EH	0x004EFEE8	cxx_handler	host_override	1 row callee_abi_unsupported; 49 insns; exception-spec test (EHExceptionRecord*, _s_ESTypeList*)
+EH	0x004EFF5E	cxx_handler	host_override	1 row callee_abi_unsupported; 22 insns; CallUnexpected(_s_ESTypeList*); its RANGE ends at 0x004EFF86
+EH	0x004F0143	cxx_handler	host_override	1 row callee_abi_unsupported; 146 insns; catch-object build helper
+EH	0x004F02C2	cxx_handler	host_override	7 rows push_cross_block; 55 insns; catch-object builder
+EH	0x004F03C2	cxx_handler	host_override	1 row callee_abi_unsupported; 92 insns; foreign-exception handler search
+EH	0x004F04C9	cxx_handler	host_override	4 rows callee_abi_unsupported; 269 insns; FindHandler search
+EH	0x004F0F00	eh_unwind_helper	host_override	5 rows frame_modified x3 + pop + push_cross_block; 34 insns; _CallSettingFrame calls handler funclet with registration node
+EH	0x004E7007	eh_unwind_helper	host_override	3 rows frame_modified x2 + indirect_jump; 16 insns; _JumpToContinuation; RANGE 0x004E7007-0x004E7034
+EH	0x004E7339	eh_unwind_helper	host_override	1 row callee_abi_unsupported; 29 insns; __FindAndUnlinkFrame registration-node unlink
+EH	0x0050C2BA	exception_ptr	host_override	7 rows push_cross_block; 49 insns; __ExceptionPtr copy-ctor dispatch with _s_CatchableType* arg
+EH	0x0050C46C	exception_ptr	host_override	4 rows push_cross_block x3 + pop; 35 insns; __ExceptionPtr destructor
+EH	0x0050CA1F	exception_ptr	host_override	1 row frame_register_read; 135 insns; __ExceptionPtr::_CopyException(_s_ThrowInfo*,bool)
+EH	0x0050C87B	exception_ptr	host_override	1 row frame_register_read; 25 insns; shared_ptr<__ExceptionPtr>::reset with deleter
+EH	0x004137D1	continuation_thunk	not_generated	proc static_insns=1 decoded=13; entry jmp 0x4138C8; group-ranges INSN 00412290 004138C8 owns target (not a group entry); 0 generated callers
+EH	0x004FA18A	seh_misc	host_override	8 rows; 107 insns; __XcptFilter unhandled-exception top filter
+EH	0x005068D0	seh_unwind_helper	host_override	7 rows; 18 insns; call 0x5068E3 -> j_RtlUnwind; 5 pending args vs stdcall 4 call_args_mismatch
+EH	0x00506F87	seh_misc	host_override	3 rows frame_slot_unknown; 109 insns; x87 exception filter helper
+EH	0x00506032	eh_unwind_helper	host_override	1 row frame_modified; 16 insns; EH4 filter-call helper (ecx+edx args)
+EH	0x00506049	eh_unwind_helper	host_override	1 row frame_modified; 11 insns; EH4 transfer-to-handler helper
+EH	0x004EFB42	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-10]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3GsEa; 0 generated callers
+EH	0x004EFB51	epilog_fragment	not_generated	proc 4 insns: mov ecx,[ebp-14]; xor ecx,ebp; call 0x4E73EB; jmp 0x4EFB2E; lower.cpp kEhEpilog3CatchGsEa; 0 generated callers
+EH	0x004E7034	label_chunk	not_generated	label 3 insns pop ebx; leave; retn 8; RANGE _JumpToContinuation 0x4E7007..0x4E7034 ends here; 0 generated callers
+EH	0x004E7039	continuation_stub	host_override	collapsed 4 insns pop/pop/xchg esp,reg/jmp reg; RANGE 0x4E7039..0x4E7040; 6 generated call sites; design continuation_stub
+EH	0x004EFF86	label_chunk	not_generated	label 2 insns or [ebp-4],-1; call terminate; RANGE CallUnexpected 0x4EFF5E..0x4EFF86 ends here; .lst COLLAPSED CHUNK OF FUNCTION CallUnexpected; 0 generated callers
