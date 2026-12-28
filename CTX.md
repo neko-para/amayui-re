@@ -1,7 +1,7 @@
 # CTX — 交接快照（2026-12-28 晚 · main）
 
 > 本文件仅记录当前交接状态；真源仍是 git、`docs/` 与源码。
-> 代码基线：`6a3d4089`（`feat(age-engine): switch body extent fence to entries-v2`）；当前 HEAD `51645d4f`（本次 CTX 更新），未 push。
+> 代码基线：`6a3d4089`（`feat(age-engine): switch body extent fence to entries-v2`）；CTX 最新提交（本文件所在 commit）见 `git log`，未 push。
 > 工作树干净；`apps/age-engine/generated/` 已按当前 HEAD 重生成。
 > 当前主线：**入口/归属 + SEH 联合模型重构**（用户要求暂停其它修复，先解决入口识别）。
 > **2026-12-28 22:27 用户指令：停止现有任务。** 无活动 subagent / 后台任务；goal 为 paused / disarmed；不再自动续轮，恢复须用户显式指示。
