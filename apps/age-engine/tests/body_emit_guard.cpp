@@ -18302,6 +18302,186 @@ void guard_pending_esp_alias_and_reserve() {
     }
 }
 
+// 37b2) Rule C1 local_push window accounting.
+//   T1 (A1): a structural `sub esp,8` classified as a 2-slot Reserve counts
+//            as local pushes for the consecutive-indirect-call window.
+//   T2 (A2): inherited pending from exactly one reachable predecessor counts
+//            when every origin is a Push/EspSlot in that predecessor and no
+//            Op::Call sits between an origin and the block end.
+//   Negative: a two-predecessor join, a call after the origin, and a
+//            pending_lost join stay fail-closed.
+void guard_c1_reserve_window() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+
+    // T1: mov eax,[ebx]; push 0x11; sub esp,8; fld1; fld1;
+    //     fstp qword [esp]; push 0x22; call eax; mov eax,[ebx]; call eax; ret
+    {
+        const std::vector<u8> code = bytes_of(
+            {0x8B, 0x03,              // mov eax, [ebx]
+             0x6A, 0x11,              // push 0x11
+             0x83, 0xEC, 0x08,        // sub esp, 8  -> Reserve 2
+             0xD9, 0xE8, 0xD9, 0xE8,  // fld1; fld1
+             0xDD, 0x1C, 0x24,        // fstp qword ptr [esp]
+             0x6A, 0x22,              // push 0x22
+             0xFF, 0xD0,              // call eax (#A)
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#B)
+             0xC3});                  // ret
+        const EmitResult r = emit_bytes(code, frameless, caller);
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].stack_args == 4 &&
+                  r.indirect[1].status == IndirectStatus::AutoInferred &&
+                  r.indirect[1].stack_args == 0,
+              "c1 reserve window T1: #A auto stack_args=4, #B auto 0");
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].note.find(
+                      "pending window exceeds local pushes") ==
+                      std::string::npos &&
+                  r.definition.find("pr_00401004_") != std::string::npos,
+              "c1 reserve window T1: no exceeds note, reserve slots declared");
+        remember("c1 reserve window T1", r.definition);
+    }
+
+    // T2 positive: the single reachable predecessor establishes pending=3
+    // (one push + an aligned 2-slot EspSlot `sub esp,8`) and jz to L1.
+    // L1 has one local push and the consecutive indirect call pair:
+    // arg_window=4, local_push=1, fresh_inherited=3 -> #A auto stack_args=4.
+    const auto std_facts = make_facts(BodyFrameKind::StandardEbp);
+    {
+        BodyAbiResolution c = make_abi();
+        c.ecx = true;
+        const std::vector<u8> code = bytes_of(
+            {0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 9
+             0xC9, 0xC3,              // leave; ret (fallthrough)
+             0x6A, 0x11,              // L0: push 0x11
+             0x83, 0xEC, 0x08,        // sub esp, 8 (EspSlot 2)
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 20
+             0xC9, 0xC3,              // leave; ret (fallthrough)
+             0x6A, 0x22,              // L1: push 0x22
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#A)
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#B)
+             0xC9, 0xC3});            // leave; ret
+        const EmitResult r = emit_bytes(code, std_facts, c);
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].stack_args == 4 &&
+                  r.indirect[1].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].note.find(
+                      "pending window exceeds local pushes") ==
+                      std::string::npos,
+              "c1 reserve window T2 fresh inherited: #A auto stack_args=4");
+        remember("c1 reserve window T2 fresh inherited", r.definition);
+    }
+
+    // N-join: the same pending is established before a 2-predecessor join
+    // (jz target and jmp fallthrough agree exactly). 2 preds -> no credit.
+    {
+        BodyAbiResolution c = make_abi();
+        c.ecx = true;
+        const std::vector<u8> code = bytes_of(
+            {0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 9
+             0xC9, 0xC3,              // leave; ret (fallthrough)
+             0x6A, 0x11,              // L0: push 0x11
+             0x83, 0xEC, 0x08,        // sub esp, 8 (EspSlot 2)
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 20
+             0xEB, 0x00,              // jmp +0 -> offset 20
+             0x6A, 0x22,              // L1: push 0x22
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#A)
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#B)
+             0xC9, 0xC3});            // leave; ret
+        const EmitResult r = emit_bytes(code, std_facts, c);
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].note.find(
+                      "pending window exceeds local pushes") !=
+                      std::string::npos,
+              "c1 reserve window N-join: 2 preds still manual (exceeds)");
+        remember("c1 reserve window N-join", r.definition);
+    }
+
+    // N-call-after-origin: single predecessor, but a live direct 0-stack
+    // callee (KeepAll) sits between the origins and the block end -> no
+    // fresh credit (this abstracts the 4B5550 EspSlot-above-call shape).
+    {
+        BodyAbiResolution c = make_abi();
+        c.ecx = true;
+        constexpr guest_ea kZeroCallee = 0x00401200u;
+        BodyAbiResolution zero_callee = make_abi();
+        zero_callee.cleanup = CleanupOwner::Callee;
+        zero_callee.ret_imm_bytes = 0;
+        zero_callee.ret_imm_unique = true;
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{kZeroCallee, &zero_callee, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const std::vector<u8> code = bytes_of(
+            {0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 9
+             0xC9, 0xC3,              // leave; ret (fallthrough)
+             0x6A, 0x11,              // L0: push 0x11
+             0x83, 0xEC, 0x08,        // sub esp, 8 (EspSlot 2)
+             0xE8, 0xED, 0x01, 0x00, 0x00,  // call 0x00401200 (offset 14)
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 25
+             0xC9, 0xC3,              // leave; ret (fallthrough)
+             0x6A, 0x22,              // L1: push 0x22
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#A)
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#B)
+             0xC9, 0xC3});            // leave; ret
+        const EmitResult r = emit_bytes(code, std_facts, c, &idx);
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].note.find(
+                      "pending window exceeds local pushes") !=
+                      std::string::npos,
+              "c1 reserve window N-call-after-origin: still manual (exceeds)");
+        remember("c1 reserve window N-call-after-origin", r.definition);
+    }
+
+    // N-pending-lost: conflicting predecessor pending clears the join's
+    // pending and keeps the block-entry pending_lost taint.
+    {
+        BodyAbiResolution c = make_abi();
+        c.ecx = true;
+        const std::vector<u8> code = bytes_of(
+            {0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+             0x85, 0xC9,              // test ecx, ecx
+             0x74, 0x02,              // jz +2 -> offset 9
+             0xEB, 0x04,              // jmp +4 -> offset 13 (empty pending)
+             0x6A, 0x11,              // L0: push 0x11
+             0x6A, 0x22,              // push 0x22
+             0x6A, 0x33,              // L1: push 0x33
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#A)
+             0x8B, 0x03,              // mov eax, [ebx]
+             0xFF, 0xD0,              // call eax (#B)
+             0xC9, 0xC3});            // leave; ret
+        const EmitResult r = emit_bytes(code, std_facts, c);
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::ManualAmbiguous &&
+                  r.indirect[0].note.find("pending lost after join") !=
+                      std::string::npos,
+              "c1 reserve window N-pending-lost: join still reports lost");
+        remember("c1 reserve window N-pending-lost", r.definition);
+    }
+}
+
 // 37c) A confirmed aligned 64-bit stack parameter consumes two dword slots.
 // The caller's two adjacent 32-bit pending pushes are merged into the
 // uint64_t argument in the same low/high order as the rendered prototype.
@@ -21940,6 +22120,7 @@ int main() {
     guard_frameless_esp_entry_args();
     guard_tail_entry_stack_forward();
     guard_pending_esp_alias_and_reserve();
+    guard_c1_reserve_window();
     guard_aligned_64_stack_arg_call_gate();
     guard_caller_cleanup_residual_reuse();
     guard_switch_jump_tables();

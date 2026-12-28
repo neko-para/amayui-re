@@ -18367,6 +18367,14 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                         for (std::size_t k = index; k > block_begin;) {
                             --k;
                             if (k < states_.size() && states_[k].structural) {
+                                // Reserve sub esp slots are real local
+                                // argument pushes for the C1 window. The
+                                // structural early-continue used to hide
+                                // this dead branch (EspSlot is not counted:
+                                // an address slot is not a local push).
+                                if (states_[k].reserve_slots > 0) {
+                                    local_push += states_[k].reserve_slots;
+                                }
                                 continue;
                             }
                             const DecodedInsn& prev = insns_[k];
@@ -18405,7 +18413,81 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                 break;
                             }
                         }
-                        if (arg_window > local_push + phi_prefix) {
+                        // Fresh inherited pending: only a single reachable
+                        // predecessor whose pending refs were all created in
+                        // that block (Push / EspSlot) with no Op::Call after
+                        // any origin. Joins (even with identical pending)
+                        // and pending-crossing calls get zero credit.
+                        std::size_t fresh_inherited = 0;
+                        if (!pending_lost && block < pending_in_.size()) {
+                            std::size_t reachable_preds = 0;
+                            std::size_t only_pred = kNpos;
+                            if (block < block_preds_.size()) {
+                                for (const std::size_t pred :
+                                     block_preds_[block]) {
+                                    if (pred >= blocks_.size() ||
+                                        !blocks_[pred].reachable ||
+                                        is_noreturn_block_end(pred)) {
+                                        continue;
+                                    }
+                                    ++reachable_preds;
+                                    only_pred = pred;
+                                }
+                            }
+                            if (reachable_preds == 1 && only_pred != kNpos) {
+                                const std::size_t pred_begin =
+                                    blocks_[only_pred].begin;
+                                const std::size_t pred_end =
+                                    blocks_[only_pred].end;
+                                bool all_fresh = true;
+                                for (const PendingRef& ref :
+                                     pending_in_[block]) {
+                                    std::size_t origin = kNpos;
+                                    if (ref.kind == PendingRef::Kind::Push) {
+                                        origin = ref.push_index;
+                                    } else if (ref.kind ==
+                                               PendingRef::Kind::EspSlot) {
+                                        if (ref.esp_alloc_index <
+                                            esp_slot_allocs_.size()) {
+                                            origin =
+                                                esp_slot_allocs_
+                                                    [ref.esp_alloc_index]
+                                                        .sub_index;
+                                        }
+                                    } else {
+                                        // Reserve / Phi / Reuse: fail closed.
+                                        all_fresh = false;
+                                        break;
+                                    }
+                                    if (origin == kNpos ||
+                                        origin < pred_begin ||
+                                        origin >= pred_end) {
+                                        all_fresh = false;
+                                        break;
+                                    }
+                                    bool call_after = false;
+                                    const std::size_t scan_end =
+                                        std::min(pred_end, insns_.size());
+                                    for (std::size_t j = origin + 1;
+                                         j < scan_end; ++j) {
+                                        if (insns_[j].op == Op::Call) {
+                                            call_after = true;
+                                            break;
+                                        }
+                                    }
+                                    if (call_after) {
+                                        all_fresh = false;
+                                        break;
+                                    }
+                                }
+                                if (all_fresh) {
+                                    fresh_inherited = non_save_pending_count(
+                                        pending_in_[block]);
+                                }
+                            }
+                        }
+                        if (arg_window >
+                            local_push + phi_prefix + fresh_inherited) {
                             ambiguous.push_back(
                                 {Reason::IndirectSignatureAmbiguous,
                                  "consecutive unresolved indirect calls: pending "
