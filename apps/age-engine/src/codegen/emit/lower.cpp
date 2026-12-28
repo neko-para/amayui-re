@@ -55,6 +55,14 @@ constexpr u8 kEaxBit = 1u << 0;
 constexpr u8 kEcxBit = 1u << 1;
 constexpr u8 kEdxBit = 1u << 2;
 
+// Hard upper bound for an indirect-call candidate whose stack arguments are
+// inferred from the pending window. Larger windows stay fail-closed.
+//
+// The runtime SignatureTag carries at most 28 parameters (one 64-bit word:
+// return tag, arity and two bits per argument), and the inferred prototype
+// may add the optional ecx parameter, so the stack-argument cap is 27.
+constexpr std::size_t kMaxInferredStackArgs = 27;
+
 // Known-noreturn CRT / runtime entry points, compared after removing the MSVC
 // decoration: leading underscores, an `@<digits>` stdcall suffix and any
 // parenthesized parameter list (`terminate(void)`,
@@ -82,6 +90,7 @@ bool is_known_noreturn_symbol(std::string_view symbol) {
     while (!name.empty() && name.front() == '_') name.erase(name.begin());
     static const std::set<std::string_view> kNames = {
         "cxxthrowexception",
+        "std::_xlength_error",
         "exit",
         "c_exit",
         "doexit",
@@ -6102,6 +6111,47 @@ void Lowerer::structural_analysis() {
         }
     }
 
+    // A collapsed tail target merged into this instruction range may start
+    // with its own `mov edi,edi; push ebp; mov ebp,esp` prologue. Recognize
+    // that second prologue only when its block begins at the target of a
+    // direct unconditional jmp (never at entry), the leading noop prefix is
+    // skipped, and push ebp + mov ebp,esp are contiguous. Both instructions
+    // are marked together: the mov is the frame anchor and the push must not
+    // become a pending call argument.
+    for (std::size_t j = 0; j < insns_.size(); ++j) {
+        const DecodedInsn& jmp = insns_[j];
+        if (jmp.op != Op::Jmp || jmp.branch != BranchKind::Direct ||
+            !jmp.branch_target.has_value() || jmp.lock || jmp.rep != 0 ||
+            jmp.seg_override != SegOverride::None) {
+            continue;
+        }
+        const auto target_it = index_by_ea_.find(*jmp.branch_target);
+        if (target_it == index_by_ea_.end()) continue;
+        const std::size_t t = target_it->second;
+        if (t == entry_index_ || t >= insns_.size()) continue;
+        const std::size_t block = block_of_insn(t);
+        if (block == kNpos || block >= blocks_.size() ||
+            blocks_[block].begin != t) {
+            continue;
+        }
+        std::size_t first = t;
+        while (first < blocks_[block].end &&
+               states_[first].structural_noop &&
+               insns_[first].op != Op::Push) {
+            ++first;
+        }
+        if (first + 1 >= blocks_[block].end) continue;
+        u8 preg = 0;
+        if (!is_push_reg(insns_[first], &preg) || preg != 5) continue;
+        const std::size_t next = next_contiguous(first);
+        if (next == kNpos || next >= blocks_[block].end ||
+            !is_mov_ebp_esp(insns_[next])) {
+            continue;
+        }
+        mark(first, false);
+        mark(next, false);
+    }
+
     // Any stack-pointer adjustment is structural and clears pending.
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].prologue) continue;
@@ -7089,6 +7139,14 @@ void Lowerer::recover_save_pairs_by_token() {
                     if (!states_[i].structural_noop) {
                         cur = static_cast<u8>(
                             cur & ~insns_[i].gpr_write_mask);
+                    }
+                    // A structurally proven save_pop restores the register's
+                    // function-entry value (the push/pop proof is the only
+                    // source of this fact; an arbitrary pop is still a plain
+                    // write).
+                    if (states_[i].save_pop && states_[i].save_pop_reg < 8) {
+                        cur = static_cast<u8>(
+                            cur | gpr_bit(states_[i].save_pop_reg));
                     }
                 }
                 cur = static_cast<u8>(cur & kSaveRegMask);
@@ -16630,8 +16688,11 @@ void Lowerer::compute_push_usage() {
                             if (ref.kind == PendingRef::Kind::Phi) {
                                 slot.phi_block = ref.block;
                                 slot.phi_slot = ref.slot;
-                            } else {
+                            } else if (ref.kind ==
+                                       PendingRef::Kind::Push) {
                                 slot.push_index = ref.push_index;
+                            } else {
+                                slot.esp_slot = true;
                             }
                             slot.direct = true;
                             cleanup.push_back(slot);
@@ -18263,110 +18324,114 @@ CallSiteSignature Lowerer::infer_call_site_signature(
             //      call's pushed args or target/register reads, or
             //   2. `arg_window` exceeds the local pushes/reserved arg slots
             //      set up immediately before the first call.
-            u8 taint = gpr_bit(0);  // eax return value of call A
-            bool ret_feeds_next = false;
-            for (std::size_t j = index + 1; j < block_end; ++j) {
-                if (j < is_branch_target_.size() && is_branch_target_[j]) break;
-                if (j < states_.size() &&
-                    (states_[j].manual_pre || states_[j].clears_pending ||
-                     states_[j].reserve_slots > 0)) {
-                    break;
-                }
-                const DecodedInsn& next = insns_[j];
-                if (next.op == Op::Call) {
-                    if (next.branch == BranchKind::Direct) break;
-                    if (is_known_indirect_call(j)) break;
-                    if (ret_feeds_next ||
-                        (next.gpr_read_mask & taint) != 0) {
-                        ambiguous.push_back(
-                            {Reason::IndirectSignatureAmbiguous,
-                             "consecutive unresolved indirect calls: return "
-                             "value flows into next call (next @" +
-                                 hex_ea(next.ea) + ")"});
+            // With zero pending arg window there is no argument window for
+            // the next unresolved call to borrow; skip the C1 forward scan.
+            if (arg_window > 0) {
+                u8 taint = gpr_bit(0);  // eax return value of call A
+                bool ret_feeds_next = false;
+                for (std::size_t j = index + 1; j < block_end; ++j) {
+                    if (j < is_branch_target_.size() && is_branch_target_[j]) break;
+                    if (j < states_.size() &&
+                        (states_[j].manual_pre || states_[j].clears_pending ||
+                         states_[j].reserve_slots > 0)) {
                         break;
                     }
-                    std::size_t local_push = 0;
-                    const std::size_t block_begin = blocks_[block].begin;
-                    for (std::size_t k = index; k > block_begin;) {
-                        --k;
-                        if (k < states_.size() && states_[k].structural) {
-                            continue;
-                        }
-                        const DecodedInsn& prev = insns_[k];
-                        if (prev.op == Op::Call || prev.op == Op::Jmp ||
-                            prev.op == Op::Jcc || prev.op == Op::Ret ||
-                            prev.op == Op::Leave ||
-                            prev.branch != BranchKind::None) {
+                    const DecodedInsn& next = insns_[j];
+                    if (next.op == Op::Call) {
+                        if (next.branch == BranchKind::Direct) break;
+                        if (is_known_indirect_call(j)) break;
+                        if (ret_feeds_next ||
+                            (next.gpr_read_mask & taint) != 0) {
+                            ambiguous.push_back(
+                                {Reason::IndirectSignatureAmbiguous,
+                                 "consecutive unresolved indirect calls: return "
+                                 "value flows into next call (next @" +
+                                     hex_ea(next.ea) + ")"});
                             break;
                         }
-                        if (k < states_.size() &&
-                            (states_[k].manual_pre ||
-                             states_[k].clears_pending)) {
-                            break;
+                        std::size_t local_push = 0;
+                        const std::size_t block_begin = blocks_[block].begin;
+                        for (std::size_t k = index; k > block_begin;) {
+                            --k;
+                            if (k < states_.size() && states_[k].structural) {
+                                continue;
+                            }
+                            const DecodedInsn& prev = insns_[k];
+                            if (prev.op == Op::Call || prev.op == Op::Jmp ||
+                                prev.op == Op::Jcc || prev.op == Op::Ret ||
+                                prev.op == Op::Leave ||
+                                prev.branch != BranchKind::None) {
+                                break;
+                            }
+                            if (k < states_.size() &&
+                                (states_[k].manual_pre ||
+                                 states_[k].clears_pending)) {
+                                break;
+                            }
+                            if (k < states_.size() &&
+                                states_[k].reserve_slots > 0) {
+                                local_push += states_[k].reserve_slots;
+                            } else if (prev.op == Op::Push) {
+                                ++local_push;
+                            }
+                            if (k < is_branch_target_.size() &&
+                                is_branch_target_[k]) {
+                                break;
+                            }
                         }
-                        if (k < states_.size() &&
-                            states_[k].reserve_slots > 0) {
-                            local_push += states_[k].reserve_slots;
-                        } else if (prev.op == Op::Push) {
-                            ++local_push;
+                        std::size_t phi_prefix = 0;
+                        const std::size_t window_begin =
+                            arg_window <= pending.size()
+                                ? pending.size() - arg_window
+                                : 0;
+                        for (std::size_t p = window_begin; p < pending.size();
+                             ++p) {
+                            if (pending[p].kind == PendingRef::Kind::Phi) {
+                                ++phi_prefix;
+                            } else {
+                                break;
+                            }
                         }
-                        if (k < is_branch_target_.size() &&
-                            is_branch_target_[k]) {
-                            break;
+                        if (arg_window > local_push + phi_prefix) {
+                            ambiguous.push_back(
+                                {Reason::IndirectSignatureAmbiguous,
+                                 "consecutive unresolved indirect calls: pending "
+                                 "window exceeds local pushes (next @" +
+                                     hex_ea(next.ea) + ")"});
                         }
+                        break;
                     }
-                    std::size_t phi_prefix = 0;
-                    const std::size_t window_begin =
-                        arg_window <= pending.size()
-                            ? pending.size() - arg_window
-                            : 0;
-                    for (std::size_t p = window_begin; p < pending.size();
-                         ++p) {
-                        if (pending[p].kind == PendingRef::Kind::Phi) {
-                            ++phi_prefix;
+                    if (next.op == Op::Jmp || next.op == Op::Jcc ||
+                        next.op == Op::Ret || next.op == Op::Leave ||
+                        next.op == Op::Pop ||
+                        next.branch != BranchKind::None ||
+                        (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
+                        break;
+                    }
+                    if (next.op == Op::Push) {
+                        if ((next.gpr_read_mask & taint) != 0) {
+                            ret_feeds_next = true;
+                        }
+                        continue;
+                    }
+                    const bool is_zeroing_xor =
+                        next.op == Op::Xor && next.operand_count == 2 &&
+                        next.operands[0].kind == OperandKind::Reg &&
+                        next.operands[1].kind == OperandKind::Reg &&
+                        next.operands[0].reg.cls == RegClass::Gpr32 &&
+                        next.operands[1].reg.cls == RegClass::Gpr32 &&
+                        next.operands[0].reg.index == next.operands[1].reg.index;
+                    if (is_zeroing_xor) {
+                        taint = static_cast<u8>(
+                            taint & ~gpr_bit(next.operands[0].reg.index));
+                    } else if (next.gpr_write_mask != 0) {
+                        const u8 writes =
+                            static_cast<u8>(next.gpr_write_mask & ~gpr_bit(4));
+                        if ((next.gpr_read_mask & taint) != 0) {
+                            taint = static_cast<u8>(taint | writes);
                         } else {
-                            break;
+                            taint = static_cast<u8>(taint & ~writes);
                         }
-                    }
-                    if (arg_window > local_push + phi_prefix) {
-                        ambiguous.push_back(
-                            {Reason::IndirectSignatureAmbiguous,
-                             "consecutive unresolved indirect calls: pending "
-                             "window exceeds local pushes (next @" +
-                                 hex_ea(next.ea) + ")"});
-                    }
-                    break;
-                }
-                if (next.op == Op::Jmp || next.op == Op::Jcc ||
-                    next.op == Op::Ret || next.op == Op::Leave ||
-                    next.op == Op::Pop ||
-                    next.branch != BranchKind::None ||
-                    (next.visible_gpr_write_mask & gpr_bit(4)) != 0) {
-                    break;
-                }
-                if (next.op == Op::Push) {
-                    if ((next.gpr_read_mask & taint) != 0) {
-                        ret_feeds_next = true;
-                    }
-                    continue;
-                }
-                const bool is_zeroing_xor =
-                    next.op == Op::Xor && next.operand_count == 2 &&
-                    next.operands[0].kind == OperandKind::Reg &&
-                    next.operands[1].kind == OperandKind::Reg &&
-                    next.operands[0].reg.cls == RegClass::Gpr32 &&
-                    next.operands[1].reg.cls == RegClass::Gpr32 &&
-                    next.operands[0].reg.index == next.operands[1].reg.index;
-                if (is_zeroing_xor) {
-                    taint = static_cast<u8>(
-                        taint & ~gpr_bit(next.operands[0].reg.index));
-                } else if (next.gpr_write_mask != 0) {
-                    const u8 writes =
-                        static_cast<u8>(next.gpr_write_mask & ~gpr_bit(4));
-                    if ((next.gpr_read_mask & taint) != 0) {
-                        taint = static_cast<u8>(taint | writes);
-                    } else {
-                        taint = static_cast<u8>(taint & ~writes);
                     }
                 }
             }
@@ -18382,11 +18447,11 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                      std::to_string(w) + " != 32"});
         }
     }
-    if (effective_stack_args > 16) {
+    if (effective_stack_args > kMaxInferredStackArgs) {
         unsupported.push_back(
             {Reason::IndirectSignatureUnsupported,
              "pending stack args " + std::to_string(effective_stack_args) +
-                 " > 16"});
+                 " > " + std::to_string(kMaxInferredStackArgs)});
     }
 
     if (!unsupported.empty() || !ambiguous.empty()) {
@@ -19273,11 +19338,46 @@ void Lowerer::analyze_indirect_tail_jumps() {
         return previous.op == Op::Leave || previous.op == Op::Pop ||
                is_mov_esp_ebp(previous) || is_lea_esp_ebp_neg(previous);
     };
+    // Forward OR over the reachable CFG: an unverified stack-pointer
+    // adjustment poisons only the instructions reachable through it, not the
+    // rest of the linear EA stream (out-of-line retn short-circuits must not
+    // taint an unrelated tail jmp that happens to have a higher EA).
+    std::vector<bool> sp_state_in(blocks_.size(), false);
+    std::vector<bool> sp_state_out(blocks_.size(), false);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
+            if (!blocks_[b].reachable) continue;
+            bool in = false;
+            for (const std::size_t pred : block_preds_[b]) {
+                if (pred < blocks_.size() && blocks_[pred].reachable &&
+                    sp_state_out[pred]) {
+                    in = true;
+                }
+            }
+            bool cur = in;
+            for (std::size_t k = blocks_[b].begin; k < blocks_[b].end; ++k) {
+                cur = cur ||
+                      (states_[k].clears_pending &&
+                       !standard_epilogue_restore(k));
+            }
+            if (cur != sp_state_out[b]) {
+                sp_state_out[b] = cur;
+                changed = true;
+            }
+            sp_state_in[b] = in;
+        }
+    }
     std::vector<bool> unverified_sp_before(insns_.size() + 1, false);
-    for (std::size_t k = 0; k < insns_.size(); ++k) {
-        unverified_sp_before[k + 1] =
-            unverified_sp_before[k] ||
-            (states_[k].clears_pending && !standard_epilogue_restore(k));
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (!blocks_[b].reachable) continue;
+        bool cur = sp_state_in[b];
+        for (std::size_t k = blocks_[b].begin; k < blocks_[b].end; ++k) {
+            unverified_sp_before[k] = cur;
+            cur = cur ||
+                  (states_[k].clears_pending &&
+                   !standard_epilogue_restore(k));
+        }
     }
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<PendingRef> pending = pending_in_[b];
@@ -22268,14 +22368,19 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     dst.mem.has_base &&
                     dst.mem.base.cls == RegClass::Gpr32 &&
                     dst.mem.base.index == 5 &&
-                    !dst.mem.has_index &&
-                    dst.mem.disp < 0) {
-                    if (!write_memory(dst, pending_.back().value, insn, code,
-                                      fail_reason, fail_detail)) {
-                        temp_counter_ = saved_counter;
-                        return false;
+                    !dst.mem.has_index) {
+                    const MemPlan dst_plan =
+                        plan_memory(insn, dst, false);
+                    if (dst_plan.ok &&
+                        (dst_plan.kind == MemPlan::Kind::FrameLocal ||
+                         dst_plan.kind == MemPlan::Kind::StackParam)) {
+                        if (!write_memory(dst, pending_.back().value, insn,
+                                          code, fail_reason, fail_detail)) {
+                            temp_counter_ = saved_counter;
+                            return false;
+                        }
+                        break;
                     }
-                    break;
                 }
             }
             const auto slot_it = esp_slot_by_mov_.find(index);

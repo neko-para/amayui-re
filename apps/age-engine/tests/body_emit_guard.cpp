@@ -2529,6 +2529,46 @@ void guard_save_push_recovery() {
               "save recovery dual save missing pop: edi save pop emitted");
         remember("save recovery dual save missing pop", r.definition);
     }
+
+    // Positive: a structural save_pop in the main block restores Entry(esi);
+    // the directly-jumped out-of-line chunk may then push esi again as a
+    // save. The chunk traverses sub esp,8 and two resolved calls before the
+    // matching pop esi (0x4239F0 chunk shape).
+    {
+        BodyAbiResolution callee2 = make_callee(2, true);
+        BodyAbiResolution callee0 = make_callee(0, true);
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401200u, &callee2, false},
+            EmitAbiEntry{0x00401300u, &callee0, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi (entry save)
+            0x89, 0xCE,  // mov esi, ecx
+            0x5E,        // pop esi (structural save_pop)
+        });
+        jmp_direct(code, kEntry + 9);  // direct jmp to the chunk
+        code.push_back(0x56);          // chunk: push esi (save candidate)
+        code.insert(code.end(), {0x83, 0xEC, 0x08,    // sub esp, 8
+                                 0xD9, 0xE8,          // fld1
+                                 0xDD, 0x1C, 0x24});  // fstp qword [esp]
+        call_direct(code, 0x00401200u);  // callee-cleanup 2 slots
+        call_direct(code, 0x00401300u);  // callee-cleanup 0 slots
+        code.insert(code.end(), {0x5E, 0xC3});  // pop esi; ret
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        require_no_manual(r, "save recovery save_pop chunk re-push");
+        check(r.definition.find("std::uint32_t p0 = esi;") ==
+                  std::string::npos,
+              "save recovery save_pop chunk re-push: chunk push is structural "
+              "save push, not a pending argument");
+        check(r.definition.find("esi = 0;\n    return eax;") !=
+                  std::string::npos,
+              "save recovery save_pop chunk re-push: chunk pop restores Entry");
+        remember("save recovery save_pop chunk re-push", r.definition);
+    }
 }
 
 // 13) Sbb/Setcc/Rol/Mul/Div/Idv lowerings.
@@ -5716,30 +5756,55 @@ void guard_s2c_indirect_calls() {
         remember("save-like window dual-use negative", r.definition);
     }
 
-    // 12) more than 16 pending stack args.
+    // 12) pending stack args up to the inference cap stay inferable; the
+    // cap+1 window is still refused (regression for the old 16 hard stop).
     {
-        std::vector<u8> bytes;
-        for (unsigned i = 0; i < 17; ++i) {
-            bytes.push_back(0x6A);
-            bytes.push_back(static_cast<u8>(i + 1));
-        }
-        const auto tail = bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3});
-        bytes.insert(bytes.end(), tail.begin(), tail.end());
-        const EmitResult r = emit_bytes(bytes, frameless, abi);
-        check(!has(r, "rt::resolve_fn<"),
-              "s2c indirect >16 stack args: no live call");
-        check(has_spot_at(r, 0x00401022u,
+        const auto call_tail =
+            bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3});
+        const auto pushes = [&](unsigned count, unsigned value_base) {
+            std::vector<u8> bytes;
+            for (unsigned i = 0; i < count; ++i) {
+                bytes.push_back(0x6A);
+                bytes.push_back(static_cast<u8>(value_base + i + 1));
+            }
+            bytes.insert(bytes.end(), call_tail.begin(), call_tail.end());
+            return bytes;
+        };
+
+        const EmitResult r17 = emit_bytes(pushes(17, 0), frameless, abi);
+        require_no_manual(r17, "s2c indirect 17 stack args: auto");
+        check(has(r17, "rt::resolve_fn<"),
+              "s2c indirect 17 stack args: resolve_fn emitted");
+        check(has(r17, "std::uint32_t /*arg16*/"),
+              "s2c indirect 17 stack args: arg16 in the signature");
+        check(r17.indirect.size() == 1 && r17.indirect[0].stack_args == 17 &&
+                  r17.indirect[0].status == IndirectStatus::AutoInferred,
+              "s2c indirect 17 stack args: auto record");
+        remember("s2c indirect 17 stack args", r17.definition);
+
+        // Boundary check: the cap is 27 stack words, one slot below the
+        // 28-parameter SignatureTag limit after the optional ecx parameter.
+        const EmitResult r64 = emit_bytes(pushes(27, 0), frameless, abi);
+        check(r64.indirect.size() == 1 && r64.indirect[0].stack_args == 27 &&
+                  r64.indirect[0].status == IndirectStatus::AutoInferred,
+              "s2c indirect cap stack args: boundary live");
+        remember("s2c indirect cap stack args", r64.definition);
+
+        const EmitResult r65 = emit_bytes(pushes(28, 0), frameless, abi);
+        check(!has(r65, "rt::resolve_fn<"),
+              "s2c indirect cap+1 stack args: no live call");
+        check(has_spot_at(r65, 0x00401038u,
                           Reason::IndirectSignatureUnsupported),
-              "s2c indirect >16 stack args: manual_unsupported spot");
+              "s2c indirect cap+1 stack args: manual_unsupported spot");
         const ManualSpot* spot =
-            find_spot(r, 0x00401022u, Reason::IndirectSignatureUnsupported);
-        check(spot != nullptr && spot->detail.find("> 16") != std::string::npos,
-              "s2c indirect >16 stack args: detail names the cap");
-        check(r.indirect.size() == 1 && r.indirect[0].stack_args == 17 &&
-                  r.indirect[0].status ==
+            find_spot(r65, 0x00401038u, Reason::IndirectSignatureUnsupported);
+        check(spot != nullptr && spot->detail.find("> 27") != std::string::npos,
+              "s2c indirect cap+1 stack args: detail names the cap");
+        check(r65.indirect.size() == 1 && r65.indirect[0].stack_args == 28 &&
+                  r65.indirect[0].status ==
                       IndirectStatus::ManualUnsupported,
-              "s2c indirect >16 stack args: record");
-        remember("s2c indirect >16 stack args", r.definition);
+              "s2c indirect cap+1 stack args: record");
+        remember("s2c indirect cap+1 stack args", r65.definition);
     }
 
     // 13) invalid overrides are reported to the driver (fail-closed).
@@ -9096,6 +9161,45 @@ void guard_indirect_tail_jump_lowering() {
                   fail_detail(r, kEntry + 3, "stack pointer adjusted"),
               "indirect tail jmp add esp: fail closed");
         remember("indirect tail jmp add esp", r.definition);
+    }
+
+    // 13b) A reachable add esp block that ends in retn before the tail jmp is
+    //      not on the jmp's CFG path: it must not poison the jmp. The linear
+    //      EA-order prefix (baseline) rejected this.
+    {
+        IndirectOverride ov = zero_override(kEntry + 9);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x00,        // cmp eax, 0
+                      0x74, 0x04,              // jz L_jmp
+                      0x83, 0xC4, 0x08,        // add esp, 8
+                      0xC3,                    // retn (short-circuit block)
+                      0xFF, 0xE0}),            // L_jmp: jmp eax
+            frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        require_no_manual(r, "indirect tail jmp unreachable add esp block");
+        check(has(r, "rt::resolve_fn<") &&
+                  !fail_detail(r, kEntry + 9, "stack pointer adjusted"),
+              "indirect tail jmp unreachable add esp block: CFG path clean");
+        remember("indirect tail jmp unreachable add esp block", r.definition);
+    }
+
+    // 13c) A reachable predecessor path that does add esp before joining the
+    //      jmp block must still fail closed (CFG OR is not per-block only).
+    {
+        IndirectOverride ov = zero_override(kEntry + 9);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x00,        // cmp eax, 0
+                      0x74, 0x04,              // jz L_jmp
+                      0x83, 0xC4, 0x08,        // add esp, 8 (fallthrough path)
+                      0x90,                    // nop
+                      0xFF, 0xE0}),            // L_jmp: jmp eax
+            frameless, make_abi(), nullptr, false, true,
+            std::span<const IndirectOverride>(&ov, 1));
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 9, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 9, "stack pointer adjusted"),
+              "indirect tail jmp reachable add esp predecessor: still manual");
+        remember("indirect tail jmp reachable add esp predecessor", r.definition);
     }
 
     // 14) Entry-stack mode without declared contiguous stack params is refused.
@@ -13833,6 +13937,36 @@ void guard_indirect_caller_cleanup_slots() {
         remember("rule C1 consecutive unresolved (lea+push)", cr.definition);
     }
 
+    // Rule C1 with arg_window == 0: a non-structural save-like push on top of
+    // pending makes non_save_pending_count() zero even though pending is
+    // non-empty. The first unresolved indirect call therefore has no argument
+    // window to taint, so its eax return flowing into the next call must not
+    // reject it. (Before the arg_window guard this was ManualAmbiguous.)
+    {
+        const std::vector<u8> save_like_window_zero = bytes_of(
+            {0x8B, 0x03,        // mov eax, [ebx]
+             0x56,              // push esi (save-like, not structural)
+             0xFF, 0xD0,        // call eax (unresolved #1, arg_window == 0)
+             0x8B, 0x08,        // mov ecx, [eax] (return value reused)
+             0xBE, 0, 0, 0, 0,  // mov esi, 0 (clobber an ABI parameter save)
+             0x51,              // push ecx
+             0xFF, 0xD0,        // call eax (unresolved #2)
+             0x5E,              // pop esi (consumes the save-like push)
+             0xC3});            // ret
+        BodyAbiResolution param_esi = caller_abi;
+        param_esi.esi = true;
+        const EmitResult zr =
+            emit_bytes(save_like_window_zero, facts, param_esi);
+        require_no_manual(zr, "rule C1 arg_window zero save-like pending");
+        check(zr.indirect.size() == 2 &&
+                  zr.indirect[0].status == IndirectStatus::AutoInferred &&
+                  zr.indirect[0].stack_args == 0 &&
+                  zr.indirect[1].status == IndirectStatus::AutoInferred &&
+                  zr.indirect[1].stack_args == 1,
+              "rule C1 arg_window zero: both indirect calls auto");
+        remember("rule C1 arg_window zero save-like pending", zr.definition);
+    }
+
     // Rule C1 positive: two sequential independent unresolved indirect calls
     // where eax is overwritten before the second call and each has its own
     // push window must both AutoInfer with stack_args == 1.
@@ -15922,6 +16056,17 @@ void guard_noreturn_direct_call_tail_pending() {
     }
     {
         BodyAbiResolution callee = make_abi();
+        const EmitResult r = emit_tail(
+            0x00401100u, "std::_Xlength_error(char const *)", callee);
+        require_no_manual(r, "noreturn direct call tail (std::_Xlength_error)");
+        check(r.definition.find("guest_fn_00401100") != std::string::npos,
+              "noreturn direct call tail (std::_Xlength_error): call emitted");
+        check(!has_spot(r, Reason::PushCrossBlock),
+              "noreturn direct call tail (std::_Xlength_error): pending cleared");
+        remember("noreturn direct call tail std xlength error", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
         const EmitResult r = emit_tail(0x004F1557u, "sub_4F1557", callee);
         require_no_manual(r, "noreturn direct call tail (0x4F1557)");
         check(r.definition.find("guest_fn_004F1557") != std::string::npos,
@@ -16010,6 +16155,26 @@ void guard_noreturn_dead_fallthrough_pending_join() {
     check(r.definition.find("guest_fn_00401100(ecx,") != std::string::npos,
           "noreturn dead fallthrough pending join: callee emitted with arg");
     remember("noreturn dead fallthrough pending join", r.definition);
+
+    {
+        EmitAbiEntry xlength_entry = throw_entry;
+        xlength_entry.symbol = "std::_Xlength_error(char const *)";
+        std::vector<EmitAbiEntry> xabis = {callee_entry, xlength_entry};
+        EmitIndex xindex;
+        xindex.abis = std::span<const EmitAbiEntry>(xabis.data(), xabis.size());
+        xindex.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult xr = emit_bytes(code, frameless, caller, &xindex);
+        require_no_manual(xr, "noreturn dead fallthrough std xlength error");
+        check(!has_spot(xr, Reason::CallArgsMismatch),
+              "noreturn dead fallthrough std xlength error: no mismatch");
+        check(!has_spot(xr, Reason::CallArgMissing),
+              "noreturn dead fallthrough std xlength error: no missing arg");
+        check(xr.definition.find("guest_fn_00401100(ecx,") !=
+                  std::string::npos,
+              "noreturn dead fallthrough std xlength error: callee emitted");
+        remember("noreturn dead fallthrough std xlength error", xr.definition);
+    }
 }
 
 // 33c) Variadic minimum-fixed-arity gate: a verified target keeps its full
@@ -18104,6 +18269,30 @@ void guard_caller_cleanup_residual_reuse() {
         remember("caller-cleanup cross-block residual reuse", r.definition);
     }
 
+    // Reserve residual slots: sub esp,8; fstp qword [esp]; call cdecl2;
+    // fld1; fstp qword [esp]; call cdecl2; add esp,8 (0x4734F0 shape).
+    // The Reserve slots must keep their esp_slot identity across the
+    // caller-cleanup call so the second fstp qword [esp] reactivates them.
+    {
+        std::vector<u8> code = {0x83, 0xEC, 0x08,        // sub esp, 8
+                                0xD9, 0xE8,              // fld1
+                                0xDD, 0x1C, 0x24};       // fstp qword [esp]
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0xD9, 0xE8,              // fld1
+                                 0xDD, 0x1C, 0x24});     // fstp qword [esp]
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0x83, 0xC4, 0x08,        // add esp, 8
+                                 0xC3});
+        const EmitResult r = emit_reuse(code);
+        require_no_manual(r, "caller-cleanup reserve residual reuse");
+        check(r.definition.find("= guest_fn_00401200(") != std::string::npos,
+              "caller-cleanup reserve residual reuse: both calls live");
+        check(r.definition.find("prw_") != std::string::npos,
+              "caller-cleanup reserve residual reuse: second fstp reuses the "
+              "retired reserve slot");
+        remember("caller-cleanup reserve residual reuse", r.definition);
+    }
+
     // Multi-predecessor ambiguous residual slot: two predecessors leave
     // different push_index residual slots at L_join; mov [esp], imm must
     // stay fail-closed.
@@ -19739,10 +19928,10 @@ void guard_esp_slot_mov_to_ebp_local() {
         remember("esp_slot_mov_to_ebp_local_3b", res.definition);
     }
 
-    // 3c) Negative fail-closed: with an EspSlot/addr-slot pending stack the
-    // ESP value must come only from the legacy EspSlot bridge; the relation
-    // value must not create a second ESP value or write through the
-    // relation-normalized StackParam path.
+    // 3c) Positive: with an EspSlot/addr-slot pending stack the ESP value
+    // comes from the legacy EspSlot bridge and may write an EBP-based stack
+    // param (a plan_memory StackParam); the relation value must not create a
+    // second ESP value or write through the relation-normalized path.
     {
         BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
         BodyAbiResolution abi = make_abi();
@@ -19765,14 +19954,54 @@ void guard_esp_slot_mov_to_ebp_local() {
             0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
         };
         const EmitResult res = emit_bytes(bytes, facts, abi);
+        require_no_manual(res, "esp_slot mov [ebp+0Ch], esp StandardEbp 3c");
+        check(res.status == EmitStatus::EmittedAuto &&
+                  !has_spot(res, Reason::FrameRegisterRead),
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: addr-slot pending ESP store is auto");
+        const std::string slot_expr = extract_ecx_expr(res.definition);
+        check(!slot_expr.empty() &&
+                  res.definition.find("arg1 = " + slot_expr + ";") !=
+                      std::string::npos,
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: arg1 gets the same "
+              "legacy EspSlot value as ecx");
+        check(res.definition.find("0xffffffa4u") != std::string::npos &&
+                  res.definition.find("0xffffffc4u") == std::string::npos,
+              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: legacy EspSlot "
+              "value retained, relation ESP value not materialized");
+    }
+
+    // 3d) Negative fail-closed: a non-32-bit destination (mov word [ebp+0Ch],
+    // sp) is not a FrameLocal/StackParam bridge target, so the ESP read still
+    // reports FrameRegisterRead.
+    {
+        BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+        BodyAbiResolution abi = make_abi();
+        BodyStackArg a0{};
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1{};
+        a1.stack_off = 4;
+        a1.width_bits = 32;
+        abi.stack_params = {a0, a1};
+        abi.stack_offsets = {0, 4};
+        abi.ecx = true;
+        const std::vector<u8> bytes = {
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x20,              // sub esp, 0x20
+            0x89, 0xC8,                    // mov eax, ecx (end prologue)
+            0x83, 0xEC, 0x1C,              // sub esp, 0x1C
+            0x8B, 0xCC,                    // mov ecx, esp
+            0x66, 0x89, 0x65, 0x0C,        // mov word [ebp+0Ch], sp
+            0x89, 0xEC, 0x5D, 0xC3,        // mov esp, ebp; pop ebp; ret
+        };
+        const EmitResult res = emit_bytes(bytes, facts, abi);
         check(res.status == EmitStatus::EmittedLocalManual &&
                   has_spot_at(res, kEntry + 13, Reason::FrameRegisterRead),
-              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: addr-slot pending ESP store fails closed");
-        check(res.definition.find("arg1 = ") == std::string::npos &&
-                  res.definition.find("0xffffffc4u") == std::string::npos,
-              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: no relation ESP value / arg1 materialize");
-        check(res.definition.find("0xffffffa4u") != std::string::npos,
-              "esp_slot mov [ebp+0Ch], esp StandardEbp 3c: legacy EspSlot bridge value retained");
+              "esp_slot mov word [ebp+0Ch], sp StandardEbp 3d: non-32-bit "
+              "destination stays fail-closed");
+        check(res.definition.find("arg1 = ") == std::string::npos,
+              "esp_slot mov word [ebp+0Ch], sp StandardEbp 3d: no arg1 "
+              "materialized");
     }
 }
 
@@ -21215,6 +21444,62 @@ void guard_eh_noreturn_boundary_sensitivity() {
     }
 }
 
+// 60) A collapsed tail target merged into the function may carry its own
+// `mov edi,edi; push ebp; mov ebp,esp` prologue. Only a direct unconditional
+// jump to that block (never entry) marks the push+mov pair structural.
+void guard_collapsed_tail_target_second_prologue() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_stack_abi({0});
+    BodyAbiResolution callee = make_abi();
+    EmitAbiEntry entries[] = {{0x00401200u, &callee, false}};
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries, 1);
+
+    const std::vector<u8> body = bytes_of({
+        0x8B, 0xFF,                    // mov edi, edi
+        0x55,                          // push ebp
+        0x89, 0xE5,                    // mov ebp, esp
+        0x83, 0x7D, 0x08, 0x00,        // cmp dword [ebp+8], 0
+        0x74, 0x0F,                    // jz L
+        0xE8, 0xE7, 0x01, 0x00, 0x00,  // call 0x00401200
+        0xFF, 0x75, 0x08,              // push [ebp+8] (arg0)
+        0x8B, 0x10,                    // mov edx, [eax]
+        0x8B, 0xC8,                    // mov ecx, eax
+        0xFF, 0x52, 0x28,              // call [edx+0x28]
+        0x5D,                          // pop ebp
+        0xC3});                        // ret
+
+    std::vector<u8> positive = {
+        0x55, 0x89, 0xE5, 0x5D,  // push ebp; mov ebp, esp; pop ebp
+        0xE9, 0x00, 0x00, 0x00, 0x00,  // jmp L_target (next instruction)
+    };
+    positive.insert(positive.end(), body.begin(), body.end());
+    const EmitResult r = emit_bytes(positive, standard, abi, &index);
+    require_no_manual(r, "collapsed tail target second prologue");
+    check(!has_spot(r, Reason::FrameRegisterRead),
+          "collapsed tail target second prologue: no frame_register_read");
+    check(r.indirect.size() == 1 &&
+              r.indirect[0].call_ea == kEntry + 0x20u &&
+              r.indirect[0].stack_args == 1,
+          "collapsed tail target second prologue: sole pending arg, no extra "
+          "push ebp argument");
+    remember("collapsed tail target second prologue", r.definition);
+
+    // Negative: replacing the direct jmp with fallthrough nops means the
+    // second `mov ebp,esp` is not a direct-jmp target/block begin and must
+    // still fail closed as frame_register_read.
+    std::vector<u8> negative = {
+        0x55, 0x89, 0xE5, 0x5D,  // push ebp; mov ebp, esp; pop ebp
+        0x90, 0x90, 0x90, 0x90, 0x90,  // no direct jmp to the body
+    };
+    negative.insert(negative.end(), body.begin(), body.end());
+    const EmitResult nr = emit_bytes(negative, standard, abi, &index);
+    check(has_spot(nr, Reason::FrameRegisterRead),
+          "collapsed tail target second prologue: non-jmp fallthrough stays "
+          "frame_register_read");
+    remember("collapsed tail target second prologue negative", nr.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -21356,6 +21641,7 @@ int main() {
     guard_guarded_live_in_ecx_vtable_call();
     guard_save_search_diamond_memo();
     guard_epilogue_scan_diamond_step();
+    guard_collapsed_tail_target_second_prologue();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
