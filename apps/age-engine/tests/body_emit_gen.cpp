@@ -666,8 +666,12 @@ bool load_entries_v2_fence(
                              std::string(fields[4]);
                     return false;
                 }
+                u64 static_insns = 0;
+                const bool is_small_tail =
+                    parse_u64(std::string(fields[10]), &static_insns) &&
+                    static_insns > 0 && static_insns <= 8;
                 if (fields[1] == "thunk.tail" ||
-                    fields[1] == "thunk.adjustor") {
+                    fields[1] == "thunk.adjustor" || is_small_tail) {
                     tail_targets[ea32] = tail_ea32;
                 }
             }
