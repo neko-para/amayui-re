@@ -17481,6 +17481,40 @@ void guard_tail_entry_stack_forward() {
               "tail entry return U32/U32: forwards arg0");
     }
 
+    // 1b) Target stack slot width 8 (0x403290-family byte-wide read from a
+    // dword slot): the target loop accepts {0,8,16,32}, same as the caller
+    // loop. Both caller and target declare the byte width to match the
+    // frameless `sub ecx,K; jmp target` thunk shape.
+    {
+        BodyAbiResolution caller = make_stack_abi({0});
+        caller.stack_params[0].width_bits = 8;
+        BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        callee.stack_params[0].width_bits = 8;
+        const EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_auto_tail(r, "tail entry target width 8");
+        check(r.definition.find("return guest_fn_00401100(arg0);") !=
+                  std::string::npos,
+              "tail entry target width 8: forwards arg0");
+        remember("tail entry target width 8", r.definition);
+    }
+    // 1c) Target width gates stay closed: a per-slot or whole-ABI
+    // width_unconfirmed target must never be forwarded.
+    {
+        const BodyAbiResolution caller = make_stack_abi({0});
+        BodyAbiResolution callee =
+            make_callee({0}, false, CleanupOwner::Caller, 0);
+        callee.stack_params[0].width_unconfirmed = true;
+        EmitResult r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                     "tail entry target slot width_unconfirmed");
+        callee = make_callee({0}, false, CleanupOwner::Caller, 0);
+        callee.width_unconfirmed = true;
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        expect_gated(r, atoi_site, Reason::CalleeAbiUnsupported,
+                     "tail entry target width_unconfirmed");
+    }
+
     // 2) Arg-adjustor: sub dword [esp+4], 0x18; jmp target (Frameless).
     {
         std::vector<u8> code =

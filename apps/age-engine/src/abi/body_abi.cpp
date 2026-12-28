@@ -3714,6 +3714,15 @@ BodyAbiResolution complete_tail_stack_abi(const BodyAbiResolution& caller_own,
                 result.stack_params.push_back(param);
             }
         }
+        // The target's stack-parameter observations belong to the target
+        // body (a `lea [ebp+8]` there is not the tail caller taking the
+        // address of its own incoming argument). The caller adopts the slot
+        // description, but keeps its own caller-own address_taken facts: its
+        // own stack_params were empty here, so no inherited slot is
+        // address-taken from the caller's side.
+        for (BodyStackArg& arg : result.stack_params) {
+            arg.address_taken = false;
+        }
     } else if (caller_offsets != target_offsets) {
         return fail_closed("tail_abi_stack_conflict");
     }

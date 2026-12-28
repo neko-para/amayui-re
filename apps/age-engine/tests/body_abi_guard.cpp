@@ -1284,6 +1284,23 @@ void guard_entry_stack_tail_inheritance() {
               "entry-stack tail: merged skeleton declares arg0 only");
     }
 
+    // 1b) Target address_taken is a target-body observation (`lea [ebp+8]`
+    // in the target), not a caller-own fact. Adopting target.stack_params in
+    // the complete merge clears it on the copy and leaves the target intact.
+    {
+        const BodyAbiResolution caller_own = resolve_auto(atoi.abi);
+        BodyAbiResolution target_addr =
+            make_target(false, CleanupOwner::Caller, 0);
+        target_addr.stack_params[0].address_taken = true;
+        const BodyAbiResolution merged_addr = complete_tail_stack_abi(
+            caller_own, target_addr, 0x00401008u, &atoi.abi);
+        check(merged_addr.generated && merged_addr.stack_params.size() == 1 &&
+                  !merged_addr.stack_params[0].address_taken,
+              "entry-stack tail: merge clears inherited target address_taken");
+        check(target_addr.stack_params[0].address_taken,
+              "entry-stack tail: merge leaves target address_taken intact");
+    }
+
     // 2) Register inputs: an empty thunk must pass through target ECX (union),
     // a caller that reads ECX already keeps its body source, and a caller body
     // that fully defines ECX does not need the input.

@@ -21300,7 +21300,8 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                 const abi::BodyStackArg& arg = target_params[k];
                 if (arg.stack_off != static_cast<u32>(k) * 4u ||
                     arg.width_unconfirmed ||
-                    (arg.width_bits != 0 && arg.width_bits != 32)) {
+                    (arg.width_bits != 0 && arg.width_bits != 8 &&
+                     arg.width_bits != 16 && arg.width_bits != 32)) {
                     ok = false;
                 }
             }
