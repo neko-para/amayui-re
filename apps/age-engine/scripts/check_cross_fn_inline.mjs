@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Scan generated functions_*.cpp for direct cross-function entry absorption
 // (a function containing L_XXXXXXXX: or rt::manual_trap(..., 0xXXXXXXXX, ...)
-// belonging to another entry in abi/groups.tsv).
+// belonging to another entry in abi/v2/entries-v2.tsv).
 //
 // Zero external dependencies. Read-only.
 import fs from 'node:fs';
@@ -64,15 +64,15 @@ function loadGroups(filePath) {
   for (const line of lines) {
     if (!line || line.startsWith('#') || line.startsWith('ea\t')) continue;
     const cols = line.split('\t');
-    if (cols.length < 6) continue;
+    if (cols.length < 12) continue;
     const ea = parseHexEa(cols[0]);
     if (ea === null) continue;
     byEa.set(ea, {
       ea,
-      name: cols[1],
-      kind: cols[2],
-      staticInsns: Number(cols[3]) || 0,
-      parent: cols[4] === '-' ? null : parseHexEa(cols[4]),
+      name: `sub_${cols[0].replace(/^0x/i, '')}`,
+      kind: cols[8] === '-' ? cols[1] : cols[8],
+      staticInsns: Number(cols[10]) || 0,
+      parent: cols[3] === '-' ? null : parseHexEa(cols[3]),
       owner: cols[5] === '-' ? null : cols[5],
     });
   }
@@ -114,7 +114,7 @@ function classify(target, hostOverrides) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const groupsPath = path.join(APP_DIR, 'abi', 'groups.tsv');
+  const groupsPath = path.join(APP_DIR, 'abi', 'v2', 'entries-v2.tsv');
   const hostPath = path.join(APP_DIR, 'abi', 'host-overrides.tsv');
   const genDir = path.join(APP_DIR, 'generated');
 
