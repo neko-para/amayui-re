@@ -5950,29 +5950,30 @@ void guard_s2c_indirect_calls() {
               "s2c indirect 17 stack args: auto record");
         remember("s2c indirect 17 stack args", r17.definition);
 
-        // Boundary check: the cap is 27 stack words, one slot below the
-        // 28-parameter SignatureTag limit after the optional ecx parameter.
-        const EmitResult r64 = emit_bytes(pushes(27, 0), frameless, abi);
-        check(r64.indirect.size() == 1 && r64.indirect[0].stack_args == 27 &&
-                  r64.indirect[0].status == IndirectStatus::AutoInferred,
+        // Boundary check: the cap is 59 stack words, one slot below the
+        // 60-parameter SignatureTag limit after the optional ecx parameter.
+        const EmitResult r59 = emit_bytes(pushes(59, 0), frameless, abi);
+        check(r59.indirect.size() == 1 && r59.indirect[0].stack_args == 59 &&
+                  r59.indirect[0].status == IndirectStatus::AutoInferred,
               "s2c indirect cap stack args: boundary live");
-        remember("s2c indirect cap stack args", r64.definition);
+        remember("s2c indirect cap stack args", r59.definition);
 
-        const EmitResult r65 = emit_bytes(pushes(28, 0), frameless, abi);
-        check(!has(r65, "rt::resolve_fn<"),
+        const EmitResult r60 = emit_bytes(pushes(60, 0), frameless, abi);
+        const guest_ea r60_call = kEntry + 2u * 60u;  // 60 two-byte pushes
+        check(!has(r60, "rt::resolve_fn<"),
               "s2c indirect cap+1 stack args: no live call");
-        check(has_spot_at(r65, 0x00401038u,
+        check(has_spot_at(r60, r60_call,
                           Reason::IndirectSignatureUnsupported),
               "s2c indirect cap+1 stack args: manual_unsupported spot");
         const ManualSpot* spot =
-            find_spot(r65, 0x00401038u, Reason::IndirectSignatureUnsupported);
-        check(spot != nullptr && spot->detail.find("> 27") != std::string::npos,
+            find_spot(r60, r60_call, Reason::IndirectSignatureUnsupported);
+        check(spot != nullptr && spot->detail.find("> 59") != std::string::npos,
               "s2c indirect cap+1 stack args: detail names the cap");
-        check(r65.indirect.size() == 1 && r65.indirect[0].stack_args == 28 &&
-                  r65.indirect[0].status ==
+        check(r60.indirect.size() == 1 && r60.indirect[0].stack_args == 60 &&
+                  r60.indirect[0].status ==
                       IndirectStatus::ManualUnsupported,
               "s2c indirect cap+1 stack args: record");
-        remember("s2c indirect cap+1 stack args", r65.definition);
+        remember("s2c indirect cap+1 stack args", r60.definition);
     }
 
     // 13) invalid overrides are reported to the driver (fail-closed).

@@ -18,6 +18,7 @@
 // Any mismatch or unknown target aborts loudly (diagnostic + std::abort); the
 // failure path is never compiled out by NDEBUG (no assert()).
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -29,7 +30,8 @@ namespace age::runtime::dynamic_dispatch {
 
 enum class RetTag : std::uint8_t { Void = 0, U32 = 1, U64 = 2, Double = 3 };
 enum class ArgTag : std::uint8_t { U32 = 1, U64 = 2, Double = 3 };
-using SignatureTag = std::uint64_t;
+// Two 64-bit words: word 0 carries bits 0..63, word 1 bits 64..127.
+using SignatureTag = std::array<std::uint64_t, 2>;
 // Host->guest callback resolver installed by an executable that links the
 // generated guest function table.  `shims` never references lookup_guest_fn
 // directly, so pure guards can install a synthetic resolver instead.
@@ -38,8 +40,8 @@ using GuestFnLookup = bool (*)(std::uint32_t ea, SignatureTag expected,
                               const char** out_module,
                               const char** out_name);
 // bits[1:0] return, bits[7:2] arity, then two bits per argument.
-inline constexpr std::size_t kSignatureTagMaxArgs = 28;
-static_assert(8u + 2u * kSignatureTagMaxArgs == 64u);
+inline constexpr std::size_t kSignatureTagMaxArgs = 60;
+static_assert(8u + 2u * kSignatureTagMaxArgs == 128u);
 
 struct DynamicShimEntry {
     const char* module_key;    // normalized lowercase, no ".dll": "kernel32"
@@ -96,18 +98,24 @@ constexpr SignatureTag make_signature_tag(RetTag ret,
                                           std::initializer_list<ArgTag> args) noexcept {
     // bits[1:0]  ret (Void=0, U32=1, U64=2, Double=3)
     // bits[7:2]  arity (0..63)
-    // bits[8+2*i +: 2] arg_i (U32=1, U64=2, Double=3)
-    // A 64-bit tag holds at most (64 - 8) / 2 = 28 argument tags; the
+    // bits[8+2*i +: 2] arg_i (U32=1, U64=2, Double=3), continuing from word 0
+    // into word 1 at bit 64.
+    // A 128-bit tag holds at most (128 - 8) / 2 = 60 argument tags; the
     // compile-time arity guard belongs in fn_traits (args is a runtime
     // parameter here, not a constant expression).
-    static_assert(kSignatureTagMaxArgs == 28u);
-    std::uint64_t tag =
-        static_cast<std::uint64_t>(ret) & 3u;
-    tag |= (static_cast<std::uint64_t>(args.size()) & 0x3Fu) << 2;
-    std::uint32_t shift = 8;
+    static_assert(kSignatureTagMaxArgs == 60u);
+    SignatureTag tag{0u, 0u};
+    tag[0] = static_cast<std::uint64_t>(ret) & 3u;
+    tag[0] |= (static_cast<std::uint64_t>(args.size()) & 0x3Fu) << 2;
+    std::size_t shift = 8;
     for (const ArgTag arg : args) {
-        tag |= (static_cast<std::uint64_t>(arg) & 3u) << shift;
-        shift += 2;
+        const std::uint64_t bits = static_cast<std::uint64_t>(arg) & 3u;
+        if (shift < 64u) {
+            tag[0] |= bits << shift;
+        } else if (shift < 128u) {
+            tag[1] |= bits << (shift - 64u);
+        }
+        shift += 2u;
     }
     return tag;
 }
@@ -120,7 +128,7 @@ struct fn_traits<R(A...)> {
     using result_type = R;
     static constexpr std::size_t arity = sizeof...(A);
     static_assert(sizeof...(A) <= kSignatureTagMaxArgs,
-                  "SignatureTag supports at most 28 parameters");
+                  "SignatureTag supports at most 60 parameters");
     static constexpr SignatureTag signature = make_signature_tag(
         return_tag_of<R>::tag, {arg_tag_of<A>::tag...});
 };

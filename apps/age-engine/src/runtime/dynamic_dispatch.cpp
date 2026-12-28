@@ -45,11 +45,13 @@ std::uint32_t find_dynamic_export(const char* module_key,
                                    const char* reason) {
     std::fprintf(stderr,
                  "age-engine dynamic dispatch abort: "
-                 "target=0x%08X expected_sig=0x%016llX got_sig=0x%016llX "
+                 "target=0x%08X expected_sig=0x%016llX%016llX "
+                 "got_sig=0x%016llX%016llX "
                  "module=- name=- reason=%s\n",
                  static_cast<unsigned>(target),
-                 static_cast<unsigned long long>(expected),
-                 0ull, reason != nullptr ? reason : "?");
+                 static_cast<unsigned long long>(expected[1]),
+                 static_cast<unsigned long long>(expected[0]),
+                 0ull, 0ull, reason != nullptr ? reason : "?");
     std::fflush(stderr);
     std::abort();
 }
@@ -61,11 +63,14 @@ std::uint32_t find_dynamic_export(const char* module_key,
                                            const char* export_name) {
     std::fprintf(stderr,
                  "age-engine dynamic dispatch abort: "
-                 "target=0x%08X expected_sig=0x%016llX got_sig=0x%016llX "
+                 "target=0x%08X expected_sig=0x%016llX%016llX "
+                 "got_sig=0x%016llX%016llX "
                  "module=%s name=%s reason=signature mismatch\n",
                  static_cast<unsigned>(target),
-                 static_cast<unsigned long long>(expected),
-                 static_cast<unsigned long long>(got),
+                 static_cast<unsigned long long>(expected[1]),
+                 static_cast<unsigned long long>(expected[0]),
+                 static_cast<unsigned long long>(got[1]),
+                 static_cast<unsigned long long>(got[0]),
                  module_key != nullptr ? module_key : "?",
                  export_name != nullptr && export_name[0] != '\0'
                      ? export_name

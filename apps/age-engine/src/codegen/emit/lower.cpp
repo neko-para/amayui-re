@@ -38,6 +38,7 @@
 #include "codegen/ir.h"
 #include "codegen/mmx_semantics.h"
 #include "codegen/x87_semantics.h"
+#include "runtime/dynamic_dispatch.h"
 
 namespace age::engine::codegen::emit {
 
@@ -58,10 +59,12 @@ constexpr u8 kEdxBit = 1u << 2;
 // Hard upper bound for an indirect-call candidate whose stack arguments are
 // inferred from the pending window. Larger windows stay fail-closed.
 //
-// The runtime SignatureTag carries at most 28 parameters (one 64-bit word:
+// The runtime SignatureTag carries at most 60 parameters (two 64-bit words:
 // return tag, arity and two bits per argument), and the inferred prototype
-// may add the optional ecx parameter, so the stack-argument cap is 27.
-constexpr std::size_t kMaxInferredStackArgs = 27;
+// may add the optional ecx parameter, so the stack-argument cap is 59.
+constexpr std::size_t kMaxInferredStackArgs =
+    ::age::runtime::dynamic_dispatch::kSignatureTagMaxArgs - 1;
+static_assert(kMaxInferredStackArgs == 59);
 
 // Known-noreturn CRT / runtime entry points, compared after removing the MSVC
 // decoration: leading underscores, an `@<digits>` stdcall suffix and any
@@ -20064,8 +20067,15 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         int regs = (ov->ecx ? 1 : 0) + (ov->edx ? 1 : 0) +
                                    (ov->eax ? 1 : 0) + (ov->ebx ? 1 : 0) +
                                    (ov->esi ? 1 : 0) + (ov->edi ? 1 : 0);
-                        if (regs + static_cast<int>(ov->stack_args) > 28) {
-                            err = "override signature has more than 28 arguments";
+                        if (regs + static_cast<int>(ov->stack_args) >
+                            static_cast<int>(
+                                ::age::runtime::dynamic_dispatch::
+                                    kSignatureTagMaxArgs)) {
+                            err = "override signature has more than " +
+                                  std::to_string(
+                                      ::age::runtime::dynamic_dispatch::
+                                          kSignatureTagMaxArgs) +
+                                  " arguments";
                         }
                     }
                     if (err.empty()) {

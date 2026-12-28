@@ -29,11 +29,13 @@ namespace age::runtime {
 
 [[noreturn]] inline void abort_guest_callback(const char* what,
                                               std::uint32_t ea,
-                                              std::uint64_t expected) {
+                                              dynamic_dispatch::SignatureTag expected) {
     std::fprintf(stderr,
-                 "age-engine guest callback: %s (ea=0x%08X expected_sig=0x%llX)\n",
+                 "age-engine guest callback: %s "
+                 "(ea=0x%08X expected_sig=0x%016llX%016llX)\n",
                  what, static_cast<unsigned>(ea),
-                 static_cast<unsigned long long>(expected));
+                 static_cast<unsigned long long>(expected[1]),
+                 static_cast<unsigned long long>(expected[0]));
     std::fflush(stderr);
     std::abort();
 }

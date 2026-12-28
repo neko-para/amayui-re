@@ -149,10 +149,11 @@ DYNAMIC_RET_TYPES = {
     "void": "void",
 }
 
-# SignatureTag: bits[1:0] return, bits[7:2] arity, then 2 bits per argument.
-# (64 - 8) / 2 = 28 flat arguments including the implicit COM `this`.
-MAX_SIGNATURE_ARGS = 28
-COM_MAX_ARGC = 27
+# SignatureTag: bits[1:0] return, bits[7:2] arity, then 2 bits per argument
+# across two 64-bit words. (128 - 8) / 2 = 60 flat arguments including the
+# implicit COM `this`.
+MAX_SIGNATURE_ARGS = 60
+COM_MAX_ARGC = 59
 COM_THUNK_BASE = 0x7E900000
 COM_THUNK_STRIDE = 16
 COM_THUNK_CAPACITY = 0x4000
@@ -2865,10 +2866,10 @@ def selftest() -> int:
     )
     expect_raises(
         lambda: parse_com_methods(
-            com_method_header + "\nIFoo\t0x04\tBar\t28\tu32\tfoo::foo_Bar\ta\n",
+            com_method_header + "\nIFoo\t0x04\tBar\t60\tu32\tfoo::foo_Bar\ta\n",
             com_ifaces,
         ),
-        "COM argc above 27",
+        "COM argc above 59",
     )
     expect_raises(
         lambda: parse_com_methods(

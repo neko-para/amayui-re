@@ -83,7 +83,7 @@ void check(bool condition, const std::string& label) {
 struct SyntheticCallback {
     std::uint32_t ea = 0;
     std::uintptr_t addr = 0;
-    std::uint64_t signature = 0;
+    dynamic_dispatch::SignatureTag signature{};
 };
 
 std::vector<SyntheticCallback> g_callbacks;
