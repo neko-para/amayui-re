@@ -4011,6 +4011,178 @@ void guard_switch_cmp_reg_const() {
     }
 }
 
+void guard_switch_shared_guard_dominance() {
+    constexpr guest_ea kEntry = 0x00401000u;
+    constexpr guest_ea kFirstTable = 0x00401800u;
+    constexpr guest_ea kSecondTable = 0x00401810u;
+
+    // cmp eax,1; ja default; switch #1 (2 cases); both cases converge on the
+    // second switch site, which has two predecessors. The shared `ja` guard's
+    // fallthrough dominates the second site and eax is unchanged on every path.
+    const std::vector<u8> base = bytes_of({
+        0x83, 0xF8, 0x01,                    // cmp eax, 1
+        0x77, 0x0C,                          // ja default (+12)
+        0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00,  // jmp [eax*4+0x401800]
+        0x90,                                // nop
+        0xEB, 0x05,                          // jmp 0x401014
+        0xEB, 0x03,                          // jmp 0x401014
+        0x31, 0xC0, 0xC3,                    // default: xor eax,eax; ret
+        0xFF, 0x24, 0x85, 0x10, 0x18, 0x40, 0x00,  // jmp [eax*4+0x401810]
+        0xC3,                                // ret
+    });
+
+    // 1) Positive: shared guard dominates the second table site.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        write_image_bytes(image, kEntry, base);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(extent.complete && extent.gaps.empty(),
+              "switch shared guard dominance: complete");
+        check(extent.switch_tables.size() == 2,
+              "switch shared guard dominance: two table facts");
+        if (extent.switch_tables.size() == 2) {
+            bool found_first = false;
+            bool found_second = false;
+            for (const SwitchTableFact& fact : extent.switch_tables) {
+                if (fact.site_ea == kEntry + 5u) {
+                    found_first =
+                        fact.shape == SwitchShape::DirectDword &&
+                        fact.index_reg == 0 &&
+                        fact.table_ea == kFirstTable &&
+                        fact.cases.size() == 2;
+                } else if (fact.site_ea == kEntry + 20u) {
+                    found_second =
+                        fact.shape == SwitchShape::DirectDword &&
+                        fact.index_reg == 0 &&
+                        fact.default_ea == kEntry + 17u &&
+                        fact.table_ea == kSecondTable &&
+                        fact.cases.size() == 2 &&
+                        fact.cases[0].index == 0 &&
+                        fact.cases[0].target_ea == kEntry + 27u &&
+                        fact.cases[1].index == 1 &&
+                        fact.cases[1].target_ea == kEntry + 27u;
+                }
+            }
+            check(found_first,
+                  "switch shared guard dominance: first table fact");
+            check(found_second,
+                  "switch shared guard dominance: second table fact");
+        }
+    }
+
+    // 2) Negative: index register is written before the second site.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        std::vector<u8> code = base;
+        code[12] = 0x40;  // nop -> inc eax
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.size() == 1 &&
+                  has_extent_gap(extent, kEntry + 20u),
+              "switch shared guard dominance: index write rejected");
+    }
+
+    // 3) Negative: a call on the guard-to-site path (caller-saved clobber is
+    // not reflected in gpr_write_mask; flow != Call must reject explicitly).
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        std::vector<u8> code = base;
+        code[12] = 0xFF;  // 90 EB 05 -> call dword ptr [esp]
+        code[13] = 0x14;
+        code[14] = 0x24;
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.size() == 1 &&
+                  has_extent_gap(extent, kEntry + 20u),
+              "switch shared guard dominance: call on path rejected");
+    }
+
+    // 4) Negative: the default path bypasses the guard fallthrough and reaches
+    // the second site, so the guard does not dominate it.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        std::vector<u8> code = base;
+        code[17] = 0xEB;  // 31 C0 C3 -> jmp 0x401014; nop
+        code[18] = 0x01;
+        code[19] = 0x90;
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.size() == 1 &&
+                  has_extent_gap(extent, kEntry + 20u),
+              "switch shared guard dominance: non-dominating path rejected");
+    }
+
+    // 5) Negative: the bypassing default block is only decoded after the second
+    // site is accepted, so the stable-point GRD recheck must reject it.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        std::vector<u8> code = base;
+        code[4] = 0x1D;  // ja default 0x401022 (decoded after the second site)
+        code[17] = 0xC3;  // dead ret/nop padding at the old default
+        code[18] = 0x90;
+        code[19] = 0x90;
+        code.insert(code.end(), 6u, 0x90u);
+        code.push_back(0xEB);  // jmp 0x401014 (bypasses the guard fallthrough)
+        code.push_back(0xF0);
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.size() == 1 &&
+                  has_extent_gap(extent, kEntry + 20u),
+              "switch shared guard dominance: late bypass rejected at "
+                  "stable point");
+    }
+
+    // 6) Negative: the late default block jumps back to the guard fallthrough
+    // address G itself. G still vertex-dominates the site, but the path never
+    // traverses the `ja` fallthrough edge, so edge dominance must reject it.
+    {
+        SyntheticSwitchImage fixture = make_switch_image();
+        loader::PeImage& image = fixture.image;
+        std::vector<u8> code = base;
+        code[4] = 0x1D;  // ja default 0x401022 (decoded after the second site)
+        code[17] = 0xC3;  // dead ret/nop padding at the old default
+        code[18] = 0x90;
+        code[19] = 0x90;
+        code.insert(code.end(), 6u, 0x90u);
+        code.push_back(0xEB);  // jmp 0x401005 (G, taken branch bypasses fallthrough)
+        code.push_back(0xE1);
+        write_image_bytes(image, kEntry, code);
+        write_image_u32(image, kFirstTable, kEntry + 12u);
+        write_image_u32(image, kFirstTable + 4u, kEntry + 15u);
+        write_image_u32(image, kSecondTable, kEntry + 27u);
+        write_image_u32(image, kSecondTable + 4u, kEntry + 27u);
+        const FunctionExtent extent = recover_switch_extent(image, kEntry);
+        check(!extent.complete && extent.switch_tables.size() == 1 &&
+                  has_extent_gap(extent, kEntry + 20u),
+              "switch shared guard dominance: late jump to guard rejected");
+    }
+}
+
 void guard_fuzzy_sp_aligned_frame() {
     // Positive 1: sub_4B0360 shape (`sub esp, 8` + `lea eax, [ebx+8]` +
     // `retn 4`), plus manual_023 unknown reconfirmation clears
@@ -4215,6 +4387,7 @@ int main() {
     guard_switch_extent_and_body();
     guard_alloca_probe_prologue();
     guard_switch_cmp_reg_const();
+    guard_switch_shared_guard_dominance();
     guard_fuzzy_sp_aligned_frame();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);

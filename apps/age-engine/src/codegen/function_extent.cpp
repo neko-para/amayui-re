@@ -300,6 +300,7 @@ struct SwitchPattern {
 struct PendingSwitch {
     SwitchPattern pattern;
     SwitchTableFact fact;
+    bool used_dominance_proof = false;
 };
 
 bool find_unique_pred(const std::map<guest_ea, DecodedInsn>& visited,
@@ -497,8 +498,184 @@ bool match_movzx_byte(const DecodedInsn& insn, const u8 r_new, u8* r_old,
     return decode_table_mem(mem, 1, r_old, byte_table);
 }
 
-bool extract_switch_pattern(const std::map<guest_ea, DecodedInsn>& visited,
-                            const guest_ea site_ea, SwitchPattern* out) {
+// Instruction-level CFG over the currently visited extents. It mirrors the
+// worklist's own edges plus the accepted switch targets *and* their default
+// edges: a dominance proof that omits default edges would be unsound.
+using ExtentCfg = std::map<guest_ea, std::vector<guest_ea>>;
+
+ExtentCfg build_extent_cfg(
+    const std::map<guest_ea, DecodedInsn>& visited,
+    const std::map<guest_ea, PendingSwitch>& pending_switches) {
+    ExtentCfg cfg;
+    for (const auto& [ea, insn] : visited) {
+        std::vector<guest_ea> succ;
+        const auto add = [&](const guest_ea target) {
+            if (visited.find(target) != visited.end()) {
+                succ.push_back(target);
+            }
+        };
+        if (insn.flow == FlowClass::None || insn.flow == FlowClass::Call ||
+            insn.flow == FlowClass::Conditional) {
+            const u64 next = static_cast<u64>(ea) + insn.length;
+            if (next <= 0xFFFFFFFFull) {
+                add(static_cast<guest_ea>(next));
+            }
+        }
+        if ((insn.flow == FlowClass::Jump ||
+             insn.flow == FlowClass::Conditional) &&
+            insn.branch == BranchKind::Direct &&
+            insn.branch_target.has_value()) {
+            add(*insn.branch_target);
+        }
+        if (insn.flow == FlowClass::Jump &&
+            insn.branch == BranchKind::IndirectMem) {
+            const auto pending = pending_switches.find(ea);
+            if (pending != pending_switches.end()) {
+                add(pending->second.fact.default_ea);
+                for (const SwitchCaseFact& row : pending->second.fact.cases) {
+                    add(row.target_ea);
+                }
+            }
+        }
+        std::sort(succ.begin(), succ.end());
+        succ.erase(std::unique(succ.begin(), succ.end()), succ.end());
+        cfg.emplace(ea, std::move(succ));
+    }
+    return cfg;
+}
+
+// True when every path from entry to site passes through the guard's
+// fallthrough edge guard_branch_ea -> guard_ea. Reachability with only that
+// edge removed (vertex dominance is insufficient: a taken branch may jump to
+// guard_ea and bypass the fallthrough edge).
+bool cfg_edge_dominates(const ExtentCfg& cfg, const guest_ea entry_ea,
+                        const guest_ea guard_branch_ea, const guest_ea guard_ea,
+                        const guest_ea site_ea) {
+    if (cfg.find(entry_ea) == cfg.end()) return false;
+    std::set<guest_ea> reached;
+    std::vector<guest_ea> work;
+    reached.insert(entry_ea);
+    work.push_back(entry_ea);
+    while (!work.empty()) {
+        const guest_ea ea = work.back();
+        work.pop_back();
+        const auto it = cfg.find(ea);
+        if (it == cfg.end()) continue;
+        for (const guest_ea next : it->second) {
+            if (ea == guard_branch_ea && next == guard_ea) continue;
+            if (reached.insert(next).second) {
+                work.push_back(next);
+            }
+        }
+    }
+    return reached.find(site_ea) == reached.end();
+}
+
+// On every guard->site path (stopping at site), the index register is never
+// written and no call can clobber it (gpr_write_mask excludes caller-saved
+// clobbers, so flow == Call is rejected explicitly).
+bool index_invariant_on_guard_paths(
+    const ExtentCfg& cfg, const std::map<guest_ea, DecodedInsn>& visited,
+    const guest_ea guard_ea, const guest_ea site_ea, const u8 index_reg) {
+    ExtentCfg reverse;
+    for (const auto& [ea, succ] : cfg) {
+        for (const guest_ea next : succ) {
+            reverse[next].push_back(ea);
+        }
+    }
+    std::set<guest_ea> can_reach_site;
+    std::vector<guest_ea> work;
+    can_reach_site.insert(site_ea);
+    work.push_back(site_ea);
+    while (!work.empty()) {
+        const guest_ea ea = work.back();
+        work.pop_back();
+        const auto it = reverse.find(ea);
+        if (it == reverse.end()) continue;
+        for (const guest_ea prev : it->second) {
+            if (can_reach_site.insert(prev).second) {
+                work.push_back(prev);
+            }
+        }
+    }
+    if (can_reach_site.find(guard_ea) == can_reach_site.end()) {
+        return false;
+    }
+
+    std::set<guest_ea> seen;
+    seen.insert(guard_ea);
+    work.push_back(guard_ea);
+    const u8 index_mask = static_cast<u8>(1u << index_reg);
+    while (!work.empty()) {
+        const guest_ea ea = work.back();
+        work.pop_back();
+        if (can_reach_site.find(ea) == can_reach_site.end()) continue;
+        const auto insn_it = visited.find(ea);
+        if (insn_it == visited.end()) return false;
+        const DecodedInsn& insn = insn_it->second;
+        if ((insn.gpr_write_mask & index_mask) != 0) return false;
+        if (insn.flow == FlowClass::Call) return false;
+        if (ea == site_ea) continue;
+        const auto succ = cfg.find(ea);
+        if (succ == cfg.end()) continue;
+        for (const guest_ea next : succ->second) {
+            if (can_reach_site.find(next) == can_reach_site.end()) continue;
+            if (seen.insert(next).second) {
+                work.push_back(next);
+            }
+        }
+    }
+    return true;
+}
+
+// GRD fallback: a `cmp r, bound; ja default` guard whose fallthrough dominates
+// the switch site with r invariant on every path to it proves the same count
+// and default. Only consulted after the legacy unique-chain trace fails.
+bool match_dominating_guard(
+    const std::map<guest_ea, DecodedInsn>& visited,
+    const std::map<guest_ea, PendingSwitch>& pending_switches,
+    const guest_ea entry_ea, const guest_ea site_ea, const u8 index_reg,
+    guest_ea* default_out, u32* count_out) {
+    const ExtentCfg cfg = build_extent_cfg(visited, pending_switches);
+    for (const auto& [guard_ja_ea, guard_insn] : visited) {
+        guest_ea default_ea = 0;
+        if (!match_ja_guard(guard_insn, &default_ea)) continue;
+        const u64 guard64 = static_cast<u64>(guard_ja_ea) + guard_insn.length;
+        if (guard64 > 0xFFFFFFFFull) continue;
+        const guest_ea guard_ea = static_cast<guest_ea>(guard64);
+        if (visited.find(guard_ea) == visited.end()) continue;
+        if (default_ea == guard_ea) continue;
+        if (!cfg_edge_dominates(cfg, entry_ea, guard_ja_ea, guard_ea,
+                                site_ea)) {
+            continue;
+        }
+        if (!index_invariant_on_guard_paths(cfg, visited, guard_ea, site_ea,
+                                            index_reg)) {
+            continue;
+        }
+        const DecodedInsn* cmp = nullptr;
+        bool cmp_fallthrough = false;
+        if (!find_unique_pred(visited, guard_ja_ea, &cmp, &cmp_fallthrough) ||
+            !cmp_fallthrough) {
+            continue;
+        }
+        u32 count = 0;
+        if (!match_cmp_imm(*cmp, index_reg, &count) &&
+            !match_cmp_reg_const(visited, *cmp, index_reg, &count)) {
+            continue;
+        }
+        *default_out = default_ea;
+        *count_out = count;
+        return true;
+    }
+    return false;
+}
+
+bool extract_switch_pattern(
+    const std::map<guest_ea, DecodedInsn>& visited, const guest_ea site_ea,
+    const std::map<guest_ea, PendingSwitch>& pending_switches,
+    const guest_ea entry_ea, SwitchPattern* out, bool* used_dominance_proof) {
+    if (used_dominance_proof != nullptr) *used_dominance_proof = false;
     const auto site_it = visited.find(site_ea);
     if (site_it == visited.end()) return false;
     const DecodedInsn& site = site_it->second;
@@ -603,6 +780,19 @@ bool extract_switch_pattern(const std::map<guest_ea, DecodedInsn>& visited,
             pattern.count = count;
             pattern.shape = SwitchShape::DirectDword;
             *out = pattern;
+            return true;
+        }
+        if (match_dominating_guard(visited, pending_switches, entry_ea,
+                                   site.ea, jmp_reg, &default_ea, &count)) {
+            SwitchPattern pattern;
+            pattern.site_ea = site.ea;
+            pattern.default_ea = default_ea;
+            pattern.table_ea = table_ea;
+            pattern.index_reg = jmp_reg;
+            pattern.count = count;
+            pattern.shape = SwitchShape::DirectDword;
+            *out = pattern;
+            if (used_dominance_proof != nullptr) *used_dominance_proof = true;
             return true;
         }
     }
@@ -1026,10 +1216,15 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                             banned_switch_sites.end()) {
                         SwitchPattern pattern;
                         PendingSwitch candidate;
-                        if (extract_switch_pattern(visited, target, &pattern) &&
+                        bool used_dominance_proof = false;
+                        if (extract_switch_pattern(
+                                visited, target, pending_switches, entry_ea,
+                                &pattern, &used_dominance_proof) &&
                             build_switch_fact(image, entry_ea, others, pattern,
                                               &candidate.fact)) {
                             candidate.pattern = pattern;
+                            candidate.used_dominance_proof =
+                                used_dominance_proof;
                             for (const SwitchCaseFact& row :
                                  candidate.fact.cases) {
                                 pending.insert(PendingEdge{
@@ -1086,8 +1281,19 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
     {
         std::set<guest_ea> invalid_sites;
         for (const auto& [site, candidate] : pending_switches) {
-            if (!validate_switch_candidate(image, entry_ea, others, visited,
-                                           spans, candidate)) {
+            bool valid = validate_switch_candidate(image, entry_ea, others,
+                                                   visited, spans, candidate);
+            if (valid && candidate.used_dominance_proof) {
+                guest_ea default_ea = 0;
+                u32 count = 0;
+                valid = candidate.pattern.shape == SwitchShape::DirectDword &&
+                        match_dominating_guard(
+                            visited, pending_switches, entry_ea, site,
+                            candidate.pattern.index_reg, &default_ea, &count) &&
+                        default_ea == candidate.pattern.default_ea &&
+                        count == candidate.pattern.count;
+            }
+            if (!valid) {
                 invalid_sites.insert(site);
             }
         }
