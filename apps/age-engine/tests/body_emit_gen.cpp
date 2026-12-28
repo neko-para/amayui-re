@@ -546,9 +546,13 @@ bool parse_functions_tsv(const std::string& text,
 bool load_entries_v2_fence(const std::string& path,
                            const std::vector<FunctionInput>& inputs,
                            std::vector<guest_ea>* out, std::string* error) {
-    constexpr std::string_view kHeader =
+    constexpr std::string_view kHeaderV2 =
         "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
         "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence";
+    constexpr std::string_view kHeaderV21 =
+        "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
+        "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence\t"
+        "origin\tv2_insns";
     std::string text;
     if (!read_text_file(path, &text, error)) return false;
     if (text.find('\r') != std::string::npos) {
@@ -559,8 +563,11 @@ bool load_entries_v2_fence(const std::string& path,
         *error = "entries-v2 " + path + " does not end with a newline";
         return false;
     }
+    std::set<guest_ea> input_eas;
+    for (const FunctionInput& input : inputs) input_eas.insert(input.ea);
     std::set<guest_ea> seen;
     std::set<guest_ea> fence;
+    std::size_t expected_cols = 0;
     std::size_t line_number = 0;
     std::size_t begin = 0;
     while (begin < text.size()) {
@@ -573,7 +580,11 @@ bool load_entries_v2_fence(const std::string& path,
             return false;
         }
         if (line_number == 1) {
-            if (line != kHeader) {
+            if (line == kHeaderV2) {
+                expected_cols = 12;
+            } else if (line == kHeaderV21) {
+                expected_cols = 14;
+            } else {
                 *error = "entries-v2 " + path + " has an unexpected header";
                 return false;
             }
@@ -591,11 +602,12 @@ bool load_entries_v2_fence(const std::string& path,
                     view.substr(field_begin, tab - field_begin));
                 field_begin = tab + 1;
             }
-            if (fields.size() != 12) {
+            if (fields.size() != expected_cols) {
                 *error = "entries-v2 " + path + " line " +
                          std::to_string(line_number) + " has " +
                          std::to_string(fields.size()) +
-                         " tab-separated fields (expected 12)";
+                         " tab-separated fields (expected " +
+                         std::to_string(expected_cols) + ")";
                 return false;
             }
             u32 ea32 = 0;
@@ -613,6 +625,29 @@ bool load_entries_v2_fence(const std::string& path,
                          std::string(fields[11]);
                 return false;
             }
+            if (expected_cols == 12) {
+                if (input_eas.count(ea) == 0) {
+                    *error = "entries-v2 " + path + " has EA " + hex_ea(ea) +
+                             " not present in the input group table";
+                    return false;
+                }
+            } else {
+                const std::string_view origin = fields[12];
+                if (origin != "v1_group" && origin != "new_seed") {
+                    *error = "entries-v2 " + path + " line " +
+                             std::to_string(line_number) +
+                             " has an invalid origin value: " +
+                             std::string(origin);
+                    return false;
+                }
+                if (origin == "v1_group" && input_eas.count(ea) == 0) {
+                    *error = "entries-v2 " + path + " line " +
+                             std::to_string(line_number) +
+                             " has v1_group EA " + hex_ea(ea) +
+                             " not present in the input group table";
+                    return false;
+                }
+            }
             if (!seen.insert(ea).second) {
                 *error = "entries-v2 " + path + " has duplicate EA " +
                          hex_ea(ea);
@@ -621,15 +656,6 @@ bool load_entries_v2_fence(const std::string& path,
             if (fields[11] == "yes") fence.insert(ea);
         }
         begin = end + 1;
-    }
-    std::set<guest_ea> input_eas;
-    for (const FunctionInput& input : inputs) input_eas.insert(input.ea);
-    for (const guest_ea ea : seen) {
-        if (input_eas.count(ea) == 0) {
-            *error = "entries-v2 " + path + " has EA " + hex_ea(ea) +
-                     " not present in the input group table";
-            return false;
-        }
     }
     for (const guest_ea ea : input_eas) {
         if (seen.count(ea) == 0) {
