@@ -2721,6 +2721,10 @@ private:
                                   guest_ea* abs_ea,
                                   std::string* detail) const;
     bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
+    // Shared entry-stack tail-jump window proof: standard-prologue folding,
+    // the legacy Mov whitelist plus flags-only Cmp/Test, local Jcc and Nop,
+    // and the ESP-depth/unverified-adjustment proof.
+    bool entry_stack_prefix_neutral(std::size_t index) const;
     u8 push_width_at(std::size_t push_index) const;
     void analyze_switch_jumps();
     void analyze_indirect_tail_jumps();
@@ -2894,6 +2898,11 @@ private:
     std::unordered_map<std::size_t, std::vector<CallEspSlotFeed>> call_esp_slot_feed_;
     std::vector<bool> esp_delta_known_;
     bool esp_depth_active_ = false;
+    // CFG-level "an unverified stack-pointer adjustment precedes this
+    // instruction" state. Filled by analyze_indirect_tail_jumps() before
+    // infer_call_site_signature() and emit_tail_call() read it through the
+    // shared entry_stack_prefix_neutral() predicate.
+    std::vector<bool> unverified_sp_before_;
     // Unified StandardEbp stack anchor relation (ESP = EBP + delta / dyn_esp
     // + delta / unknown) before each instruction. Independent of the legacy
     // esp_delta_* fields, which stay untouched.
@@ -18391,46 +18400,8 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                : abi_->stack_params.size();
         }
         if (caller_slots != 0) {
-            bool stack_neutral_prefix = (index == entry_index_);
-            if (!stack_neutral_prefix && index > entry_index_) {
-                std::size_t lo = entry_index_;
-                std::size_t hi = index;
-                bool allow_ebp = true;
-                if (hi - lo >= 3 &&
-                    insns_[lo].op == Op::Push &&
-                    insns_[lo].operand_count == 1 &&
-                    insns_[lo].operands[0].kind == OperandKind::Reg &&
-                    insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
-                    insns_[lo].operands[0].reg.index == 5 &&
-                    insns_[lo + 1].op == Op::Mov &&
-                    insns_[lo + 1].operand_count == 2 &&
-                    insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
-                    insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                    insns_[lo + 1].operands[0].reg.index == 5 &&
-                    insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
-                    insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
-                    insns_[lo + 1].operands[1].reg.index == 4 &&
-                    insns_[hi - 1].op == Op::Pop &&
-                    insns_[hi - 1].operand_count == 1 &&
-                    insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
-                    insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                    insns_[hi - 1].operands[0].reg.index == 5) {
-                    lo += 2;
-                    hi -= 1;
-                    allow_ebp = false;
-                }
-                stack_neutral_prefix = true;
-                for (std::size_t k = lo; stack_neutral_prefix && k < hi; ++k) {
-                    const DecodedInsn& p = insns_[k];
-                    if (p.op != Op::Mov || p.operands.empty() ||
-                        p.operands[0].kind != OperandKind::Reg ||
-                        p.operands[0].reg.cls != RegClass::Gpr32 ||
-                        p.operands[0].reg.index == 4 ||
-                        (!allow_ebp && p.operands[0].reg.index == 5)) {
-                        stack_neutral_prefix = false;
-                    }
-                }
-            }
+            const bool stack_neutral_prefix =
+                entry_stack_prefix_neutral(index);
             if (!stack_neutral_prefix) {
                 ambiguous.push_back(
                     {Reason::IndirectSignatureAmbiguous,
@@ -19691,6 +19662,83 @@ u8 Lowerer::push_width_at(std::size_t push_index) const {
     return pi.stack_width_bits;
 }
 
+// One proof for the entry-stack tail-jump window, shared by
+// infer_call_site_signature (tail branch), analyze_indirect_tail_jumps
+// (prepare_stack) and emit_tail_call (uses_entry_stack).
+//
+// The standard `push ebp; mov ebp, esp ... pop ebp` frame is folded away
+// first, so only the body between them is checked. The legacy Mov whitelist
+// is kept verbatim (32-bit GPR destination other than esp, and ebp only
+// while the frame is not folded). For 0x004534F0-shaped virtual tail
+// dispatchers, flags-only Cmp/Test, a Jcc whose target stays inside the
+// function, and Nop are also neutral: they neither write memory nor write a
+// GPR/ESP/EBP. Every other instruction is rejected, including call/ret/
+// leave/int control transfers, memory writes, and writes to ESP/EBP. The
+// instruction whitelist is paired with the ESP-depth proof so a balanced
+// prefix alone is never sufficient:
+//   esp_delta_known_[index] && esp_delta_before_[index] == 0 &&
+//   !unverified_sp_before_[index].
+bool Lowerer::entry_stack_prefix_neutral(std::size_t index) const {
+    if (index >= insns_.size() || entry_index_ == kNpos ||
+        index < entry_index_) {
+        return false;
+    }
+    if (!(index < esp_delta_known_.size() && esp_delta_known_[index] &&
+          esp_delta_before_[index] == 0)) {
+        return false;
+    }
+    if (index >= unverified_sp_before_.size() ||
+        unverified_sp_before_[index]) {
+        return false;
+    }
+    if (index == entry_index_) return true;
+    std::size_t lo = entry_index_;
+    std::size_t hi = index;
+    bool allow_ebp = true;
+    if (hi - lo >= 3 &&
+        insns_[lo].op == Op::Push &&
+        insns_[lo].operand_count == 1 &&
+        insns_[lo].operands[0].kind == OperandKind::Reg &&
+        insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
+        insns_[lo].operands[0].reg.index == 5 &&
+        insns_[lo + 1].op == Op::Mov &&
+        insns_[lo + 1].operand_count == 2 &&
+        insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
+        insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
+        insns_[lo + 1].operands[0].reg.index == 5 &&
+        insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
+        insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
+        insns_[lo + 1].operands[1].reg.index == 4 &&
+        insns_[hi - 1].op == Op::Pop &&
+        insns_[hi - 1].operand_count == 1 &&
+        insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
+        insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
+        insns_[hi - 1].operands[0].reg.index == 5) {
+        lo += 2;
+        hi -= 1;
+        allow_ebp = false;
+    }
+    for (std::size_t k = lo; k < hi; ++k) {
+        const DecodedInsn& p = insns_[k];
+        if (p.op == Op::Mov && !p.operands.empty() &&
+            p.operands[0].kind == OperandKind::Reg &&
+            p.operands[0].reg.cls == RegClass::Gpr32 &&
+            p.operands[0].reg.index != 4 &&
+            (allow_ebp || p.operands[0].reg.index != 5)) {
+            continue;
+        }
+        if (p.op == Op::Cmp || p.op == Op::Test) continue;
+        if (p.op == Op::Nop) continue;
+        if (p.op == Op::Jcc && p.branch == BranchKind::Direct &&
+            p.branch_target.has_value() &&
+            block_for_start(*p.branch_target) != kNpos) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 // Task5: generalized indirect tail-jump analysis. Runs after
 // analyze_indirect_calls() and before compute_push_usage() (the pending
 // materialization accounting for live plans lives there). The pending/lost
@@ -19699,6 +19747,7 @@ u8 Lowerer::push_width_at(std::size_t push_index) const {
 // jmp form.
 void Lowerer::analyze_indirect_tail_jumps() {
     tail_jump_plans_.assign(insns_.size(), IndirectTailJumpPlan{});
+    unverified_sp_before_.assign(insns_.size() + 1, false);
     if (pending_in_.size() != blocks_.size()) return;
     // A tail jump after a stack-pointer adjustment is semantically unsafe for
     // direct typed resolve_fn lowering unless the adjustment is a verified
@@ -19748,12 +19797,11 @@ void Lowerer::analyze_indirect_tail_jumps() {
             sp_state_in[b] = in;
         }
     }
-    std::vector<bool> unverified_sp_before(insns_.size() + 1, false);
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         if (!blocks_[b].reachable) continue;
         bool cur = sp_state_in[b];
         for (std::size_t k = blocks_[b].begin; k < blocks_[b].end; ++k) {
-            unverified_sp_before[k] = cur;
+            unverified_sp_before_[k] = cur;
             cur = cur ||
                   (states_[k].clears_pending &&
                    !standard_epilogue_restore(k));
@@ -19964,58 +20012,10 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         return true;
                     }
                     if (plan.stack_args == 0) return true;
-                    if (i != entry_index_) {
-                        bool stack_neutral_prefix = (i > entry_index_);
-                        std::size_t lo = entry_index_;
-                        std::size_t hi = i;
-                        bool allow_ebp = true;
-                        if (stack_neutral_prefix && hi - lo >= 3 &&
-                            insns_[lo].op == Op::Push &&
-                            insns_[lo].operand_count == 1 &&
-                            insns_[lo].operands[0].kind == OperandKind::Reg &&
-                            insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
-                            insns_[lo].operands[0].reg.index == 5 &&
-                            insns_[lo + 1].op == Op::Mov &&
-                            insns_[lo + 1].operand_count == 2 &&
-                            insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
-                            insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                            insns_[lo + 1].operands[0].reg.index == 5 &&
-                            insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
-                            insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
-                            insns_[lo + 1].operands[1].reg.index == 4 &&
-                            insns_[hi - 1].op == Op::Pop &&
-                            insns_[hi - 1].operand_count == 1 &&
-                            insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
-                            insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                            insns_[hi - 1].operands[0].reg.index == 5) {
-                            lo += 2;
-                            hi -= 1;
-                            allow_ebp = false;
-                        }
-                        for (std::size_t k = lo;
-                             stack_neutral_prefix && k < hi; ++k) {
-                            const DecodedInsn& p = insns_[k];
-                            if (p.op != Op::Mov ||
-                                p.operands.empty() ||
-                                p.operands[0].kind != OperandKind::Reg ||
-                                p.operands[0].reg.cls != RegClass::Gpr32 ||
-                                p.operands[0].reg.index == 4 ||
-                                (!allow_ebp && p.operands[0].reg.index == 5)) {
-                                stack_neutral_prefix = false;
-                            }
-                        }
-                        if (!stack_neutral_prefix) {
-                            finish_manual(
-                                "no pending stack args for tail jmp stack args " +
-                                std::to_string(plan.stack_args));
-                            return false;
-                        }
-                    }
-                    if (!(i < esp_delta_known_.size() &&
-                          esp_delta_known_[i] &&
-                          esp_delta_before_[i] == 0)) {
+                    if (!entry_stack_prefix_neutral(i)) {
                         finish_manual(
-                            "entry stack args require esp at entry value");
+                            "no pending stack args for tail jmp stack args " +
+                            std::to_string(plan.stack_args));
                         return false;
                     }
                     std::string stack_detail;
@@ -20087,7 +20087,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         if (caller_kind != abi::ReturnKind::U32) {
                             finish_manual(
                                 "override tail jmp requires u32 caller return kind");
-                        } else if (unverified_sp_before[i]) {
+                        } else if (unverified_sp_before_[i]) {
                             finish_manual(
                                 "stack pointer adjusted before tail jmp");
                         } else if (!prepare_stack()) {
@@ -20154,7 +20154,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                                     : "target ABI unavailable: " + abi_detail);
                         } else if (target_abs_slot_written(import_slot)) {
                             finish_manual("absolute slot written in function");
-                        } else if (unverified_sp_before[i]) {
+                        } else if (unverified_sp_before_[i]) {
                             finish_manual(
                                 "stack pointer adjusted before tail jmp");
                         } else {
@@ -20201,7 +20201,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         finish_manual(abi_detail.empty()
                                           ? std::string("target ABI unavailable")
                                           : abi_detail);
-                    } else if (unverified_sp_before[i]) {
+                    } else if (unverified_sp_before_[i]) {
                         finish_manual(
                             "stack pointer adjusted before tail jmp");
                     } else if (group_abi_st0(target_info.resolved_ea)) {
@@ -20301,7 +20301,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                         finish_manual(sig.detail);
                         plan.status = sig.status;
                         tail_jump_plans_[i] = plan;
-                    } else if (unverified_sp_before[i]) {
+                    } else if (unverified_sp_before_[i]) {
                         finish_manual(
                             "stack pointer adjusted before tail jmp");
                     } else if (!prepare_stack()) {
@@ -22102,48 +22102,8 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                             }
                         }
                     } else if (plan.uses_entry_stack) {
-                        bool stack_neutral_prefix = (index == entry_index_);
-                        if (!stack_neutral_prefix && index > entry_index_) {
-                            std::size_t lo = entry_index_;
-                            std::size_t hi = index;
-                            bool allow_ebp = true;
-                            if (hi - lo >= 3 &&
-                                insns_[lo].op == Op::Push &&
-                                insns_[lo].operand_count == 1 &&
-                                insns_[lo].operands[0].kind == OperandKind::Reg &&
-                                insns_[lo].operands[0].reg.cls == RegClass::Gpr32 &&
-                                insns_[lo].operands[0].reg.index == 5 &&
-                                insns_[lo + 1].op == Op::Mov &&
-                                insns_[lo + 1].operand_count == 2 &&
-                                insns_[lo + 1].operands[0].kind == OperandKind::Reg &&
-                                insns_[lo + 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                                insns_[lo + 1].operands[0].reg.index == 5 &&
-                                insns_[lo + 1].operands[1].kind == OperandKind::Reg &&
-                                insns_[lo + 1].operands[1].reg.cls == RegClass::Gpr32 &&
-                                insns_[lo + 1].operands[1].reg.index == 4 &&
-                                insns_[hi - 1].op == Op::Pop &&
-                                insns_[hi - 1].operand_count == 1 &&
-                                insns_[hi - 1].operands[0].kind == OperandKind::Reg &&
-                                insns_[hi - 1].operands[0].reg.cls == RegClass::Gpr32 &&
-                                insns_[hi - 1].operands[0].reg.index == 5) {
-                                lo += 2;
-                                hi -= 1;
-                                allow_ebp = false;
-                            }
-                            stack_neutral_prefix = true;
-                            for (std::size_t k = lo;
-                                 stack_neutral_prefix && k < hi; ++k) {
-                                const DecodedInsn& p = insns_[k];
-                                if (p.op != Op::Mov || p.operands.empty() ||
-                                    p.operands[0].kind != OperandKind::Reg ||
-                                    p.operands[0].reg.cls != RegClass::Gpr32 ||
-                                    p.operands[0].reg.index == 4 ||
-                                    (!allow_ebp &&
-                                     p.operands[0].reg.index == 5)) {
-                                    stack_neutral_prefix = false;
-                                }
-                            }
-                        }
+                        const bool stack_neutral_prefix =
+                            entry_stack_prefix_neutral(index);
                         if (!stack_neutral_prefix || !pending_.empty()) {
                             ready = false;
                             fail_detail =

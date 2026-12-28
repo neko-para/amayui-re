@@ -9370,6 +9370,111 @@ void guard_indirect_tail_jump_lowering() {
         remember("indirect tail jmp reachable add esp predecessor", r.definition);
     }
 
+    // 13d) End-to-end 0x004534F0 shape without an override. A standard entry
+    //      frame is followed by a flag-only cmp + local jz, then the vtable
+    //      tail jump. The shared stack-neutral prefix predicate must accept
+    //      cmp/jz in infer, prepare_stack and emit, forwarding the caller's
+    //      declared ecx + one stack argument.
+    {
+        BodyAbiResolution abi = make_stack_abi({0});
+        abi.ecx = true;
+        abi.cleanup = CleanupOwner::Callee;
+        abi.ret_imm_bytes = 4;
+        const EmitResult r = emit_bytes(
+            bytes_of({
+                0x55,                    // push ebp
+                0x8B, 0xEC,              // mov ebp, esp
+                0x83, 0xB9, 0x10, 0x04, 0x00, 0x00, 0x00,
+                                         // cmp dword [ecx+410h], 0
+                0x74, 0x0E,              // jz L_0045350A
+                0x8B, 0x89, 0x10, 0x04, 0x00, 0x00,
+                                         // mov ecx, [ecx+410h]
+                0x8B, 0x01,              // mov eax, [ecx]
+                0x8B, 0x40, 0x04,        // mov eax, [eax+4]
+                0x5D,                    // pop ebp
+                0xFF, 0xE0,              // jmp eax @0x00401018
+                0x5D,                    // pop ebp
+                0xC2, 0x04, 0x00,        // retn 4
+            }),
+            make_facts(BodyFrameKind::StandardEbp), abi);
+        require_no_manual(r, "0x004534F0 shape no override: auto");        check(has(r, "rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
+                     "std::uint32_t /*arg0*/)>(eax)(ecx, arg0);"),
+              "0x004534F0 shape no override: forwards ecx + arg0");
+        const IndirectCallRecord* rec = jmp_record(r, kEntry + 24);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->stack_args == 1 && rec->ecx,
+              "0x004534F0 shape no override: auto-inferred ecx + arg0 record");
+        remember("0x004534F0 shape no override", r.definition);
+    }
+
+    // 13e) A reachable direct call to a known Caller/0 target inside the
+    //      prefix leaves ESP balanced and unverified_sp_before false, but the
+    //      prefix whitelist must still reject it (a call is not stack-neutral
+    //      for entry argument forwarding even when its net ESP delta is 0).
+    {
+        BodyAbiResolution abi = make_stack_abi({0});
+        abi.ecx = true;
+        abi.cleanup = CleanupOwner::Callee;
+        abi.ret_imm_bytes = 4;
+        BodyAbiResolution callee = make_abi();  // Caller cleanup, 0 slots
+        GuardTargets t;
+        t.abis.push_back(EmitAbiEntry{kEntry + 0x100u, &callee, false});
+        EmitIndex index = t.index();
+        const EmitResult r = emit_bytes(
+            bytes_of({
+                0x55, 0x8B, 0xEC,
+                0xE8, 0xF8, 0x00, 0x00, 0x00,  // call 0x00401100 (Caller/0)
+                0x83, 0xB9, 0x10, 0x04, 0x00, 0x00, 0x00,
+                0x74, 0x0E,
+                0x8B, 0x89, 0x10, 0x04, 0x00, 0x00,
+                0x8B, 0x01,
+                0x8B, 0x40, 0x04,
+                0x5D,
+                0xFF, 0xE0,                    // jmp eax @0x0040101D
+                0x5D,
+                0xC2, 0x04, 0x00,
+            }),
+            make_facts(BodyFrameKind::StandardEbp), abi, &index);
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 29, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 29,
+                              "no pending stack args for tail jmp stack args 1"),
+              "0x004534F0 prefix direct call: still manual at prefix gate");
+        remember("0x004534F0 prefix direct call", r.definition);
+    }
+
+    // 13f) A memory store into the declared entry argument slot leaves ESP
+    //      balanced and unverified_sp_before false, but a prefix memory write
+    //      must still be rejected (it mutates the forwarded entry argument).
+    {
+        BodyAbiResolution abi = make_stack_abi({0});
+        abi.ecx = true;
+        abi.cleanup = CleanupOwner::Callee;
+        abi.ret_imm_bytes = 4;
+        const EmitResult r = emit_bytes(
+            bytes_of({
+                0x55, 0x8B, 0xEC,
+                0xC7, 0x45, 0x08, 0x00, 0x00, 0x00, 0x00,
+                                         // mov dword [ebp+8], 0 (arg0)
+                0x83, 0xB9, 0x10, 0x04, 0x00, 0x00, 0x00,
+                0x74, 0x0E,
+                0x8B, 0x89, 0x10, 0x04, 0x00, 0x00,
+                0x8B, 0x01,
+                0x8B, 0x40, 0x04,
+                0x5D,
+                0xFF, 0xE0,                    // jmp eax @0x0040101F
+                0x5D,
+                0xC2, 0x04, 0x00,
+            }),
+            make_facts(BodyFrameKind::StandardEbp), abi);
+        check(!has(r, "rt::resolve_fn<") &&
+                  has_spot_at(r, kEntry + 31, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry + 31,
+                              "no pending stack args for tail jmp stack args 1"),
+              "0x004534F0 prefix entry arg write: still manual at prefix gate");
+        remember("0x004534F0 prefix entry arg write", r.definition);
+    }
+
     // 14) Entry-stack mode without declared contiguous stack params is refused.
     {
         IndirectOverride ov = zero_override(kEntry);
