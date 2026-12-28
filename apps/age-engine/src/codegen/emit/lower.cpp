@@ -18712,8 +18712,9 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                 }
                             }
                         }
-                        if (arg_window >
-                            local_push + phi_prefix + fresh_inherited) {
+                        if (!opt_.optimistic_indirect_pending &&
+                            arg_window >
+                                local_push + phi_prefix + fresh_inherited) {
                             ambiguous.push_back(
                                 {Reason::IndirectSignatureAmbiguous,
                                  "consecutive unresolved indirect calls: pending "
