@@ -1,10 +1,11 @@
 # CTX — 交接快照（2026-12-28 晚 · main）
 
 > 本文件仅记录当前交接状态；真源仍是 git、`docs/` 与源码。
-> 代码基线：`6a3d4089`（`feat(age-engine): switch body extent fence to entries-v2`，未 push）。
+> 代码基线：`6a3d4089`（`feat(age-engine): switch body extent fence to entries-v2`）；当前 HEAD `51645d4f`（本次 CTX 更新），未 push。
 > 工作树干净；`apps/age-engine/generated/` 已按当前 HEAD 重生成。
 > 当前主线：**入口/归属 + SEH 联合模型重构**（用户要求暂停其它修复，先解决入口识别）。
-> 尚未完成的内容主列表在 §2，下一动作在 §5。
+> **2026-12-28 22:27 用户指令：停止现有任务。** 无活动 subagent / 后台任务；goal 为 paused / disarmed；不再自动续轮，恢复须用户显式指示。
+> 尚未完成的内容主列表在 §2，暂停前下一步在 §4。
 
 ## 1. 自上一快照（`c14d2f7c`）起已入库
 
@@ -45,10 +46,11 @@
 
 ## 2. 尚未完成 / 阻塞（按优先级）
 
-### 2.1 entry 集完整性（**下一优先，Stage 3.5 前不可宣称重识别完成**）
+### 2.1 entry 集完整性（用户停止前的下一优先；Stage 3.5 前不可宣称重识别完成）
 
 用户要求核“重新识别后变化的 entry 是否真的 should”。审计：`entry-delta-audit.md` / `entry-appear-audit.md` /
-`entry-appear-candidates.tsv`；设计修订：`entry-completeness-amendment.md`（547 行，**尚未经 glm-5.3 复审**）。
+`entry-appear-candidates.tsv`；设计修订：`entry-completeness-amendment.md`（547 行，**尚未经 glm-5.3 复审**；
+本次复审已启动，但在用户 22:27 下达停止指令时中断，未写出报告/无 verdict）。
 
 - v2 entry 集 = `role∈{func,thunk.import,thunk.tail,thunk.adjustor}` = **4655**；旧 5550→4655 减少 895。
   895 中 890 `legacy_provisional`（887 unresolved + 3 continuation，仍保留 v1 body/prototype/dispatch；
@@ -93,9 +95,12 @@
 - 台账：`.tmp/manual-4c/ledger.md`
 - v1 真源仍为 `apps/age-engine/abi/{groups,group-ranges,eh-runtime,host-overrides,manual-overrides}.tsv`。
 
-## 4. 下一动作
+## 4. 暂停前的下一动作（**当前暂停；恢复须用户显式指示**）
 
-1. 把 entry-completeness-amendment 交 **opencode-go / glm-5.3** 复审；通过后按 §2.1 的顺序实现
-   Stage 3.5a / 2.5 / 3.5b（别先动 5557 数据），重签 Stage 3 gate 后再进 Stage 4。
-2. 保持 N1（5120B3 continuation）与 N2（A8 保留）裁决；Stage 4 之前不得删 A8 / 不得改 `tail_entries`。
-3. 入口识别完成后，回到原 goal（`<0x4C0000` manual 清零）。
+1. **当前无活动任务**。唯一在跑的 `entrymodel-review`（entry-completeness amendment 复审）已在收到用户
+   停止指令后结束，没有 review 报告/verdict；goal 已 pause/disarmed。不要自动重启。
+2. 恢复后第一步：重新把 entry-completeness-amendment 交 **opencode-go / glm-5.3** 复审（前一次被中断，
+   不算已审）；通过后按 §2.1 的顺序实现 Stage 3.5a / 2.5 / 3.5b（别先动 5557 数据），
+   重签 Stage 3 gate 后再进 Stage 4。
+3. 保持 N1（5120B3 continuation）与 N2（A8 保留）裁决；Stage 4 之前不得删 A8 / 不得改 `tail_entries`。
+4. 入口识别完成后，回到原 goal（`<0x4C0000` manual 清零）。
