@@ -32,9 +32,9 @@
 - **尚未实施**；不涉及异常分发/展开支持（核心策略：不支持异常，触发点直接 abort）。
 
 ### 1.4 sub_4DA000 分析与统一 ESP/EBP 帧寻址重构
-- 只读分析（`.tmp/manual-4da000/analysis.md`）：`sub_4DA000` 11 个 spot = 7 个 `lea arg_address_taken` + 4 个 `fld frame_indexed`，全部是局部数组索引；根因是 `plan_frame_usage` 按寄存器身份把 `base_esp` 判 `clean=false` 导致 frame image 关闭（5 处 `fstp [esp+disp]` 只是恰好触发），非形态不可算。
+- 只读分析（[`docs/05-redesign/2026-12-28-stack-anchors/analysis.md`](docs/05-redesign/2026-12-28-stack-anchors/analysis.md)）：`sub_4DA000` 11 个 spot = 7 个 `lea arg_address_taken` + 4 个 `fld frame_indexed`，全部是局部数组索引；根因是 `plan_frame_usage` 按寄存器身份把 `base_esp` 判 `clean=false` 导致 frame image 关闭（5 处 `fstp [esp+disp]` 只是恰好触发），非形态不可算。
 - 实现（`415922db`、`9bca747d`、`4c73e60b`、`c14d2f7c`）：StandardEbp 栈关系分析（probe 只进 relation 不进 D、dyn alloca 处理、未知/间接 call → Unknown）、共享 resolver、ESP/EBP 同坐标；`plan_memory`/`plan_x87_memory`/LEA/`read_operand` 共用；统一 frame storage/anchor 发射（`FrameScope(D)` + `frame_buf_ptr_uninit(D)` + 单 `dyn_esp`）；任意 pending 存在时 ESP relation 值物化 fail-closed；新增 `frame_buf_ptr_uninit` 保持旧零化/非零化语义分离。
-- 复审：设计复审 + 3 轮变更复审均完成（报告 `.tmp/manual-4da000/impl-review.md`），临时变异均红→还原→绿，最终放行。
+- 复审：设计复审 + 3 轮变更复审均完成（见 `docs/05-redesign/2026-12-28-stack-anchors/design-review.md`、`impl-review.md`），临时变异均红→还原→绿，最终放行。
 - 结果：`0x004DA000` 11→0 `emitted_auto`（`FrameScope(0x7f40)` + `frame_buf_ptr_uninit(0x7f40)` + 单 `dyn_esp`，无 MANUAL）；`0x004E70FD` 1→0 `emitted_auto`；`0x0050C87B`、`0x004B06D0` 相对改前基线仍 manual；auto→non-auto=0。
 - 生成物变化：36 个函数 body 变化（主要为 `frame_base()` 文本 → typed `frame_buf` 等价改写）；4 个 dyn+frame 存储变化（`0x004DA000`、`0x004E2130`、`0x005085DE`、`0x0050C4D0`）；`0x004F7C70`/`0x004F9AB0` 仍 manual，仅 `bt/bts` reason 由 `esp_relative` 变 `form_unsupported`。
 
@@ -86,10 +86,10 @@
 5. **emulator-lift shim 同步**：本批无已知 lift 偏差；未列 DDraw 槽（如 back buffer/GetAttachedSurface/FlipToGDISurface）按 loud trap。`kernel32!RaiseException`/`RtlUnwind` 仍是诊断 + abort（无 guest SEH 分发）。
 6. **跨函数内联债务**：`check_cross_fn_inline.mjs` 本轮未复跑；上次读数 `P0=0 P1=421 P2=0 P3=0`（旧基线，主要 CRT/Concurrency/EH 的 `proc → collapsed` 质量问题，不阻塞正确性）。
 
-## 5. 报告与落点（本机 .tmp，未跟踪）
+## 5. 报告与落点
 
 - SEH/EH 设计：`docs/05-redesign/2026-12-28-seh-recognition/{README,survey,design}.md`
-- `sub_4DA000`：`.tmp/manual-4da000/analysis.md`、`design-esp-ebp.md`、`design-review.md`、`impl-review.md`
-- 栈重构生成物对比：`.tmp/esp-impl-out/{before,after}/`；optimistic 读数：`.tmp/ctx-opt-out/`
+- 统一 ESP/EBP 栈寻址（`sub_4DA000`）分析与设计/复审：`docs/05-redesign/2026-12-28-stack-anchors/{README,analysis,design,design-review,impl-review}.md`
+- 本地 scratch（未入库，可按需重生成）：栈重构生成物对比 `.tmp/esp-impl-out/{before,after}/`；optimistic 读数 `.tmp/ctx-opt-out/`
 - 默认生成物：`apps/age-engine/generated/`（gitignored，已按当前 HEAD 重生成）
 - 两棵工作树：`main` 与 `dev` 同在 `c14d2f7c`，工作树干净，未 push。
