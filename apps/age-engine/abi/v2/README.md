@@ -13,10 +13,11 @@ Stage 3 起 `body_emit_gen` 从 `entries-v2.tsv` 第 12 列（`fence`）读取 F
 
 | 文件 | 内容 |
 |---|---|
-| `entries-v2.tsv` | v1 `groups.tsv` 每个 EA 一行的**全映射**（不只 entry），12 列：`ea role disposition owner_ea tail_target_ea evidence_class seed_class seed_strong v1_kind v1_status v1_static_insns fence`。`ea` 与 `groups.tsv` 双射；表按 `ea` 数值升序。 |
+| `eh-owner-v2.tsv` | v2.1 新增：4 个 EH `not_generated` 行的 owner 归属声明，5 列：`ea owner_kind owner_ea owner_set source`。按 `ea` 数值升序。 |
+| `entries-v2.tsv` | v2.1（14 列）：v1 `groups.tsv` 全映射（`origin=v1_group`，5,550 行）+ 新发现 seed（`origin=new_seed`，7 行），共 5,557 行。列：`ea role disposition owner_ea tail_target_ea evidence_class seed_class seed_strong v1_kind v1_status v1_static_insns fence origin v2_insns`。表按 `ea` 数值升序。 |
 | `ownership-v2.tsv` | 逐指令的 owner 声明，3 列：`instruction_ea owner_ea kind`。是 **v1 declared partition 按 `entries-v2.owner_ea` 的重投影**，不是 v2 final extent、不是 emitter body 范围。按 `(instruction_ea, owner_ea)` 数值升序。 |
 | `shared-tail-chunk-v2.tsv` | 只登记 v1 declared 双属指令，3 列：`instruction_ea owners source`（`owners` 逗号分隔升序，≥2；`source = v1-declared-insn`）。 |
-| `SHA256SUMS` | 只覆盖上面 3 张数据表，3 行 `<64 位小写 hex>  <filename>`，文件名升序；guard 逐字节重算校验。 |
+| `SHA256SUMS` | 覆盖上面 4 张数据表，4 行 `<64 位小写 hex>  <filename>`，文件名升序（`eh-owner-v2.tsv`、`entries-v2.tsv`、`ownership-v2.tsv`、`shared-tail-chunk-v2.tsv`）；guard 逐字节重算校验。 |
 | `PROVENANCE.tsv` | 生成来源：`kind path sha256 bytes`，`kind ∈ {input,tool,stage1,output}`。记录 Stage 1 的 11 个输入、工具、9 个输出与 v2 输出；**guard 不读它**（其中的 `.tmp` 输入也不能从 repo 复原）。 |
 
 ## schema 与枚举（公共编码）
@@ -40,6 +41,8 @@ EA = `0x` + 8 位**大写**十六进制；无值 = `-`；整数十进制；枚�
 | `v1_status` | `emitted_auto \| emitted_local_manual \| host_override \| not_generated`（读自 Stage 1 evidence 的 v1 manifest status；guard 不能从 tracked 文件复算）。 |
 | `v1_static_insns` | 十进制，必须等于 `groups.tsv` 的 `static_insns`。 |
 | `fence` | `yes \| no`，**Stage 3 的 F 唯一来源**。 |
+| `origin` | v2.1 新增：`v1_group \| new_seed`。`v1_group` 对应 v1 `groups.tsv` 双射行；`new_seed` 为新增种子行（`v1_kind='-'`, `v1_status='-'`, `v1_static_insns=0`, `fence='yes'`）。 |
+| `v2_insns` | v2.1 新增：十进制。`v1_group` 行初值等于 `v1_static_insns`，`new_seed` 行初值为 `0`。 |
 
 `fence` 公式（Stage 2 冻结，Stage 3 照用，不得按 role 重算）：
 

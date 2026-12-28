@@ -248,6 +248,8 @@ struct Entry {
     std::string v1_status;
     u64 v1_static = 0;
     std::string fence;
+    std::string origin;
+    u64 v2_insns = 0;
 };
 
 struct GroupRow {
@@ -279,9 +281,11 @@ struct EhRow {
     std::string disposition;
 };
 
+const char* kEhOwnerHeader = "ea\towner_kind\towner_ea\towner_set\tsource";
 const char* kEntriesHeader =
     "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
-    "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence";
+    "seed_class\tseed_strong\tv1_kind\tv1_status\tv1_static_insns\tfence\t"
+    "origin\tv2_insns";
 const char* kOwnershipHeader = "instruction_ea\towner_ea\tkind";
 const char* kSharedHeader = "instruction_ea\towners\tsource";
 
@@ -309,7 +313,8 @@ int main(int argc, char** argv) {
     if (v2dir.empty() || v2dir.back() != '/') v2dir += '/';
 
     const std::vector<std::string> names = {
-        "entries-v2.tsv", "ownership-v2.tsv", "shared-tail-chunk-v2.tsv"};
+        "eh-owner-v2.tsv", "entries-v2.tsv", "ownership-v2.tsv",
+        "shared-tail-chunk-v2.tsv"};
     std::map<std::string, LoadResult> files;
     for (const std::string& name : names) {
         const std::string path = v2dir + name;
@@ -331,6 +336,9 @@ int main(int argc, char** argv) {
     }
 
     // ---- I7: exact headers ----
+    if (files["eh-owner-v2.tsv"].lines[0] != kEhOwnerHeader) {
+        return fail("eh-owner-v2.tsv: header does not match the frozen schema");
+    }
     if (files["entries-v2.tsv"].lines[0] != kEntriesHeader) {
         return fail("entries-v2.tsv: header does not match the frozen schema");
     }
@@ -341,9 +349,9 @@ int main(int argc, char** argv) {
         return fail("shared-tail-chunk-v2.tsv: header does not match the frozen schema");
     }
 
-    // ---- I7: SHA256SUMS covers exactly the three data tables, fixed order ----
-    if (sha_file.lines.size() != 3) {
-        return fail("SHA256SUMS: expected exactly 3 data-table lines, got " +
+    // ---- I7: SHA256SUMS covers exactly the four data tables, fixed order ----
+    if (sha_file.lines.size() != 4) {
+        return fail("SHA256SUMS: expected exactly 4 data-table lines, got " +
                     std::to_string(sha_file.lines.size()));
     }
     for (std::size_t i = 0; i < names.size(); ++i) {
@@ -367,6 +375,44 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- Parse eh-owner-v2.tsv (strict) ----
+    {
+        const auto& eh_owner_lines = files["eh-owner-v2.tsv"].lines;
+        if (eh_owner_lines.size() != 5) {
+            return fail("eh-owner-v2.tsv: expected 4 data rows, got " +
+                        std::to_string(eh_owner_lines.size() - 1));
+        }
+        bool eo_prev = false;
+        u32 eo_prev_ea = 0;
+        for (std::size_t i = 1; i < eh_owner_lines.size(); ++i) {
+            const std::vector<std::string> f = split_tabs(eh_owner_lines[i]);
+            const std::string where = "eh-owner-v2.tsv line " + std::to_string(i + 1);
+            if (f.size() != 5) {
+                return fail(where + ": expected 5 columns, got " +
+                            std::to_string(f.size()));
+            }
+            u32 ea = 0;
+            if (!parse_ea_strict(f[0], &ea)) {
+                return fail(where + ": invalid ea " + f[0]);
+            }
+            if (eo_prev && ea <= eo_prev_ea) {
+                return fail(where + ": ea " + hx(ea) +
+                            " is not strictly ascending / duplicated");
+            }
+            eo_prev = true;
+            eo_prev_ea = ea;
+            if (f[1].empty()) return fail(where + ": empty owner_kind");
+            if (f[2] != "-") {
+                u32 owner = 0;
+                if (!parse_ea_strict(f[2], &owner)) {
+                    return fail(where + ": invalid owner_ea " + f[2]);
+                }
+            }
+            if (f[3].empty()) return fail(where + ": empty owner_set");
+            if (f[4].empty()) return fail(where + ": empty source");
+        }
+    }
+
     // ---- Parse entries-v2.tsv (strict) ----
     std::vector<Entry> entries;
     const auto& entry_lines = files["entries-v2.tsv"].lines;
@@ -375,8 +421,8 @@ int main(int argc, char** argv) {
     for (std::size_t i = 1; i < entry_lines.size(); ++i) {
         const std::vector<std::string> f = split_tabs(entry_lines[i]);
         const std::string where = "entries-v2.tsv line " + std::to_string(i + 1);
-        if (f.size() != 12) {
-            return fail(where + ": expected 12 columns, got " +
+        if (f.size() != 14) {
+            return fail(where + ": expected 14 columns, got " +
                         std::to_string(f.size()));
         }
         Entry e;
@@ -406,6 +452,13 @@ int main(int argc, char** argv) {
             return fail(where + ": invalid v1_static_insns " + f[10]);
         }
         e.fence = f[11];
+        e.origin = f[12];
+        if (!parse_u64_dec(f[13], &e.v2_insns)) {
+            return fail(where + ": invalid v2_insns " + f[13]);
+        }
+        if (e.origin != "v1_group" && e.origin != "new_seed") {
+            return fail(where + ": invalid origin " + e.origin);
+        }
         if (!valid_role(e.role)) return fail(where + ": invalid role " + e.role);
         if (!one_of(e.disposition, {"emit_guest", "host_override",
                                     "not_generated", "legacy_provisional",
@@ -426,12 +479,27 @@ int main(int argc, char** argv) {
         if (e.seed_strong != "yes" && e.seed_strong != "no") {
             return fail(where + ": invalid seed_strong " + e.seed_strong);
         }
-        if (!one_of(e.v1_kind, {"proc", "collapsed", "label"})) {
-            return fail(where + ": invalid v1_kind " + e.v1_kind);
-        }
-        if (!one_of(e.v1_status, {"emitted_auto", "emitted_local_manual",
-                                  "host_override", "not_generated"})) {
-            return fail(where + ": invalid v1_status " + e.v1_status);
+        if (e.origin == "v1_group") {
+            if (!one_of(e.v1_kind, {"proc", "collapsed", "label"})) {
+                return fail(where + ": invalid v1_kind " + e.v1_kind);
+            }
+            if (!one_of(e.v1_status, {"emitted_auto", "emitted_local_manual",
+                                      "host_override", "not_generated"})) {
+                return fail(where + ": invalid v1_status " + e.v1_status);
+            }
+        } else {
+            if (e.v1_kind != "-") {
+                return fail(where + ": new_seed must have v1_kind '-', got " + e.v1_kind);
+            }
+            if (e.v1_status != "-") {
+                return fail(where + ": new_seed must have v1_status '-', got " + e.v1_status);
+            }
+            if (e.v1_static != 0) {
+                return fail(where + ": new_seed must have v1_static_insns 0");
+            }
+            if (e.fence != "yes") {
+                return fail(where + ": new_seed must have fence 'yes'");
+            }
         }
         if (e.fence != "yes" && e.fence != "no") {
             return fail(where + ": invalid fence " + e.fence);
@@ -476,13 +544,18 @@ int main(int argc, char** argv) {
             return fail("groups.tsv: duplicate ea " + hx(g.ea));
         }
     }
-    if (groups.size() != entries.size()) {
+    std::size_t v1_group_count = 0;
+    for (const Entry& e : entries) {
+        if (e.origin == "v1_group") ++v1_group_count;
+    }
+    if (groups.size() != v1_group_count) {
         std::ostringstream m;
-        m << "entries-v2.tsv EA count " << entries.size()
+        m << "entries-v2.tsv v1_group EA count " << v1_group_count
           << " != groups.tsv EA count " << groups.size();
         return fail(m.str());
     }
     for (const Entry& e : entries) {
+        if (e.origin != "v1_group") continue;
         const auto it = groups.find(e.ea);
         if (it == groups.end()) {
             return fail("entries-v2.tsv EA " + hx(e.ea) +
@@ -665,6 +738,9 @@ int main(int argc, char** argv) {
 
     // ---- §5.1 per-entry relations ----
     for (const Entry& e : entries) {
+        if (e.origin == "new_seed") {
+            continue;
+        }
         const bool in_host = hosts.count(e.ea) != 0;
         const bool in_deny = denies.count(e.ea) != 0;
         const bool in_eh_notgen = eh_notgen.count(e.ea) != 0;
@@ -986,13 +1062,22 @@ int main(int argc, char** argv) {
         const auto inst_it = entry_by.find(row.ins);
         if (inst_it != entry_by.end()) {
             const Entry& inst = *inst_it->second;
-            const bool self_owner =
-                entry_role(inst.role) ||
-                (inst.has_owner && inst.owner == inst.ea);
-            if (self_owner && row.owner != row.ins) {
-                return fail("ownership-v2.tsv: entry-role instruction " +
-                            hx(row.ins) + " is assigned to another owner " +
-                            hx(row.owner));
+            if (inst.origin == "new_seed") {
+                if (!inst.has_owner || row.owner != inst.owner) {
+                    return fail("ownership-v2.tsv: new_seed entry " +
+                                hx(row.ins) + " owner " + hx(row.owner) +
+                                " does not match entries-v2.tsv owner " +
+                                (inst.has_owner ? hx(inst.owner) : std::string("-")));
+                }
+            } else {
+                const bool self_owner =
+                    entry_role(inst.role) ||
+                    (inst.has_owner && inst.owner == inst.ea);
+                if (self_owner && row.owner != row.ins) {
+                    return fail("ownership-v2.tsv: entry-role instruction " +
+                                hx(row.ins) + " is assigned to another owner " +
+                                hx(row.owner));
+                }
             }
         }
     }
@@ -1157,7 +1242,9 @@ int main(int argc, char** argv) {
     {
         std::map<u32, u64> expected;
         for (const Entry& e : entries) {
-            if (e.has_owner) expected[e.owner] += e.v1_static;
+            if (e.origin == "v1_group" && e.has_owner) {
+                expected[e.owner] += e.v1_static;
+            }
         }
         std::map<u32, u64> actual;
         for (const OwnRow& row : own_rows) ++actual[row.owner];
