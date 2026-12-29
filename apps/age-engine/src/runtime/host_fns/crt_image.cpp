@@ -193,7 +193,8 @@ std::uint32_t guest_fn_004EE130(std::uint32_t arg0, std::uint32_t arg1) {
 
 // The generated prototype carries the modeled incoming ECX as its first C++
 // parameter; `arg0` is the single stack argument ([ebp+8]).
-std::uint32_t guest_fn_004EE154(std::uint32_t ecx, std::uint32_t arg0) {
+std::uint32_t guest_fn_004EE154(std::uint32_t arg0) {
+    std::uint32_t ecx = 0;
     // __cinit(std::uint32_t initFloatingPrecision)
     const MemoryArena& memory = ::age::runtime::current_process().memory();
 
@@ -360,8 +361,7 @@ std::uint32_t guest_fn_004E7007(std::uint32_t arg0, std::uint32_t arg1) {
     seh_unimplemented(0x004E7007u, "_JumpToContinuation(void *,EHRegistrationNode *)");
 }
 
-std::uint32_t guest_fn_004E7039(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)ecx;
+std::uint32_t guest_fn_004E7039(std::uint32_t arg0, std::uint32_t arg1) {
     (void)arg0;
     (void)arg1;
     seh_unimplemented(0x004E7039u, "sub_4E7039");
@@ -449,8 +449,7 @@ std::uint32_t guest_fn_004EFF5E(std::uint32_t arg0) {
     seh_unimplemented(0x004EFF5Eu, "CallUnexpected(_s_ESTypeList const *)");
 }
 
-std::uint32_t guest_fn_004F0143(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)ecx;
+std::uint32_t guest_fn_004F0143(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
     (void)arg0;
     (void)arg1;
     (void)arg2;
@@ -521,8 +520,7 @@ std::uint32_t guest_fn_004FA18A(std::uint32_t ecx, std::uint32_t arg0, std::uint
     seh_unimplemented(0x004FA18Au, "__XcptFilter");
 }
 
-std::uint32_t guest_fn_00505BBA(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint64_t arg2, std::uint64_t arg4, std::uint64_t arg6, std::uint32_t arg8) {
-    (void)ecx;
+std::uint32_t guest_fn_00505BBA(std::uint32_t arg0, std::uint32_t arg1, std::uint64_t arg2, std::uint64_t arg4, std::uint64_t arg6, std::uint32_t arg8) {
     (void)arg0;
     (void)arg1;
     (void)arg2;
@@ -629,7 +627,7 @@ std::uint32_t guest_fn_004EC889() {
         std::abort();
     }
     if (*flag != 0u) {
-        return guest_fn_004FA907(0u);
+        return guest_fn_004FA907();
     }
     return 0u;
 }

@@ -103,10 +103,9 @@ std::uint32_t guest_fn_004F7C70(std::uint32_t arg0, std::uint32_t arg1) {
     }
 }
 
-std::uint32_t guest_fn_004F9AB0(std::uint32_t ecx, std::uint32_t arg0,
+std::uint32_t guest_fn_004F9AB0(std::uint32_t arg0,
                                 std::uint32_t arg1) {
     // _strpbrk(const char* str, const char* control)
-    (void)ecx;
     constexpr const char* kName = "_strpbrk";
     const MemoryArena& memory = ::age::runtime::current_process().memory();
 
@@ -130,10 +129,9 @@ std::uint32_t guest_fn_004F9AB0(std::uint32_t ecx, std::uint32_t arg0,
     }
 }
 
-std::uint32_t guest_fn_00506A30(std::uint32_t ecx, std::uint32_t arg0,
+std::uint32_t guest_fn_00506A30(std::uint32_t arg0,
                                 std::uint32_t arg1) {
     // _strrchr(const char* str, int ch)
-    (void)ecx;
     constexpr const char* kName = "_strrchr";
     const MemoryArena& memory = ::age::runtime::current_process().memory();
     const std::uint8_t target = static_cast<std::uint8_t>(arg1 & 0xFFu);
