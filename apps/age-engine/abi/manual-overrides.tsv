@@ -1284,3 +1284,10 @@ GROUP	crt_aullshr_00506F00	1	1	-	Caller	0	false	__aullshr(lo@eax, hi@edx, shift@
 REGS	crt_aullshr_00506F00	eax
 MEMBER	crt_aullshr_00506F00	0x00506F00
 RETEA	0x00506F00	u32	verified_aullshr_eax_edx_ecx
+# libvorbis MDCT helpers reading float* base pointer from incoming EAX.
+GROUP	vorbis_eax_004DDB80	1	0	0,4,8	Caller	0	true	sub_4DDB80: reads float* from incoming eax
+REGS	vorbis_eax_004DDB80	eax
+MEMBER	vorbis_eax_004DDB80	0x004DDB80
+GROUP	vorbis_eax_004DDEB0	1	1	0,4,8,12	Caller	0	true	sub_4DDEB0: reads float* from incoming eax
+REGS	vorbis_eax_004DDEB0	eax
+MEMBER	vorbis_eax_004DDEB0	0x004DDEB0
