@@ -44,9 +44,14 @@ std::uint32_t read_u32(ThreadCtx& thread, std::uint32_t ea) {
     std::memcpy(&v, thread.process->memory().base() + ea, 4u);
     return v;
 }
-float read_f32(ThreadCtx& thread, std::uint32_t ea) {
+std::uint32_t read_u32_mem(const std::uint8_t* ptr) {
+    std::uint32_t v = 0;
+    std::memcpy(&v, ptr, 4u);
+    return v;
+}
+float read_f32_mem(const std::uint8_t* ptr) {
     float f = 0.0f;
-    std::memcpy(&f, thread.process->memory().base() + ea, 4u);
+    std::memcpy(&f, ptr, 4u);
     return f;
 }
 bool write_u32(ThreadCtx& thread, std::uint32_t ea, std::uint32_t v) {
@@ -168,6 +173,258 @@ bool parse_fvf(std::uint32_t fvf, FvfLayout* out, std::string* why) {
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Vertex declaration (D3DVERTEXELEMENT9) multi-stream resolution
+// ---------------------------------------------------------------------------
+
+struct DeclElem {
+    std::uint32_t stream = 0;
+    std::uint32_t offset = 0;
+    std::uint32_t type = 0;   // D3DDECLTYPE
+    std::uint32_t usage = 0;  // D3DDECLUSAGE
+};
+
+struct DeclLayout {
+    bool present = false;
+    DeclElem pos;
+    DeclElem tex;
+    DeclElem color;
+    bool has_tex = false;
+    bool has_color = false;
+    std::uint32_t synth_stride = 0;  // 12 / 16 / 20 / 24
+    FvfLayout synth;
+};
+
+constexpr std::uint32_t kDeclFloat2 = 1u;
+constexpr std::uint32_t kDeclFloat3 = 2u;
+constexpr std::uint32_t kDeclD3DColor = 4u;
+constexpr std::uint32_t kDeclUsagePosition = 0u;
+constexpr std::uint32_t kDeclUsageTexCoord = 5u;
+constexpr std::uint32_t kDeclUsageColor = 10u;
+
+bool parse_vertex_decl(ThreadCtx& thread, std::uint32_t decl, DeclLayout* out,
+                       std::string* why) {
+    *out = DeclLayout{};
+    out->present = true;
+    if (thread.process == nullptr || decl == 0u ||
+        !thread.process->com().is_interface(decl, "IDirect3DVertexDeclaration9")) {
+        if (why) *why = "D3D9 流水线：顶点声明的元素表不可读（不是本模块建的 / 已被回收）";
+        return false;
+    }
+    const std::uint32_t decl_state = thread.process->com().user_of(decl);
+    if (decl_state == 0u ||
+        !readable(thread, decl_state, kVertexDeclHeaderBytes) ||
+        read_u32(thread, decl_state) != kVertexDeclMagic) {
+        if (why) *why = "D3D9 流水线：顶点声明的元素表不可读（不是本模块建的 / 已被回收）";
+        return false;
+    }
+    const std::uint32_t bytes = read_u32(thread, decl_state + kVertexDeclBytes);
+    if (bytes == 0u || (bytes % 8u) != 0u ||
+        !readable(thread, decl_state + kVertexDeclData, bytes)) {
+        if (why) *why = "D3D9 流水线：顶点声明的元素表不可读（不是本模块建的 / 已被回收）";
+        return false;
+    }
+    const std::uint8_t* elems =
+        thread.process->memory().base() + decl_state + kVertexDeclData;
+    bool have_pos = false;
+    for (std::uint32_t at = 0; at + 8u <= bytes; at += 8u) {
+        const std::uint32_t stream =
+            static_cast<std::uint32_t>(elems[at]) |
+            (static_cast<std::uint32_t>(elems[at + 1u]) << 8u);
+        if (stream == 0xFFu) break;  // D3DDECL_END
+        const std::uint32_t offset =
+            static_cast<std::uint32_t>(elems[at + 2u]) |
+            (static_cast<std::uint32_t>(elems[at + 3u]) << 8u);
+        const std::uint32_t type = elems[at + 4u];
+        const std::uint32_t usage = elems[at + 6u];
+        const std::uint32_t usage_index = elems[at + 7u];
+        DeclElem e;
+        e.stream = stream;
+        e.offset = offset;
+        e.type = type;
+        e.usage = usage;
+        if (usage == kDeclUsagePosition && usage_index == 0u &&
+            type == kDeclFloat3) {
+            out->pos = e;
+            have_pos = true;
+        } else if (usage == kDeclUsageTexCoord && usage_index == 0u &&
+                   type == kDeclFloat2) {
+            out->tex = e;
+            out->has_tex = true;
+        } else if (usage == kDeclUsageColor && usage_index == 0u &&
+                   type == kDeclD3DColor) {
+            out->color = e;
+            out->has_color = true;
+        } else {
+            if (why) {
+                char buf[176];
+                std::snprintf(
+                    buf, sizeof(buf),
+                    "D3D9 流水线：顶点声明的元素 stream=%u offset=%u type=%u usage=%u idx=%u 不在本线支持集"
+                    "（只支持 POSITION/FLOAT3、TEXCOORD0/FLOAT2、COLOR0/D3DCOLOR）",
+                    stream, offset, type, usage, usage_index);
+                *why = buf;
+            }
+            return false;
+        }
+        if (stream >= 2u) {
+            if (why) *why = "D3D9 流水线：顶点声明用到 stream≥2（本线只接 2 条流）";
+            return false;
+        }
+    }
+    if (!have_pos) {
+        if (why) *why = "D3D9 流水线：顶点声明里没有 POSITION(FLOAT3)";
+        return false;
+    }
+    FvfLayout l;
+    l.pos = PosKind::Xyz;
+    l.pos_offset = 0u;
+    l.min_stride = 12u;
+    if (out->has_tex) {
+        l.tex_count = 1u;
+        l.tex_size[0] = 2u;
+        l.tex_offset[0] = l.min_stride;
+        l.min_stride += 8u;
+    }
+    if (out->has_color) {
+        l.has_diffuse = true;
+        l.diffuse_offset = l.min_stride;
+        l.min_stride += 4u;
+    }
+    out->synth = l;
+    out->synth_stride = l.min_stride;
+    return true;
+}
+
+bool resolve_vertex_layout(ThreadCtx& thread, const DeviceState& state,
+                           bool allow_decl, FvfLayout* fvf_out,
+                           DeclLayout* decl_out, std::string* why) {
+    *fvf_out = FvfLayout{};
+    if (decl_out != nullptr) *decl_out = DeclLayout{};
+    if (state.vertex_decl != 0u) {
+        if (!allow_decl) {
+            if (why) *why = "D3D9 流水线：这一条 Draw 不支持顶点声明";
+            return false;
+        }
+        if (state.vertex_decl_gen != 0u &&
+            (thread.process == nullptr ||
+             !thread.process->com().find(state.vertex_decl) ||
+             thread.process->com().generation_of(state.vertex_decl) !=
+                 state.vertex_decl_gen)) {
+            if (why) *why = "D3D9 流水线：绑定的顶点声明已失效或被复用";
+            return false;
+        }
+        DeclLayout decl;
+        if (!parse_vertex_decl(thread, state.vertex_decl, &decl, why)) {
+            return false;
+        }
+        *fvf_out = decl.synth;
+        if (decl_out != nullptr) *decl_out = decl;
+        return true;
+    }
+    return parse_fvf(state.fvf, fvf_out, why);
+}
+
+bool build_decl_vertices(ThreadCtx& thread, const DeviceState& state,
+                         const char* method, const DeclLayout& d,
+                         std::uint32_t first, std::uint32_t count,
+                         std::vector<std::uint8_t>* out, std::string* why) {
+    (void)method;
+    struct StreamBinding {
+        const std::uint8_t* base = nullptr;
+        std::uint32_t offset = 0;
+        std::uint32_t stride = 0;
+        std::uint32_t length = 0;
+    } sb[2];
+    const DeclElem* used[3] = {
+        &d.pos,
+        d.has_tex ? &d.tex : nullptr,
+        d.has_color ? &d.color : nullptr,
+    };
+    auto& com = thread.process->com();
+    for (const DeclElem* e : used) {
+        if (e == nullptr) continue;
+        StreamBinding& s = sb[e->stream];
+        if (s.base != nullptr) continue;  // deduplicate per stream
+        const std::uint32_t vb_obj = state.streams[e->stream][0];
+        const std::uint32_t vb_gen = state.stream_gens[e->stream];
+        if (vb_obj == 0u) {
+            if (why) *why = "D3D9 流水线：顶点声明用到的流没有 SetStreamSource";
+            return false;
+        }
+        if (!com.find(vb_obj) || vb_gen == 0u ||
+            com.generation_of(vb_obj) != vb_gen ||
+            !com.is_interface(vb_obj, "IDirect3DVertexBuffer9")) {
+            if (why) *why = "D3D9 流水线：顶点声明绑定的顶点缓冲已失效或被复用";
+            return false;
+        }
+        BufferState vb{};
+        const std::uint32_t vb_ea = com.user_of(vb_obj);
+        if (vb_ea == 0u || !internal_load(thread, vb_ea, kBufferMagic, &vb) ||
+            vb.data == 0u || vb.length == 0u ||
+            !readable(thread, vb.data, vb.length)) {
+            if (why) *why = "D3D9 流水线：顶点声明绑定的顶点缓冲状态块无效";
+            return false;
+        }
+        s.base = thread.process->memory().base() + vb.data;
+        s.length = vb.length;
+        s.offset = state.streams[e->stream][1];
+        s.stride = state.streams[e->stream][2];
+        if (s.stride == 0u) {
+            if (why) *why = "D3D9 流水线：顶点声明的流步长是 0（SetStreamSource 没给 stride）";
+            return false;
+        }
+    }
+    const std::uint32_t elem_bytes[3] = {
+        12u,
+        d.has_tex ? 8u : 0u,
+        d.has_color ? 4u : 0u,
+    };
+    const std::uint64_t end_vert = static_cast<std::uint64_t>(first) + count;
+    for (int k = 0; k < 3; ++k) {
+        if (used[k] == nullptr) continue;
+        const StreamBinding& s = sb[used[k]->stream];
+        const std::uint64_t need =
+            static_cast<std::uint64_t>(s.offset) + end_vert * s.stride;
+        const std::uint64_t last_end =
+            count > 0u
+                ? (static_cast<std::uint64_t>(s.offset) +
+                   (end_vert - 1u) * s.stride + used[k]->offset + elem_bytes[k])
+                : static_cast<std::uint64_t>(s.offset);
+        if (need > s.length || last_end > s.length) {
+            char buf[192];
+            std::snprintf(
+                buf, sizeof(buf),
+                "D3D9 流水线：声明取顶点越过流 %u 的缓冲（需要 %llu B，缓冲 %u B，stride=%u）",
+                used[k]->stream,
+                static_cast<unsigned long long>(need > last_end ? need : last_end),
+                s.length, s.stride);
+            if (why) *why = buf;
+            return false;
+        }
+    }
+    out->assign(static_cast<std::size_t>(count) * d.synth_stride, 0u);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t idx = first + i;
+        std::uint8_t* dst =
+            out->data() + static_cast<std::size_t>(i) * d.synth_stride;
+        for (int k = 0; k < 3; ++k) {
+            if (used[k] == nullptr) continue;
+            const StreamBinding& s = sb[used[k]->stream];
+            const std::uint32_t dst_off =
+                k == 0 ? 0u
+                       : (k == 1 ? d.synth.tex_offset[0]
+                                 : d.synth.diffuse_offset);
+            std::memcpy(dst + dst_off,
+                        s.base + s.offset +
+                            static_cast<std::size_t>(idx) * s.stride +
+                            used[k]->offset,
+                        elem_bytes[k]);
+        }
+    }
+    return true;
+}
+
 struct ProcVertex {
     double clip[4] = {0, 0, 0, 1};
     bool pretransformed = false;
@@ -280,33 +537,36 @@ void apply_lighting(const DeviceState& state, const FvfLayout& layout,
     clamp_color(out);
 }
 
-void read_vec(ThreadCtx& thread, std::uint32_t ea, int count, double* out) {
-    for (int i = 0; i < count; ++i) out[i] = static_cast<double>(read_f32(thread, ea + static_cast<std::uint32_t>(i) * 4u));
+void read_vec_mem(const std::uint8_t* ptr, int count, double* out) {
+    for (int i = 0; i < count; ++i) {
+        out[i] = static_cast<double>(
+            read_f32_mem(ptr + static_cast<std::size_t>(i) * 4u));
+    }
 }
 
-bool process_vertex(ThreadCtx& thread, const DeviceState& state,
-                    const FvfLayout& layout, std::uint32_t ea, std::uint32_t stride,
-                    ProcVertex* out, std::string* why) {
-    if (!readable(thread, ea, layout.min_stride) || stride < layout.min_stride) {
+bool process_vertex_mem(const DeviceState& state, const FvfLayout& layout,
+                        const std::uint8_t* ptr, std::uint32_t stride,
+                        ProcVertex* out, std::string* why) {
+    if (ptr == nullptr || stride < layout.min_stride) {
         if (why) *why = "顶点数据越界或 stride 小于 FVF 最小步长";
         return false;
     }
     ProcVertex v;
     double pos_in[4] = {0, 0, 0, 1};
     if (layout.pos == PosKind::XyzRhw) {
-        read_vec(thread, ea + layout.pos_offset, 4, pos_in);
+        read_vec_mem(ptr + layout.pos_offset, 4, pos_in);
         v.pretransformed = true;
     } else {
         if (layout.pos == PosKind::Xyzw) {
-            read_vec(thread, ea + layout.pos_offset, 4, pos_in);
+            read_vec_mem(ptr + layout.pos_offset, 4, pos_in);
         } else {
-            read_vec(thread, ea + layout.pos_offset, 3, pos_in);
+            read_vec_mem(ptr + layout.pos_offset, 3, pos_in);
             pos_in[3] = 1.0;
         }
     }
     double diffuse[4] = {1, 1, 1, 1};
     if (layout.has_diffuse) {
-        color_from_d3d(read_u32(thread, ea + layout.diffuse_offset), diffuse);
+        color_from_d3d(read_u32_mem(ptr + layout.diffuse_offset), diffuse);
     }
     double uv[2] = {0, 0};
     std::uint32_t texcoord_index = state.stage_state[0][11] & 0xFFFFu;
@@ -314,17 +574,16 @@ bool process_vertex(ThreadCtx& thread, const DeviceState& state,
         if (texcoord_index >= layout.tex_count) texcoord_index = 0u;
         const std::uint32_t off = layout.tex_offset[texcoord_index];
         const std::uint32_t size = layout.tex_size[texcoord_index];
-        uv[0] = static_cast<double>(read_f32(thread, ea + off));
-        if (size >= 2u) uv[1] = static_cast<double>(read_f32(thread, ea + off + 4u));
+        uv[0] = static_cast<double>(read_f32_mem(ptr + off));
+        if (size >= 2u) uv[1] = static_cast<double>(read_f32_mem(ptr + off + 4u));
     }
     double normal[3] = {0, 0, 1};
-    if (layout.has_normal) read_vec(thread, ea + layout.normal_offset, 3, normal);
+    if (layout.has_normal) read_vec_mem(ptr + layout.normal_offset, 3, normal);
 
     if (layout.pos == PosKind::XyzRhw) {
         v.sx = pos_in[0];
         v.sy = pos_in[1];
         v.sz = pos_in[2];
-        for (int i = 0; i < 4; ++i) { }
         v.r = diffuse[0]; v.g = diffuse[1]; v.b = diffuse[2]; v.a = diffuse[3];
         v.u = uv[0]; v.v = uv[1];
         *out = v;
@@ -355,6 +614,17 @@ bool process_vertex(ThreadCtx& thread, const DeviceState& state,
     v.v = uv[1];
     *out = v;
     return true;
+}
+
+bool process_vertex(ThreadCtx& thread, const DeviceState& state,
+                    const FvfLayout& layout, std::uint32_t ea, std::uint32_t stride,
+                    ProcVertex* out, std::string* why) {
+    if (!readable(thread, ea, layout.min_stride) || stride < layout.min_stride) {
+        if (why) *why = "顶点数据越界或 stride 小于 FVF 最小步长";
+        return false;
+    }
+    return process_vertex_mem(
+        state, layout, thread.process->memory().base() + ea, stride, out, why);
 }
 
 // ---------------------------------------------------------------------------
@@ -1388,7 +1658,10 @@ std::uint32_t drawPrimitiveUP(ThreadCtx& thread, std::uint32_t dev,
         return kInvalidCall;
     }
     FvfLayout layout;
-    if (!parse_fvf(state.fvf, &layout, why)) return kInvalidCall;
+    DeclLayout decl;
+    if (!resolve_vertex_layout(thread, state, false, &layout, &decl, why)) {
+        return kInvalidCall;
+    }
     if (!validate_stride(layout, stride, why)) return kInvalidCall;
     if (prim_count == 0u) return kSOk;
     const std::uint32_t count = index_count_for_prim(prim, prim_count, why);
@@ -1504,36 +1777,49 @@ std::uint32_t drawPrimitive(ThreadCtx& thread, std::uint32_t dev,
         return kInvalidCall;
     }
     FvfLayout layout;
-    if (!parse_fvf(state.fvf, &layout, why)) return kInvalidCall;
+    DeclLayout decl;
+    if (!resolve_vertex_layout(thread, state, true, &layout, &decl, why)) {
+        return kInvalidCall;
+    }
     if (prim_count == 0u) return kSOk;
     const std::uint32_t count = index_count_for_prim(prim, prim_count, why);
     if (count == 0u) return kInvalidCall;
-    const std::uint32_t vb_obj = state.streams[0][0];
-    if (vb_obj == 0u) {
-        if (why) *why = "DrawPrimitive has no stream 0 vertex buffer";
-        return kInvalidCall;
+    std::uint32_t data_ea = 0u;
+    std::uint32_t stride = 0u;
+    std::vector<std::uint8_t> decl_buf;
+    if (!decl.present) {
+        const std::uint32_t vb_obj = state.streams[0][0];
+        if (vb_obj == 0u) {
+            if (why) *why = "DrawPrimitive has no stream 0 vertex buffer";
+            return kInvalidCall;
+        }
+        BufferState vb{};
+        const std::uint32_t vb_ea = thread.process->com().user_of(vb_obj);
+        if (!thread.process->com().is_interface(vb_obj, "IDirect3DVertexBuffer9") ||
+            vb_ea == 0u || !internal_load(thread, vb_ea, kBufferMagic, &vb)) {
+            if (why) *why = "stream 0 vertex buffer is invalid";
+            return kInvalidCall;
+        }
+        const std::uint32_t offset = state.streams[0][1];
+        stride = state.streams[0][2];
+        if (!validate_stride(layout, stride, why)) return kInvalidCall;
+        if (offset > vb.length || start_vertex > (vb.length - offset) / stride) {
+            if (why) *why = "start vertex / offset out of bounds";
+            return kInvalidCall;
+        }
+        const std::uint64_t first = static_cast<std::uint64_t>(start_vertex) * stride + offset;
+        const std::uint64_t bytes = static_cast<std::uint64_t>(count) * stride;
+        if (first + bytes > vb.length) {
+            if (why) *why = "DrawPrimitive vertex range out of bounds";
+            return kInvalidCall;
+        }
+        data_ea = vb.data + static_cast<std::uint32_t>(first);
+    } else {
+        if (!build_decl_vertices(thread, state, "DrawPrimitive", decl,
+                                 start_vertex, count, &decl_buf, why)) {
+            return kInvalidCall;
+        }
     }
-    BufferState vb{};
-    const std::uint32_t vb_ea = thread.process->com().user_of(vb_obj);
-    if (!thread.process->com().is_interface(vb_obj, "IDirect3DVertexBuffer9") ||
-        vb_ea == 0u || !internal_load(thread, vb_ea, kBufferMagic, &vb)) {
-        if (why) *why = "stream 0 vertex buffer is invalid";
-        return kInvalidCall;
-    }
-    const std::uint32_t offset = state.streams[0][1];
-    const std::uint32_t stride = state.streams[0][2];
-    if (!validate_stride(layout, stride, why)) return kInvalidCall;
-    if (offset > vb.length || start_vertex > (vb.length - offset) / stride) {
-        if (why) *why = "start vertex / offset out of bounds";
-        return kInvalidCall;
-    }
-    const std::uint64_t first = static_cast<std::uint64_t>(start_vertex) * stride + offset;
-    const std::uint64_t bytes = static_cast<std::uint64_t>(count) * stride;
-    if (first + bytes > vb.length) {
-        if (why) *why = "DrawPrimitive vertex range out of bounds";
-        return kInvalidCall;
-    }
-    const std::uint32_t data_ea = vb.data + static_cast<std::uint32_t>(first);
     state.draw_calls += 1u;
     GpuRaster* gpu = get_gpu(thread);
     SurfaceState target{};
@@ -1567,8 +1853,15 @@ std::uint32_t drawPrimitive(ThreadCtx& thread, std::uint32_t dev,
     gs.tex_mode = tex_mode;
     std::vector<ProcVertex> proc(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        if (!process_vertex(thread, state, layout, data_ea + i * stride,
-                            stride, &proc[i], why)) {
+        const bool ok = decl.present
+            ? process_vertex_mem(
+                  state, layout,
+                  decl_buf.data() +
+                      static_cast<std::size_t>(i) * decl.synth_stride,
+                  decl.synth_stride, &proc[i], why)
+            : process_vertex(thread, state, layout, data_ea + i * stride,
+                             stride, &proc[i], why);
+        if (!ok) {
             state.skipped_draws += 1u;
             internal_store(thread, thread.process->com().user_of(dev), state);
             return kInvalidCall;
@@ -1650,24 +1943,20 @@ std::uint32_t drawIndexedPrimitive(ThreadCtx& thread, std::uint32_t dev,
         return kInvalidCall;
     }
     FvfLayout layout;
-    if (!parse_fvf(state.fvf, &layout, why)) return kInvalidCall;
+    DeclLayout decl;
+    if (!resolve_vertex_layout(thread, state, true, &layout, &decl, why)) {
+        return kInvalidCall;
+    }
     if (prim_count == 0u) return kSOk;
     const std::uint32_t count = index_count_for_prim(prim, prim_count, why);
     if (count == 0u) return kInvalidCall;
-    const std::uint32_t vb_obj = state.streams[0][0];
     const std::uint32_t ib_obj = state.indices;
-    if (vb_obj == 0u || ib_obj == 0u) {
-        if (why) *why = "DrawIndexedPrimitive missing VB or IB";
+    if (ib_obj == 0u) {
+        if (why) *why = "DrawIndexedPrimitive missing IB";
         return kInvalidCall;
     }
-    BufferState vb{}, ib{};
-    const std::uint32_t vb_ea = thread.process->com().user_of(vb_obj);
+    BufferState ib{};
     const std::uint32_t ib_ea = thread.process->com().user_of(ib_obj);
-    if (!thread.process->com().is_interface(vb_obj, "IDirect3DVertexBuffer9") ||
-        vb_ea == 0u || !internal_load(thread, vb_ea, kBufferMagic, &vb)) {
-        if (why) *why = "vertex buffer invalid";
-        return kInvalidCall;
-    }
     if (!thread.process->com().is_interface(ib_obj, "IDirect3DIndexBuffer9") ||
         ib_ea == 0u || !internal_load(thread, ib_ea, kBufferMagic, &ib)) {
         if (why) *why = "index buffer invalid";
@@ -1677,13 +1966,37 @@ std::uint32_t drawIndexedPrimitive(ThreadCtx& thread, std::uint32_t dev,
         if (why) *why = "index buffer format unsupported";
         return kInvalidCall;
     }
-    const std::uint32_t offset = state.streams[0][1];
-    const std::uint32_t stride = state.streams[0][2];
-    if (!validate_stride(layout, stride, why)) return kInvalidCall;
+    BufferState vb{};
+    std::uint32_t offset = 0u;
+    std::uint32_t stride = 0u;
+    if (!decl.present) {
+        const std::uint32_t vb_obj = state.streams[0][0];
+        if (vb_obj == 0u) {
+            if (why) *why = "DrawIndexedPrimitive missing VB";
+            return kInvalidCall;
+        }
+        const std::uint32_t vb_ea = thread.process->com().user_of(vb_obj);
+        if (!thread.process->com().is_interface(vb_obj, "IDirect3DVertexBuffer9") ||
+            vb_ea == 0u || !internal_load(thread, vb_ea, kBufferMagic, &vb)) {
+            if (why) *why = "vertex buffer invalid";
+            return kInvalidCall;
+        }
+        offset = state.streams[0][1];
+        stride = state.streams[0][2];
+        if (!validate_stride(layout, stride, why)) return kInvalidCall;
+    }
     const std::uint32_t idx_size = ib.fvf_or_format == kFmtIndex16 ? 2u : 4u;
-    const std::uint64_t idx_bytes = static_cast<std::uint64_t>(start_index + count) * idx_size;
+    const std::uint64_t idx_bytes =
+        (static_cast<std::uint64_t>(start_index) + count) * idx_size;
     if (idx_bytes > ib.length) {
         if (why) *why = "index range out of bounds";
+        return kInvalidCall;
+    }
+    const std::int64_t min64 = static_cast<std::int64_t>(min_index);
+    const std::int64_t num64 = static_cast<std::int64_t>(num_vertices);
+    const std::int64_t first = static_cast<std::int64_t>(base_vertex) + min64;
+    if (decl.present && (first < 0 || min64 + num64 > 0x7FFFFFFFll)) {
+        if (why) *why = "BaseVertexIndex + MinVertexIndex / NumVertices out of range";
         return kInvalidCall;
     }
     std::vector<std::uint32_t> vertex_indices(count);
@@ -1699,17 +2012,29 @@ std::uint32_t drawIndexedPrimitive(ThreadCtx& thread, std::uint32_t dev,
             if (why) *why = "index + BaseVertexIndex out of range";
             return kInvalidCall;
         }
-        if (idx < min_index || idx >= min_index + num_vertices) {
+        if (static_cast<std::int64_t>(idx) < min64 ||
+            static_cast<std::int64_t>(idx) >= min64 + num64) {
             if (why) *why = "index outside MinVertexIndex/NumVertices range";
             return kInvalidCall;
         }
-        vertex_indices[i] = static_cast<std::uint32_t>(actual);
+        vertex_indices[i] = decl.present
+            ? static_cast<std::uint32_t>(static_cast<std::int64_t>(idx) - min64)
+            : static_cast<std::uint32_t>(actual);
     }
-    const std::uint64_t need = static_cast<std::uint64_t>(offset) +
-        (static_cast<std::uint64_t>(*std::max_element(vertex_indices.begin(), vertex_indices.end()) + 1u) * stride);
-    if (need > vb.length) {
-        if (why) *why = "indexed vertex range out of bounds";
-        return kInvalidCall;
+    std::vector<std::uint8_t> decl_buf;
+    if (!decl.present) {
+        const std::uint64_t need = static_cast<std::uint64_t>(offset) +
+            (static_cast<std::uint64_t>(*std::max_element(vertex_indices.begin(), vertex_indices.end()) + 1u) * stride);
+        if (need > vb.length) {
+            if (why) *why = "indexed vertex range out of bounds";
+            return kInvalidCall;
+        }
+    } else {
+        if (!build_decl_vertices(thread, state, "DrawIndexedPrimitive", decl,
+                                 static_cast<std::uint32_t>(first),
+                                 num_vertices, &decl_buf, why)) {
+            return kInvalidCall;
+        }
     }
     state.draw_calls += 1u;
     GpuRaster* gpu = get_gpu(thread);
@@ -1744,8 +2069,17 @@ std::uint32_t drawIndexedPrimitive(ThreadCtx& thread, std::uint32_t dev,
     gs.tex_mode = tex_mode;
     std::vector<ProcVertex> proc(count);
     for (std::uint32_t i = 0; i < count; ++i) {
-        const std::uint32_t addr = vb.data + offset + vertex_indices[i] * stride;
-        if (!process_vertex(thread, state, layout, addr, stride, &proc[i], why)) {
+        const bool ok = decl.present
+            ? process_vertex_mem(
+                  state, layout,
+                  decl_buf.data() +
+                      static_cast<std::size_t>(vertex_indices[i]) *
+                          decl.synth_stride,
+                  decl.synth_stride, &proc[i], why)
+            : process_vertex(thread, state, layout,
+                             vb.data + offset + vertex_indices[i] * stride,
+                             stride, &proc[i], why);
+        if (!ok) {
             state.skipped_draws += 1u;
             internal_store(thread, thread.process->com().user_of(dev), state);
             return kInvalidCall;
@@ -1811,7 +2145,10 @@ std::uint32_t drawIndexedPrimitiveUP(ThreadCtx& thread, std::uint32_t dev,
         return kInvalidCall;
     }
     FvfLayout layout;
-    if (!parse_fvf(state.fvf, &layout, why)) return kInvalidCall;
+    DeclLayout decl;
+    if (!resolve_vertex_layout(thread, state, false, &layout, &decl, why)) {
+        return kInvalidCall;
+    }
     if (!validate_stride(layout, stride, why)) return kInvalidCall;
     if (index_format != kFmtIndex16 && index_format != kFmtIndex32) {
         if (why) *why = "index format must be INDEX16(101) or INDEX32(102)";
