@@ -144,10 +144,12 @@ bool prepare_target(ThreadCtx& t, const DeviceState& dev, GpuRaster* gpu,
                             static_cast<int>(target->height), why, pbase)) {
         return false;
     }
-    if (!gpu->rasterSyncFromGuest(pbase, target->pitch,
-                                  static_cast<int>(target->width),
-                                  static_cast<int>(target->height), why)) {
-        return false;
+    if (!gpu->rasterDirty()) {
+        if (!gpu->rasterSyncFromGuest(pbase, target->pitch,
+                                      static_cast<int>(target->width),
+                                      static_cast<int>(target->height), why)) {
+            return false;
+        }
     }
     *base = pbase;
     return true;
@@ -214,7 +216,6 @@ bool composite_batch(ThreadCtx& t, std::uint32_t state_ea, SpriteState& s,
 
     std::uint32_t entries_done = 0;
     std::uint64_t written = 0;
-    bool queued_any = false;
     std::string first_error;
     for (std::uint32_t i = 0; i < s.batch_count; ++i) {
         const std::uint32_t ea = s.batch_ea + i * kBatchEntryBytes;
@@ -361,7 +362,6 @@ bool composite_batch(ThreadCtx& t, std::uint32_t state_ea, SpriteState& s,
         set(5, q[4], q[5], u0, v1);
         std::string qerr;
         if (gpu->rasterQueue(verts, 6, &gt, gs, &qerr)) {
-            queued_any = true;
             written += static_cast<std::uint64_t>(ix1 - ix0) *
                        static_cast<std::uint64_t>(iy1 - iy0);
         } else if (first_error.empty()) {
@@ -369,15 +369,6 @@ bool composite_batch(ThreadCtx& t, std::uint32_t state_ea, SpriteState& s,
         }
         release_entry_texture(t, ea);
         ++entries_done;
-    }
-    if (queued_any) {
-        std::string gerr;
-        if (!gpu->rasterFlush(&gerr) ||
-            !gpu->rasterSyncToGuest(base, target.pitch,
-                                    static_cast<int>(target.width),
-                                    static_cast<int>(target.height), &gerr)) {
-            if (first_error.empty()) first_error = gerr;
-        }
     }
     s.composed_pixels += static_cast<std::uint32_t>(written);
     s.batch_count = 0u;

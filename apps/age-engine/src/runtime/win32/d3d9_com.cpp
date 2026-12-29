@@ -459,26 +459,13 @@ void gpu_sync_target_to_guest_if_mirror(ThreadCtx& thread,
                                         const SurfaceState& surface) {
     if (thread.process == nullptr || surface.pixels == 0u) return;
     age::runtime::GpuRaster* gpu = thread.process->host().gpuRaster();
-    if (gpu == nullptr || !gpu->rasterActive()) return;
+    if (gpu == nullptr || !gpu->rasterActive() || !gpu->rasterDirty()) return;
     auto* base = thread.process->memory().base() + surface.pixels;
     if (gpu->rasterTargetBase() != base) return;
     std::string err;
     (void)gpu->rasterSyncToGuest(base, surface.pitch,
                                  static_cast<int>(surface.width),
                                  static_cast<int>(surface.height), &err);
-}
-
-void gpu_sync_guest_to_mirror_if_mirror(ThreadCtx& thread,
-                                        const SurfaceState& surface) {
-    if (thread.process == nullptr || surface.pixels == 0u) return;
-    age::runtime::GpuRaster* gpu = thread.process->host().gpuRaster();
-    if (gpu == nullptr || !gpu->rasterActive()) return;
-    auto* base = thread.process->memory().base() + surface.pixels;
-    if (gpu->rasterTargetBase() != base) return;
-    std::string err;
-    (void)gpu->rasterSyncFromGuest(base, surface.pitch,
-                                   static_cast<int>(surface.width),
-                                   static_cast<int>(surface.height), &err);
 }
 
 bool valid_rect(std::int32_t l, std::int32_t t, std::int32_t r,
@@ -2025,7 +2012,7 @@ std::uint32_t com_IDirect3DDevice9_SetRenderTarget(ThreadCtx& thread,
     }
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
-    if (index == 0u) {
+    if (index == 0u && surface != state.render_targets[0]) {
         if (auto* gpu = thread.process->host().gpuRaster();
             gpu != nullptr && gpu->rasterActive()) {
             gpuFlushAndSyncCurrentTarget(thread, state);
@@ -2126,7 +2113,6 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
         device_state_ea(thread, self, "IDirect3DDevice9::Clear");
     DeviceState state{};
     load_state(thread, state_ea, kDevMagic, &state);
-    gpuFlushAndSyncCurrentTarget(thread, state);
     float z = 0.0f;
     std::memcpy(&z, &z_bits, sizeof(z));
     const std::uint32_t allowed =
@@ -2149,6 +2135,14 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
             rects.push_back(rect);
         }
     }
+    float clamped_z = z;
+    if (!(clamped_z >= 0.0f)) clamped_z = 0.0f;  // catches NaN
+    if (clamped_z > 1.0f) clamped_z = 1.0f;
+
+    age::runtime::GpuRaster* gpu = thread.process->host().gpuRaster();
+    const bool gpu_active = gpu != nullptr && gpu->rasterActive();
+    bool color_clear_armed = false;
+
     if ((flags & kUsageRenderTarget) != 0u) {
         std::uint32_t target_obj = state.render_targets[0];
         if (target_obj == 0u) target_obj = state.backbuffer_obj;
@@ -2160,17 +2154,49 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
         }
         if (target.pixels == 0u) return kInvalidCall;
         const std::uint32_t pixel = make_pixel(target.format, color);
-        if (count == 0u) {
-            fill_surface_rect(thread, target, 0, 0,
-                              static_cast<std::int32_t>(target.width),
-                              static_cast<std::int32_t>(target.height), pixel);
-        } else {
-            for (const auto& rect : rects) {
-                if (rect.r <= rect.l || rect.b <= rect.t) continue;
-                fill_surface_rect(thread, target, rect.l, rect.t, rect.r,
-                                  rect.b, pixel);
+        std::uint8_t* const base =
+            thread.process->memory().base() + target.pixels;
+        if (gpu_active) {
+            const bool mirror_is_target =
+                gpu->rasterTargetBase() != nullptr &&
+                gpu->rasterTargetBase() == base;
+            const bool gpu_side_clear = mirror_is_target && count == 0u;
+            if (gpu->rasterDirty()) {
+                std::string gerr;
+                if (!mirror_is_target || gpu_side_clear) {
+                    (void)gpu->rasterFlush(&gerr);
+                } else {
+                    (void)gpu->rasterSyncToGuest(
+                        base, target.pitch, static_cast<int>(target.width),
+                        static_cast<int>(target.height), &gerr);
+                }
+            }
+            if (gpu_side_clear) {
+                gpu->rasterRequestColorClear(pixel);
+                color_clear_armed = true;
             }
         }
+        if (!color_clear_armed) {
+            if (count == 0u) {
+                fill_surface_rect(thread, target, 0, 0,
+                                  static_cast<std::int32_t>(target.width),
+                                  static_cast<std::int32_t>(target.height),
+                                  pixel);
+            } else {
+                for (const auto& rect : rects) {
+                    if (rect.r <= rect.l || rect.b <= rect.t) continue;
+                    fill_surface_rect(thread, target, rect.l, rect.t, rect.r,
+                                      rect.b, pixel);
+                }
+            }
+        }
+    } else if (gpu_active && gpu->rasterDirty()) {
+        std::string gerr;
+        (void)gpu->rasterFlush(&gerr);
+    }
+
+    if ((flags & kUsageDepthStencil) != 0u && gpu_active) {
+        gpu->rasterRequestDepthClear(clamped_z);
     }
     if ((flags & (kUsageDepthStencil | 4u)) != 0u) {
         const std::uint32_t depth_obj =
@@ -2180,11 +2206,8 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
             if (load_surface_object(thread, depth_obj, "IDirect3DSurface9",
                                     "Clear(depth)", &depth, nullptr) &&
                 depth.pixels != 0u) {
-                float clamped = z;
-                if (!(clamped >= 0.0f)) clamped = 0.0f;  // catches NaN
-                if (clamped > 1.0f) clamped = 1.0f;
                 const std::uint32_t depth_bits =
-                    static_cast<std::uint32_t>(clamped * 16777215.0f) &
+                    static_cast<std::uint32_t>(clamped_z * 16777215.0f) &
                     0x00FFFFFFu;
                 const std::uint32_t packed =
                     (depth_bits << 8) | (stencil & 0xFFu);
@@ -2197,7 +2220,9 @@ std::uint32_t com_IDirect3DDevice9_Clear(ThreadCtx& thread,
     }
     ++state.clears;
     store_state(thread, state_ea, state);
-    gpuSyncGuestToPreparedTarget(thread, state);
+    if ((flags & kUsageRenderTarget) != 0u && !color_clear_armed) {
+        gpuSyncGuestToPreparedTarget(thread, state);
+    }
     return kSOk;
 }
 
@@ -2833,7 +2858,6 @@ std::uint32_t com_IDirect3DTexture9_UnlockRect(ThreadCtx& thread,
     state.lock_flags = 0u;
     state.content_version += 1u;
     store_state(thread, ea, state);
-    gpu_sync_guest_to_mirror_if_mirror(thread, state);
     return kSOk;
 }
 
@@ -2936,7 +2960,6 @@ std::uint32_t com_IDirect3DSurface9_UnlockRect(ThreadCtx& thread,
     state.lock_flags = 0u;
     state.content_version += 1u;
     store_state(thread, ea, state);
-    gpu_sync_guest_to_mirror_if_mirror(thread, state);
     return kSOk;
 }
 

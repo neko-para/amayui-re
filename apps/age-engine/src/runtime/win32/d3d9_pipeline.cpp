@@ -1123,10 +1123,12 @@ bool prepare_target(ThreadCtx& thread, const DeviceState& state, GpuRaster* gpu,
                             static_cast<int>(target->height), why, base)) {
         return false;
     }
-    if (!gpu->rasterSyncFromGuest(base, target->pitch,
-                                  static_cast<int>(target->width),
-                                  static_cast<int>(target->height), why)) {
-        return false;
+    if (!gpu->rasterDirty()) {
+        if (!gpu->rasterSyncFromGuest(base, target->pitch,
+                                      static_cast<int>(target->width),
+                                      static_cast<int>(target->height), why)) {
+            return false;
+        }
     }
     *out_target = *target;
     *out_base = base;
@@ -1137,15 +1139,10 @@ bool finish_gpu_batch(ThreadCtx& thread, GpuRaster* gpu,
                       const SurfaceState& target, const GpuRasterState& gs,
                       std::vector<GpuRasterVertex>* triangles,
                       const GpuRasterTexture* texture, std::string* why) {
+    (void)thread;
+    (void)target;
     if (triangles->empty()) return true;
-    if (!gpu->rasterQueue(triangles->data(), triangles->size(), texture, gs, why)) return false;
-    if (!gpu->rasterFlush(why)) return false;
-    auto* base = thread.process->memory().base() + target.pixels;
-    if (!gpu->rasterSyncToGuest(base, target.pitch, static_cast<int>(target.width),
-                                static_cast<int>(target.height), why)) {
-        return false;
-    }
-    return true;
+    return gpu->rasterQueue(triangles->data(), triangles->size(), texture, gs, why);
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,7 +1579,7 @@ bool buildGpuSampler(const DeviceState& state, GpuSampler* out,
 
 void gpuFlushAndSyncCurrentTarget(ThreadCtx& thread, const DeviceState& state) {
     GpuRaster* gpu = get_gpu(thread);
-    if (gpu == nullptr || !gpu->rasterActive()) return;
+    if (gpu == nullptr || !gpu->rasterActive() || !gpu->rasterDirty()) return;
     SurfaceState target{};
     if (!current_color_target(thread, state, nullptr, &target, nullptr)) return;
     if (target.pixels == 0u) return;

@@ -364,7 +364,7 @@ public:
             if (err) *err = "SDL_GPU target 未准备";
             return false;
         }
-        if (!queue_.empty() || need_color_clear_) {
+        if (!queue_.empty()) {
             if (err) *err = "SDL_GPU：队列非空时不能从 guest 覆盖镜像";
             return false;
         }
@@ -375,6 +375,10 @@ public:
         if (pixels == nullptr) {
             if (err) *err = "SDL_GPU：从 guest 同步的像素为空";
             return false;
+        }
+        if (need_color_clear_) {
+            need_color_clear_ = false;
+            color_clear_target_ = nullptr;
         }
         const std::size_t bytes = static_cast<std::size_t>(width) * 4u * height;
         SDL_GPUTransferBufferCreateInfo ti{};
@@ -488,7 +492,6 @@ public:
         draw.pipeline = pipelineFor(state, draw.textured, err);
         if (draw.pipeline == nullptr) return false;
         if (texture != nullptr) {
-            PendingTexture pt;
             const bool white = texture->pixels == nullptr;
             const int tw = white ? 1 : texture->width;
             const int th = white ? 1 : texture->height;
@@ -507,34 +510,58 @@ public:
                     return false;
                 }
             }
-            pt.base_key = gpuTextureCacheKey(*texture, tw, th);
-            pt.generation = texture->generation;
-            pt.width = tw;
-            pt.height = th;
-            pt.sampler = texture->sampler;
-            pt.pixels.resize(static_cast<std::size_t>(tw) * th * 4u);
-            if (white) {
-                std::memset(pt.pixels.data(), 0xFF, 4u);
-            } else {
-                const bool has_alpha = texture->format.amask != 0;
-                for (int y = 0; y < th; ++y) {
-                    const std::uint8_t* src = texture->pixels +
-                        static_cast<std::size_t>(y) * texture->pitch;
-                    std::uint8_t* dst = pt.pixels.data() +
-                        static_cast<std::size_t>(y) * tw * 4u;
-                    std::memcpy(dst, src, static_cast<std::size_t>(tw) * 4u);
-                    if (!has_alpha) {
-                        for (int x = 0; x < tw; ++x) dst[x * 4 + 3] = 255;
+            const std::uint64_t base_key = gpuTextureCacheKey(*texture, tw, th);
+            const std::uint32_t gen = texture->generation;
+            bool reused_cached = false;
+            if (gen != 0u) {
+                auto tex_it = textures_.find(base_key);
+                if (tex_it != textures_.end() &&
+                    tex_it->second.texture != nullptr &&
+                    tex_it->second.width == tw &&
+                    tex_it->second.height == th &&
+                    tex_it->second.uploaded_generation == gen) {
+                    auto p_it = pending_textures_.lower_bound(
+                        std::make_tuple(base_key, 0u, 0u));
+                    const bool has_pending_upload =
+                        p_it != pending_textures_.end() &&
+                        std::get<0>(p_it->first) == base_key;
+                    if (!has_pending_upload) {
+                        draw.gpu_texture = tex_it->second.texture;
+                        reused_cached = true;
                     }
                 }
             }
-            const auto cache_key = std::make_tuple(pt.base_key, pt.generation, white ? 1u : 0u);
-            auto cached = pending_textures_.find(cache_key);
-            if (cached != pending_textures_.end()) {
-                draw.texture = cached->second;
-            } else {
-                draw.texture = std::make_shared<PendingTexture>(std::move(pt));
-                pending_textures_[cache_key] = draw.texture;
+            if (!reused_cached) {
+                const auto cache_key = std::make_tuple(base_key, gen, white ? 1u : 0u);
+                auto cached = pending_textures_.find(cache_key);
+                if (cached != pending_textures_.end()) {
+                    draw.texture = cached->second;
+                } else {
+                    auto pt = std::make_shared<PendingTexture>();
+                    pt->base_key = base_key;
+                    pt->generation = gen;
+                    pt->width = tw;
+                    pt->height = th;
+                    pt->sampler = texture->sampler;
+                    pt->pixels.resize(static_cast<std::size_t>(tw) * th * 4u);
+                    if (white) {
+                        std::memset(pt->pixels.data(), 0xFF, 4u);
+                    } else {
+                        const bool has_alpha = texture->format.amask != 0;
+                        for (int y = 0; y < th; ++y) {
+                            const std::uint8_t* src = texture->pixels +
+                                static_cast<std::size_t>(y) * texture->pitch;
+                            std::uint8_t* dst = pt->pixels.data() +
+                                static_cast<std::size_t>(y) * tw * 4u;
+                            std::memcpy(dst, src, static_cast<std::size_t>(tw) * 4u);
+                            if (!has_alpha) {
+                                for (int x = 0; x < tw; ++x) dst[x * 4 + 3] = 255;
+                            }
+                        }
+                    }
+                    pending_textures_[cache_key] = pt;
+                    draw.texture = std::move(pt);
+                }
             }
             draw.gpu_sampler = samplerFor(texture->sampler, err);
             if (draw.gpu_sampler == nullptr) return false;
@@ -554,7 +581,13 @@ public:
 
     bool rasterFlush(std::string* err) override {
         const bool had_draws = !queue_.empty();
-        const bool color_clear = need_color_clear_;
+        bool color_clear = need_color_clear_;
+        if (color_clear && color_clear_target_ != nullptr &&
+            color_clear_target_ != target_base_) {
+            need_color_clear_ = false;
+            color_clear_target_ = nullptr;
+            color_clear = false;
+        }
         if (!had_draws && !color_clear) return true;
         if (target_ == nullptr || depth_ == nullptr) {
             if (err) *err = "SDL_GPU target 未准备";
@@ -692,55 +725,59 @@ public:
             }
             SDL_EndGPUCopyPass(copy);
         }
-        SDL_GPUColorTargetInfo color{};
-        color.texture = target_;
-        color.load_op = color_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
-        color.store_op = SDL_GPU_STOREOP_STORE;
-        color.clear_color = SDL_FColor{
-            static_cast<float>((color_clear_bgra_ >> 16) & 0xFFu) / 255.0f,
-            static_cast<float>((color_clear_bgra_ >> 8) & 0xFFu) / 255.0f,
-            static_cast<float>(color_clear_bgra_ & 0xFFu) / 255.0f,
-            static_cast<float>((color_clear_bgra_ >> 24) & 0xFFu) / 255.0f};
-        SDL_GPUDepthStencilTargetInfo depth{};
-        depth.texture = depth_;
-        depth.clear_depth = need_depth_clear_z_;
-        depth.load_op = need_depth_clear_ ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
-        depth.store_op = SDL_GPU_STOREOP_STORE;
-        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
-        if (had_draws) {
-            for (const QueuedDraw& d : queue_) {
-                SDL_BindGPUGraphicsPipeline(pass, d.pipeline);
-                SDL_GPUViewport vp{};
-                vp.x = static_cast<float>(d.state.viewport_x);
-                vp.y = static_cast<float>(d.state.viewport_y);
-                vp.w = d.state.viewport_w > 0 ? static_cast<float>(d.state.viewport_w)
-                                              : static_cast<float>(width_);
-                vp.h = d.state.viewport_h > 0 ? static_cast<float>(d.state.viewport_h)
-                                              : static_cast<float>(height_);
-                vp.min_depth = 0.0f;
-                vp.max_depth = 1.0f;
-                SDL_SetGPUViewport(pass, &vp);
-                SDL_Rect scissor{0, 0, width_, height_};
-                if (d.state.scissor_enabled) {
-                    scissor.x = d.state.scissor_x0;
-                    scissor.y = d.state.scissor_y0;
-                    scissor.w = d.state.scissor_x1 - d.state.scissor_x0;
-                    scissor.h = d.state.scissor_y1 - d.state.scissor_y0;
+        bool encoded_render_pass = false;
+        if (color_clear || had_draws) {
+            SDL_GPUColorTargetInfo color{};
+            color.texture = target_;
+            color.load_op = color_clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+            color.store_op = SDL_GPU_STOREOP_STORE;
+            color.clear_color = SDL_FColor{
+                static_cast<float>((color_clear_bgra_ >> 16) & 0xFFu) / 255.0f,
+                static_cast<float>((color_clear_bgra_ >> 8) & 0xFFu) / 255.0f,
+                static_cast<float>(color_clear_bgra_ & 0xFFu) / 255.0f,
+                static_cast<float>((color_clear_bgra_ >> 24) & 0xFFu) / 255.0f};
+            SDL_GPUDepthStencilTargetInfo depth{};
+            depth.texture = depth_;
+            depth.clear_depth = need_depth_clear_z_;
+            depth.load_op = need_depth_clear_ ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+            depth.store_op = SDL_GPU_STOREOP_STORE;
+            depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+            depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+            SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+            if (had_draws) {
+                for (const QueuedDraw& d : queue_) {
+                    SDL_BindGPUGraphicsPipeline(pass, d.pipeline);
+                    SDL_GPUViewport vp{};
+                    vp.x = static_cast<float>(d.state.viewport_x);
+                    vp.y = static_cast<float>(d.state.viewport_y);
+                    vp.w = d.state.viewport_w > 0 ? static_cast<float>(d.state.viewport_w)
+                                                  : static_cast<float>(width_);
+                    vp.h = d.state.viewport_h > 0 ? static_cast<float>(d.state.viewport_h)
+                                                  : static_cast<float>(height_);
+                    vp.min_depth = 0.0f;
+                    vp.max_depth = 1.0f;
+                    SDL_SetGPUViewport(pass, &vp);
+                    SDL_Rect scissor{0, 0, width_, height_};
+                    if (d.state.scissor_enabled) {
+                        scissor.x = d.state.scissor_x0;
+                        scissor.y = d.state.scissor_y0;
+                        scissor.w = d.state.scissor_x1 - d.state.scissor_x0;
+                        scissor.h = d.state.scissor_y1 - d.state.scissor_y0;
+                    }
+                    SDL_SetGPUScissor(pass, &scissor);
+                    SDL_GPUBufferBinding binding{vertex_buffer_,
+                        d.vertex_offset * static_cast<Uint32>(sizeof(Vertex))};
+                    SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
+                    if (d.textured && d.gpu_texture != nullptr && d.gpu_sampler != nullptr) {
+                        SDL_GPUTextureSamplerBinding tsb{d.gpu_texture, d.gpu_sampler};
+                        SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
+                    }
+                    SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(d.vertices.size()), 1, 0, 0);
                 }
-                SDL_SetGPUScissor(pass, &scissor);
-                SDL_GPUBufferBinding binding{vertex_buffer_,
-                    d.vertex_offset * static_cast<Uint32>(sizeof(Vertex))};
-                SDL_BindGPUVertexBuffers(pass, 0, &binding, 1);
-                if (d.textured && d.gpu_texture != nullptr && d.gpu_sampler != nullptr) {
-                    SDL_GPUTextureSamplerBinding tsb{d.gpu_texture, d.gpu_sampler};
-                    SDL_BindGPUFragmentSamplers(pass, 0, &tsb, 1);
-                }
-                SDL_DrawGPUPrimitives(pass, static_cast<Uint32>(d.vertices.size()), 1, 0, 0);
             }
+            SDL_EndGPURenderPass(pass);
+            encoded_render_pass = true;
         }
-        SDL_EndGPURenderPass(pass);
         const bool submitted = SDL_SubmitGPUCommandBuffer(cmd);
         releaseTbs();
         if (!submitted) {
@@ -757,10 +794,8 @@ public:
             need_color_clear_ = false;
             color_clear_target_ = nullptr;
         }
-        if (had_draws) {
-            dirty_ = true;
-            need_depth_clear_ = false;
-        }
+        if (encoded_render_pass) need_depth_clear_ = false;
+        if (had_draws) dirty_ = true;
         queue_.clear();
         pending_textures_.clear();
         queued_vertices_ = 0;
