@@ -1269,3 +1269,18 @@ MEMBER	crt_004EC889	0x004EC889
 GROUP	vtable_this_004CCC60	1	0	0,4,8,12,16,20,24	Callee	28	false	thiscall vtable method with unused incoming ecx (expected_sig=0x555521)
 MEMBER	vtable_this_004CCC60	0x004CCC60
 RETEA	0x004CCC60	u32	inferred_vtable_thiscall_u32
+# CRT _write_char (0x004F480F): usercall taking char in EAX (AL), FILE* in ECX, int* pnumwritten in ESI.
+# Auto ABI missed incoming EAX, causing every _write_char call (and therefore all _sprintf_s outputs) to write 0x00.
+GROUP	crt_write_char_004F480F	1	0	-	Caller	0	false	_write_char(ch@eax, f@ecx, pnumwritten@esi)
+REGS	crt_write_char_004F480F	eax,esi
+MEMBER	crt_write_char_004F480F	0x004F480F
+RETEA	0x004F480F	u32	verified_write_char_eax_ecx_esi
+# CRT __copytlocinfo_nolock (0x004E8F3C): reads dst ptlocinfo pointer from EAX and src from ECX.
+GROUP	crt_copytlocinfo_004E8F3C	1	0	-	Caller	0	true	__copytlocinfo_nolock(dst@eax, src@ecx)
+REGS	crt_copytlocinfo_004E8F3C	eax
+MEMBER	crt_copytlocinfo_004E8F3C	0x004E8F3C
+# CRT __aullshr (0x00506F00): 64-bit unsigned shift right of EDX:EAX by CL.
+GROUP	crt_aullshr_00506F00	1	1	-	Caller	0	false	__aullshr(lo@eax, hi@edx, shift@ecx)
+REGS	crt_aullshr_00506F00	eax
+MEMBER	crt_aullshr_00506F00	0x00506F00
+RETEA	0x00506F00	u32	verified_aullshr_eax_edx_ecx

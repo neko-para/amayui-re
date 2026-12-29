@@ -1679,6 +1679,20 @@ int main(int argc, char** argv) {
         }
         entry.resolution = resolve_body_abi(
             body, entry.completion, nullptr, p.extent_ok, p.extent_complete);
+        if (entry.resolution.generated && !entry.resolution.manual &&
+            !body.decode_failed && !body.liveness_unknown &&
+            (body.eax_param != entry.resolution.eax ||
+             (body.ecx_param && !entry.resolution.ecx) ||
+             (body.edx_param && !entry.resolution.edx))) {
+            std::fprintf(stderr,
+                         "abi_scan_mismatch=0x%08X scan=(eax=%d ecx=%d edx=%d) "
+                         "auto=(eax=%d ecx=%d edx=%d)\n",
+                         static_cast<unsigned>(p.input.ea),
+                         body.eax_param ? 1 : 0, body.ecx_param ? 1 : 0,
+                         body.edx_param ? 1 : 0, entry.resolution.eax ? 1 : 0,
+                         entry.resolution.ecx ? 1 : 0,
+                         entry.resolution.edx ? 1 : 0);
+        }
     }
 
     // Callee+caller return-kind inference. Runs before the tail fixed point so
