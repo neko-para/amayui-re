@@ -39,6 +39,7 @@ struct ThreadProfState {
     std::vector<std::uint32_t> active_depth;
     std::uint64_t guest_ns = 0;
     bool registered = false;
+    bool flushed = false;
 
     void ensure_site(std::uint32_t id) {
         if (id >= shims.size()) {
@@ -46,17 +47,69 @@ struct ThreadProfState {
             active_depth.resize(static_cast<std::size_t>(id) + 1, 0);
         }
     }
+
+    ~ThreadProfState();
 };
 
 std::mutex g_prof_mutex;
 std::vector<const char*> g_site_names = {"<none>"};
 std::vector<ThreadProfState*> g_threads;
+std::vector<ShimStat> g_agg_flushed;
+std::uint64_t g_guest_ns_flushed = 0;
 std::uint64_t g_start_ns = 0;
 std::uint64_t g_clock_read_ns = 0;
 std::atomic<bool> g_printed{false};
 std::atomic<bool> g_atexit_registered{false};
 
 thread_local ThreadProfState t_state;
+
+void flush_thread_locked(ThreadProfState& st) {
+    if (st.flushed) {
+        return;
+    }
+    st.flushed = true;
+    g_guest_ns_flushed += st.guest_ns;
+    if (st.shims.size() > g_agg_flushed.size()) {
+        g_agg_flushed.resize(st.shims.size());
+    }
+    for (std::size_t i = 1; i < st.shims.size(); ++i) {
+        g_agg_flushed[i].calls += st.shims[i].calls;
+        g_agg_flushed[i].self_ns += st.shims[i].self_ns;
+        g_agg_flushed[i].total_ns += st.shims[i].total_ns;
+    }
+}
+
+ThreadProfState::~ThreadProfState() {
+    if (!registered || flushed) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_prof_mutex);
+    const std::uint64_t t1 = now_ns();
+    while (!stack.empty()) {
+        const ProfFrame frame = stack.back();
+        stack.pop_back();
+        const std::uint64_t dt = t1 > frame.t_start ? (t1 - frame.t_start) : 0;
+        const std::uint64_t excl = dt > frame.child_ns ? (dt - frame.child_ns) : 0;
+        if (frame.kind == ProfFrame::Kind::Shim) {
+            ensure_site(frame.site_id);
+            shims[frame.site_id].self_ns += excl;
+            if (active_depth[frame.site_id] > 0) {
+                active_depth[frame.site_id] -= 1;
+                if (active_depth[frame.site_id] == 0) {
+                    shims[frame.site_id].total_ns += dt;
+                }
+            }
+        } else {
+            guest_ns += excl;
+        }
+        if (!stack.empty()) {
+            stack.back().child_ns += dt;
+        }
+    }
+    flush_thread_locked(*this);
+    g_threads.erase(std::remove(g_threads.begin(), g_threads.end(), this),
+                    g_threads.end());
+}
 
 std::uint32_t register_site(ShimProfSite& site) {
     std::lock_guard<std::mutex> lock(g_prof_mutex);
@@ -187,12 +240,18 @@ void finish_and_print_shim_profile() {
     std::lock_guard<std::mutex> lock(g_prof_mutex);
     const std::size_t n_sites = g_site_names.size();
     std::vector<ShimStat> agg(n_sites);
-    std::uint64_t total_guest_ns = 0;
+    std::uint64_t total_guest_ns = g_guest_ns_flushed;
     std::uint64_t total_shim_self_ns = 0;
     std::uint64_t total_calls = 0;
 
+    const std::size_t flushed_limit = std::min(n_sites, g_agg_flushed.size());
+    for (std::size_t i = 1; i < flushed_limit; ++i) {
+        agg[i].calls += g_agg_flushed[i].calls;
+        agg[i].self_ns += g_agg_flushed[i].self_ns;
+        agg[i].total_ns += g_agg_flushed[i].total_ns;
+    }
     for (const ThreadProfState* st : g_threads) {
-        if (st == nullptr) continue;
+        if (st == nullptr || st->flushed) continue;
         total_guest_ns += st->guest_ns;
         const std::size_t limit = std::min(n_sites, st->shims.size());
         for (std::size_t i = 1; i < limit; ++i) {
