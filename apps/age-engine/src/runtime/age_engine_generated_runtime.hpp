@@ -36,6 +36,13 @@ struct div_result {
     std::uint32_t remainder;
 };
 
+struct divmod64_result {
+    std::uint32_t q_lo = 0;
+    std::uint32_t q_hi = 0;
+    std::uint32_t r_lo = 0;
+    std::uint32_t r_hi = 0;
+};
+
 struct cmpxchg_result {
     std::uint32_t old_value;
     bool exchanged;
@@ -333,6 +340,55 @@ inline div_result sdiv32(std::uint32_t hi, std::uint32_t lo,
         static_cast<std::int32_t>(quotient));
     result.remainder = static_cast<std::uint32_t>(remainder);
     return result;
+}
+
+inline divmod64_result udivmod64(std::uint32_t dividend_lo,
+                                 std::uint32_t dividend_hi,
+                                 std::uint32_t divisor_lo,
+                                 std::uint32_t divisor_hi) {
+    const std::uint64_t dividend =
+        (static_cast<std::uint64_t>(dividend_hi) << 32) |
+        static_cast<std::uint64_t>(dividend_lo);
+    const std::uint64_t divisor =
+        (static_cast<std::uint64_t>(divisor_hi) << 32) |
+        static_cast<std::uint64_t>(divisor_lo);
+    if (divisor == 0) {
+        detail::generated_runtime_abort("udivmod64 divide by zero", dividend_hi,
+                                        dividend_lo);
+    }
+    const std::uint64_t q = dividend / divisor;
+    const std::uint64_t r = dividend % divisor;
+    return {static_cast<std::uint32_t>(q),
+            static_cast<std::uint32_t>(q >> 32),
+            static_cast<std::uint32_t>(r),
+            static_cast<std::uint32_t>(r >> 32)};
+}
+
+inline divmod64_result sdivmod64(std::uint32_t dividend_lo,
+                                 std::uint32_t dividend_hi,
+                                 std::uint32_t divisor_lo,
+                                 std::uint32_t divisor_hi) {
+    const std::int64_t dividend = static_cast<std::int64_t>(
+        (static_cast<std::uint64_t>(dividend_hi) << 32) |
+        static_cast<std::uint64_t>(dividend_lo));
+    const std::int64_t divisor = static_cast<std::int64_t>(
+        (static_cast<std::uint64_t>(divisor_hi) << 32) |
+        static_cast<std::uint64_t>(divisor_lo));
+    if (divisor == 0) {
+        detail::generated_runtime_abort("sdivmod64 divide by zero", dividend_hi,
+                                        dividend_lo);
+    }
+    // Avoid C++ signed-overflow UB; matches MSVC x86 __alldvrm.
+    if (dividend == std::numeric_limits<std::int64_t>::min() &&
+        divisor == -1) {
+        return {0u, 0x80000000u, 0u, 0u};
+    }
+    const std::uint64_t q = static_cast<std::uint64_t>(dividend / divisor);
+    const std::uint64_t r = static_cast<std::uint64_t>(dividend % divisor);
+    return {static_cast<std::uint32_t>(q),
+            static_cast<std::uint32_t>(q >> 32),
+            static_cast<std::uint32_t>(r),
+            static_cast<std::uint32_t>(r >> 32)};
 }
 
 inline void trap(std::uint32_t code) {

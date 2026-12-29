@@ -154,6 +154,13 @@ constexpr guest_ea kSecurityCheckCookieEa = 0x004E73EBu;
 constexpr guest_ea kAllocaProbeEa = 0x004E7480u;
 constexpr guest_ea kAllocaProbe16Ea = 0x004EEB20u;
 constexpr guest_ea kAllocaProbe8Ea = 0x004EEB36u;
+// MSVC 64-bit divmod CRT helpers return quotient in EDX:EAX and remainder in
+// EBX:ECX. Direct calls are lowered inline to rt::sdivmod64 / rt::udivmod64.
+constexpr guest_ea kAlldvrmEa = 0x00506E20u;
+constexpr guest_ea kAulldvrmEa = 0x004EE9D0u;
+constexpr bool is_divmod64_helper(guest_ea ea) {
+    return ea == kAlldvrmEa || ea == kAulldvrmEa;
+}
 // Host-resource safety cap for emitted static frame storage.
 constexpr std::uint64_t kMaxFrameBytes = 64u * 1024u;
 
@@ -10292,18 +10299,25 @@ void Lowerer::analyze_call_target_definitions() {
         const DecodedInsn& insn = insns_[i];
         if (insn.op == Op::Call) {
             u8 def = 0;
-            switch (effective_return_kind(call_return_kind(i))) {
-                case abi::ReturnKind::U64:
-                    def = static_cast<u8>(gpr_bit(0) | gpr_bit(2));
-                    break;
-                case abi::ReturnKind::Void:
-                case abi::ReturnKind::Double:
-                    break;
-                case abi::ReturnKind::U32:
-                case abi::ReturnKind::Unknown:
-                default:
-                    def = gpr_bit(0);
-                    break;
+            if (insn.branch == BranchKind::Direct &&
+                insn.branch_target.has_value() &&
+                is_divmod64_helper(*insn.branch_target)) {
+                def = static_cast<u8>(gpr_bit(0) | gpr_bit(1) | gpr_bit(2) |
+                                      gpr_bit(3));
+            } else {
+                switch (effective_return_kind(call_return_kind(i))) {
+                    case abi::ReturnKind::U64:
+                        def = static_cast<u8>(gpr_bit(0) | gpr_bit(2));
+                        break;
+                    case abi::ReturnKind::Void:
+                    case abi::ReturnKind::Double:
+                        break;
+                    case abi::ReturnKind::U32:
+                    case abi::ReturnKind::Unknown:
+                    default:
+                        def = gpr_bit(0);
+                        break;
+                }
             }
             defs[i] = def;
         } else {
@@ -17476,6 +17490,7 @@ bool Lowerer::register_dead_after(std::size_t index, u8 reg) const {
             // eax, and EH targets emit abort/return stubs.
             if (callee_ea == kAllocaProbe16Ea ||
                 callee_ea == kSecurityCheckCookieEa ||
+                is_divmod64_helper(callee_ea) ||
                 eh_target_for_site(i) != nullptr) {
                 return false;
             }
@@ -17589,6 +17604,12 @@ bool Lowerer::register_defined_in_block(std::size_t index, u8 reg) const {
         if (states_[j].structural) continue;
         if ((insns_[j].visible_gpr_write_mask & bit) != 0) return true;
         if (insns_[j].op == Op::Call) {
+            if (insns_[j].branch == BranchKind::Direct &&
+                insns_[j].branch_target.has_value() &&
+                is_divmod64_helper(*insns_[j].branch_target)) {
+                if (reg == 0 || reg == 1 || reg == 2 || reg == 3) return true;
+                continue;
+            }
             switch (effective_return_kind(call_return_kind(j))) {
                 case abi::ReturnKind::U64:
                     if (reg == 0 || reg == 2) return true;
@@ -17718,9 +17739,15 @@ TargetState Lowerer::apply_target_transfer(TargetState state,
     if (insn.op == Op::Call) {
         // Target resolution records the call target before this transfer; the
         // standard ABI then kills eax/ecx/edx and preserves ebx/esi/edi.
+        // __alldvrm / __aulldvrm also overwrite ebx with the high remainder.
         kill(0);
         kill(1);
         kill(2);
+        if (insn.branch == BranchKind::Direct &&
+            insn.branch_target.has_value() &&
+            is_divmod64_helper(*insn.branch_target)) {
+            kill(3);
+        }
         return state;
     }
     if (st.structural || st.manual_pre) {
@@ -18180,6 +18207,11 @@ bool Lowerer::target_register_available(std::size_t call_index, u8 reg,
         const DecodedInsn& insn = insns_[j];
         if (states_[j].structural_noop) return false;
         if (insn.op == Op::Call) {
+            if (insn.branch == BranchKind::Direct &&
+                insn.branch_target.has_value() &&
+                is_divmod64_helper(*insn.branch_target)) {
+                return reg == 0 || reg == 1 || reg == 2 || reg == 3;
+            }
             switch (effective_return_kind(call_return_kind(j))) {
                 case abi::ReturnKind::U64:
                     return reg == 0 || reg == 2;
@@ -21629,7 +21661,35 @@ bool Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             const abi::ReturnKind kind =
                 effective_return_kind(gate.target.abi->return_kind);
             if (!va_setup.empty()) code += va_setup;
-            if (kind == abi::ReturnKind::U64) {
+            if (is_divmod64_helper(gate.target.target_ea)) {
+                if (args.size() != 4 || st0_in != 0) {
+                    const std::string detail =
+                        "divmod64 helper call requires 4 stack args and 0 x87 "
+                        "inputs";
+                    IncompatibleCall record;
+                    record.site_ea = insn.ea;
+                    record.target_ea = target_ea;
+                    record.tail = false;
+                    record.mnemonic = insn.mnemonic;
+                    record.form = instruction_form(insn);
+                    record.reason = Reason::CalleeAbiUnsupported;
+                    record.detail = detail;
+                    result_.incompatible.push_back(record);
+                    handle_manual_call(index, Reason::CalleeAbiUnsupported,
+                                       detail, code, false);
+                    return false;
+                }
+                const std::string temp = new_temp();
+                const char* helper = gate.target.target_ea == kAlldvrmEa
+                                         ? "rt::sdivmod64"
+                                         : "rt::udivmod64";
+                code += kIndent + "const rt::divmod64_result " + temp + " = " +
+                        helper + "(" + arg_text + ");\n";
+                code += kIndent + "eax = " + temp + ".q_lo;\n";
+                code += kIndent + "edx = " + temp + ".q_hi;\n";
+                code += kIndent + "ecx = " + temp + ".r_lo;\n";
+                code += kIndent + "ebx = " + temp + ".r_hi;\n";
+            } else if (kind == abi::ReturnKind::U64) {
                 const std::string temp = new_temp();
                 code += kIndent + "const std::uint64_t " + temp + " = " +
                         callee + "(" + arg_text + ");\n";
@@ -22243,6 +22303,24 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                             std::to_string(cur_x87_depth_ - st0_in + j);
             }
             if (!va_setup.empty()) code += va_setup;
+            if (is_divmod64_helper(gate.target.target_ea)) {
+                const std::string detail =
+                    "tail jump to divmod64 helper is unsupported (4-register "
+                    "output ABI)";
+                IncompatibleCall record;
+                record.site_ea = insn.ea;
+                record.target_ea = target.target_ea;
+                record.tail = true;
+                record.mnemonic = insn.mnemonic;
+                record.form = instruction_form(insn);
+                record.reason = Reason::CalleeAbiUnsupported;
+                record.detail = detail;
+                result_.incompatible.push_back(record);
+                handle_manual_call(index, Reason::CalleeAbiUnsupported, detail,
+                                   code, true);
+                pending_.clear();
+                return;
+            }
             if (gate.target.target_ea == kSecurityCheckCookieEa) {
                 code += kIndent + "(void)guest_fn_" +
                         hex8(static_cast<u32>(gate.target.target_ea)) + "(" +

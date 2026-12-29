@@ -174,3 +174,5 @@ HOST	0x004F2709	crt_math_dead	__rttosnpopde
 HOST	0x004F2795	crt_math_dead	__load_CW
 HOST	0x004F34D3	crt_math_dead	negYTOXerror
 HOST	0x004F5BDC	crt_math_dead	ctranexit
+HOST	0x00506E20	crt_math_divmod64	__alldvrm
+HOST	0x004EE9D0	crt_math_divmod64	__aulldvrm

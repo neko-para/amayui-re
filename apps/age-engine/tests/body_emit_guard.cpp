@@ -23227,6 +23227,88 @@ void guard_register_dead_after_live_typed_call() {
              nr3.definition);
 }
 
+// 63) Direct calls to MSVC 64-bit divmod helpers __alldvrm (0x00506E20) and
+// __aulldvrm (0x004EE9D0) lower inline to rt::sdivmod64 / rt::udivmod64 and
+// assign all four output registers (eax/edx quotient, ecx/ebx remainder).
+void guard_divmod64_helper_calls() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution caller = make_abi();
+    BodyAbiResolution divmod = make_abi();
+    divmod.cleanup = CleanupOwner::Callee;
+    divmod.ret_imm_bytes = 16;
+    divmod.return_unconfirmed = false;
+    divmod.return_kind = ReturnKind::U64;
+    for (u32 k = 0; k < 4; ++k) {
+        BodyStackArg a;
+        a.stack_off = k * 4u;
+        a.width_bits = 32;
+        divmod.stack_params.push_back(a);
+        divmod.stack_offsets.push_back(k * 4u);
+    }
+    const guest_ea kAlldvrm = 0x00506E20u;
+    const guest_ea kAulldvrm = 0x004EE9D0u;
+    EmitAbiEntry entries[] = {
+        {kAulldvrm, &divmod, false},
+        {kAlldvrm, &divmod, false},
+    };
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries, 2);
+
+    const auto check_helper = [&](guest_ea target, const char* expected_fn,
+                                  const char* label) {
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,  // push ebp; mov ebp, esp
+            0x6A, 0x00,        // push divisor_hi
+            0x6A, 0x0A,        // push divisor_lo
+            0x6A, 0x00,        // push dividend_hi
+            0x6A, 0x2A,        // push dividend_lo
+            0xE8,              // call target
+        });
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 4;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+        code.insert(code.end(), {0x5D, 0xC3});  // pop ebp; ret
+
+        const EmitResult r = emit_bytes(code, standard, caller, &index);
+        require_no_manual(r, label);
+        const std::string marker = "const rt::divmod64_result ";
+        const std::size_t pos = r.definition.find(marker);
+        check(pos != std::string::npos,
+              std::string(label) + ": declares rt::divmod64_result temp");
+        if (pos != std::string::npos) {
+            const std::size_t name_start = pos + marker.size();
+            const std::size_t name_end = r.definition.find(" = ", name_start);
+            const std::string temp =
+                name_end != std::string::npos
+                    ? r.definition.substr(name_start, name_end - name_start)
+                    : "";
+            const std::string call_prefix =
+                marker + temp + " = " + expected_fn;
+            check(!temp.empty() &&
+                      r.definition.find(call_prefix) != std::string::npos,
+                  std::string(label) + ": calls " + expected_fn);
+            check(r.definition.find("eax = " + temp + ".q_lo;\n") !=
+                          std::string::npos &&
+                      r.definition.find("edx = " + temp + ".q_hi;\n") !=
+                          std::string::npos &&
+                      r.definition.find("ecx = " + temp + ".r_lo;\n") !=
+                          std::string::npos &&
+                      r.definition.find("ebx = " + temp + ".r_hi;\n") !=
+                          std::string::npos,
+                  std::string(label) +
+                      ": exact eax/edx/ecx/ebx <-> q_lo/q_hi/r_lo/r_hi "
+                      "pairing");
+        }
+        remember(label, r.definition);
+    };
+
+    check_helper(kAlldvrm, "rt::sdivmod64(", "divmod64 __alldvrm");
+    check_helper(kAulldvrm, "rt::udivmod64(", "divmod64 __aulldvrm");
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -23380,6 +23462,7 @@ int main() {
     guard_gs_cookie_add_esp_interlude();
     guard_frame_buffer_indirect_ebp_call();
     guard_register_dead_after_live_typed_call();
+    guard_divmod64_helper_calls();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

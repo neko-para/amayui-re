@@ -396,5 +396,23 @@ std::uint32_t guest_fn_004F2709(std::uint32_t ecx) {
 std::uint32_t guest_fn_004F2795() { dead_helper("__load_CW"); }
 std::uint32_t guest_fn_004F34D3() { dead_helper("negYTOXerror"); }
 std::uint32_t guest_fn_004F5BDC() { dead_helper("ctranexit"); }
+// Direct calls to __alldvrm / __aulldvrm are lowered inline to
+// rt::sdivmod64 / rt::udivmod64 (4-register output: EDX:EAX, EBX:ECX).
+std::uint64_t guest_fn_00506E20(std::uint32_t arg0, std::uint32_t arg1,
+                                std::uint32_t arg2, std::uint32_t arg3) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    dead_helper("__alldvrm");
+}
+std::uint64_t guest_fn_004EE9D0(std::uint32_t arg0, std::uint32_t arg1,
+                                std::uint32_t arg2, std::uint32_t arg3) {
+    (void)arg0;
+    (void)arg1;
+    (void)arg2;
+    (void)arg3;
+    dead_helper("__aulldvrm");
+}
 
 }  // namespace age::generated

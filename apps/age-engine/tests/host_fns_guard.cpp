@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "functions.hpp"
+#include "runtime/age_engine_generated_runtime.hpp"
 #include "runtime/address_layout.h"
 #include "runtime/dynamic_dispatch.h"
 #include "runtime/memory_arena.h"
@@ -2004,6 +2005,57 @@ int main() {
               "strrchr: ch == 0 returns terminating NUL EA");
         check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 'z') == 0u,
               "strrchr: missing byte returns 0");
+    }
+    {
+        // 64-bit divmod runtime helpers backing __alldvrm / __aulldvrm.
+        const auto pack64 = [](std::uint32_t lo, std::uint32_t hi) {
+            return (static_cast<std::uint64_t>(hi) << 32) | lo;
+        };
+        const auto check_s = [&](std::int64_t a, std::int64_t b,
+                                 std::uint64_t q, std::uint64_t r,
+                                 const char* label) {
+            const auto au = static_cast<std::uint64_t>(a);
+            const auto bu = static_cast<std::uint64_t>(b);
+            const auto res = age::generated::rt::sdivmod64(
+                static_cast<std::uint32_t>(au),
+                static_cast<std::uint32_t>(au >> 32),
+                static_cast<std::uint32_t>(bu),
+                static_cast<std::uint32_t>(bu >> 32));
+            check(pack64(res.q_lo, res.q_hi) == q &&
+                      pack64(res.r_lo, res.r_hi) == r,
+                  label);
+        };
+        const auto check_u = [&](std::uint64_t a, std::uint64_t b,
+                                 std::uint64_t q, std::uint64_t r,
+                                 const char* label) {
+            const auto res = age::generated::rt::udivmod64(
+                static_cast<std::uint32_t>(a),
+                static_cast<std::uint32_t>(a >> 32),
+                static_cast<std::uint32_t>(b),
+                static_cast<std::uint32_t>(b >> 32));
+            check(pack64(res.q_lo, res.q_hi) == q &&
+                      pack64(res.r_lo, res.r_hi) == r,
+                  label);
+        };
+
+        check_s(17, 5, 3u, 2u, "sdivmod64: +/+");
+        check_s(-17, 5, static_cast<std::uint64_t>(-3),
+                static_cast<std::uint64_t>(-2), "sdivmod64: -/+");
+        check_s(17, -5, static_cast<std::uint64_t>(-3), 2u, "sdivmod64: +/-");
+        check_s(-17, -5, 3u, static_cast<std::uint64_t>(-2), "sdivmod64: -/-");
+        check_s(0x0000000500000007LL, 3LL, 0x00000001AAAAAAADULL, 0u,
+                "sdivmod64: >32-bit quotient");
+        check_s(-0x0000000500000007LL, 0x0000000200000000LL,
+                static_cast<std::uint64_t>(-2),
+                static_cast<std::uint64_t>(-0x0000000100000007LL),
+                "sdivmod64: >32-bit remainder");
+        check_s(std::numeric_limits<std::int64_t>::min(), -1LL,
+                0x8000000000000000ULL, 0u, "sdivmod64: INT64_MIN / -1");
+
+        check_u(std::numeric_limits<std::uint64_t>::max(), 10ULL,
+                1844674407370955161ULL, 5ULL, "udivmod64: UINT64_MAX / 10");
+        check_u(0x0000000700000009ULL, 0x0000000200000001ULL, 3ULL,
+                0x0000000100000006ULL, "udivmod64: >32-bit remainder");
     }
 
     if (g_failures != 0) {
