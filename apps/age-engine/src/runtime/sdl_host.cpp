@@ -480,6 +480,36 @@ bool SdlHost::get_cursor_pos(int* x, int* y) const {
     float fx = 0.0f;
     float fy = 0.0f;
     SDL_GetGlobalMouseState(&fx, &fy);
+    const WindowEntry* entry = nullptr;
+    const auto focused = windows_.find(focused_hwnd_);
+    if (focused != windows_.end() && focused->second.window != nullptr) {
+        entry = &focused->second;
+    } else {
+        for (const auto& kv : windows_) {
+            if (kv.second.window != nullptr) {
+                entry = &kv.second;
+                break;
+            }
+        }
+    }
+    if (entry != nullptr) {
+        int wx = 0;
+        int wy = 0;
+        if (SDL_GetWindowPosition(entry->window, &wx, &wy)) {
+            fx -= static_cast<float>(wx);
+            fy -= static_cast<float>(wy);
+        }
+        int win_w = 0;
+        int win_h = 0;
+        if (entry->client_w > 0 && entry->client_h > 0 &&
+            SDL_GetWindowSize(entry->window, &win_w, &win_h) &&
+            win_w > 0 && win_h > 0) {
+            fx = fx * static_cast<float>(entry->client_w) /
+                 static_cast<float>(win_w);
+            fy = fy * static_cast<float>(entry->client_h) /
+                 static_cast<float>(win_h);
+        }
+    }
     if (x != nullptr) {
         *x = static_cast<int>(std::lround(fx));
     }
@@ -494,7 +524,39 @@ bool SdlHost::set_cursor_pos(int x, int y) {
     if (!video_inited_) {
         return false;
     }
-    return SDL_WarpMouseGlobal(static_cast<float>(x), static_cast<float>(y));
+    float gx = static_cast<float>(x);
+    float gy = static_cast<float>(y);
+    const WindowEntry* entry = nullptr;
+    const auto focused = windows_.find(focused_hwnd_);
+    if (focused != windows_.end() && focused->second.window != nullptr) {
+        entry = &focused->second;
+    } else {
+        for (const auto& kv : windows_) {
+            if (kv.second.window != nullptr) {
+                entry = &kv.second;
+                break;
+            }
+        }
+    }
+    if (entry != nullptr) {
+        int win_w = 0;
+        int win_h = 0;
+        if (entry->client_w > 0 && entry->client_h > 0 &&
+            SDL_GetWindowSize(entry->window, &win_w, &win_h) &&
+            win_w > 0 && win_h > 0) {
+            gx = gx * static_cast<float>(win_w) /
+                 static_cast<float>(entry->client_w);
+            gy = gy * static_cast<float>(win_h) /
+                 static_cast<float>(entry->client_h);
+        }
+        int wx = 0;
+        int wy = 0;
+        if (SDL_GetWindowPosition(entry->window, &wx, &wy)) {
+            gx += static_cast<float>(wx);
+            gy += static_cast<float>(wy);
+        }
+    }
+    return SDL_WarpMouseGlobal(gx, gy);
 }
 
 bool SdlHost::set_cursor_visible(bool visible) {
