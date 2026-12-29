@@ -919,18 +919,28 @@ void SdlHost::convert_event_locked(const void* raw_event,
             const bool down = event.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
             mouse_down_[button] = down ? 1u : 0u;
             std::uint32_t message = 0u;
+            std::uint32_t vk = 0u;
             switch (button) {
                 case SDL_BUTTON_LEFT:
                     message = down ? kWmLButtonDown : kWmLButtonUp;
+                    vk = 0x01u;  // VK_LBUTTON
                     break;
                 case SDL_BUTTON_RIGHT:
                     message = down ? kWmRButtonDown : kWmRButtonUp;
+                    vk = 0x02u;  // VK_RBUTTON
                     break;
                 case SDL_BUTTON_MIDDLE:
                     message = down ? kWmMButtonDown : kWmMButtonUp;
+                    vk = 0x04u;  // VK_MBUTTON
                     break;
                 default:
                     break;
+            }
+            if (vk != 0u) {
+                if (down && key_down_[vk] == 0u) {
+                    key_pressed_[vk] = 1u;
+                }
+                key_down_[vk] = down ? 1u : 0u;
             }
             if (message == 0u) {
                 break;
