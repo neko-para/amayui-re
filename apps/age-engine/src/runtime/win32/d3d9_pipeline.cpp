@@ -2091,6 +2091,9 @@ std::uint32_t com_IDirect3DDevice9_SetVertexDeclaration(
     state.vertex_decl = decl;
     state.vertex_decl_gen =
         decl != 0u ? com.generation_of(decl) : 0u;
+    if (decl != 0u) {
+        state.fvf = 0u;
+    }
     internal_store(thread, state_ea, state);
     if (old != 0u && old != decl) (void)com.release(thread, old);
     return kSOk;
