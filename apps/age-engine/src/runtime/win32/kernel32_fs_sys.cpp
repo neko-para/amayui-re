@@ -318,10 +318,42 @@ bool zero_guest_range(ThreadCtx& thread, std::uint32_t address,
 
 // ---- guest path -> Vfs relative path --------------------------------------
 
-// Normalizes a Windows-shaped guest path into the relative form accepted by
-// Vfs: forward slashes, drive prefix stripped, leading/trailing separators
-// removed, '.' collapsed and '..' popped (escaping the root fails).
-bool normalize_guest_path(std::string_view raw, std::string* relative) {
+struct SpecialRootPrefix {
+    std::string_view guest;
+    std::string_view mapped;
+};
+
+constexpr SpecialRootPrefix kSpecialRootPrefixes[] = {
+    {"Users/Amayui/AppData/Local", "Local"},
+    {"Users/Amayui/AppData/Roaming", "Roaming"},
+    {"Users/Amayui/Documents", "Documents"},
+};
+
+bool ascii_iprefix_dir(std::string_view path, std::string_view prefix) {
+    if (path.size() < prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < prefix.size(); ++i) {
+        if (ascii_lower_char(path[i]) != ascii_lower_char(prefix[i])) {
+            return false;
+        }
+    }
+    return path.size() == prefix.size() || path[prefix.size()] == '/';
+}
+
+std::string rewrite_special_root_prefix(std::string path) {
+    for (const SpecialRootPrefix& entry : kSpecialRootPrefixes) {
+        if (ascii_iprefix_dir(path, entry.guest)) {
+            std::string mapped(entry.mapped);
+            mapped.append(path, entry.guest.size(), std::string::npos);
+            return mapped;
+        }
+    }
+    return path;
+}
+
+bool normalize_guest_path_impl(std::string_view raw, std::string* relative,
+                               bool allow_root) {
     relative->clear();
     if (raw.empty()) {
         return false;
@@ -363,14 +395,14 @@ bool normalize_guest_path(std::string_view raw, std::string* relative) {
         segments.push_back(std::move(part));
     }
     if (segments.empty()) {
-        return false;
+        return allow_root;
     }
     std::string result = segments[0u];
     for (std::size_t i = 1u; i < segments.size(); ++i) {
         result.push_back('/');
         result.append(segments[i]);
     }
-    *relative = std::move(result);
+    *relative = rewrite_special_root_prefix(std::move(result));
     return true;
 }
 
@@ -848,13 +880,14 @@ bool write_find_data(ThreadCtx& thread, std::uint32_t address,
         !memory.wr32(address + kFdReserved1, 0u)) {
         return false;
     }
+    const std::string cp932_name = kernel32::utf8_text_to_cp932(entry.name);
     const std::size_t max_name =
         static_cast<std::size_t>(kFdFileNameChars - 1u);
-    const std::size_t copy_size = std::min(entry.name.size(), max_name);
+    const std::size_t copy_size = std::min(cp932_name.size(), max_name);
     for (std::size_t index = 0u; index < copy_size; ++index) {
         if (!memory.wr8(address + kFdFileName +
                             static_cast<std::uint32_t>(index),
-                        static_cast<std::uint8_t>(entry.name[index]))) {
+                        static_cast<std::uint8_t>(cp932_name[index]))) {
             return false;
         }
     }
@@ -2140,6 +2173,11 @@ std::uint32_t MulDiv(ThreadCtx& thread, std::uint32_t arg0,
         return 0xFFFFFFFFu; // -1
     }
     return static_cast<std::uint32_t>(static_cast<std::int32_t>(result));
+}
+
+bool normalize_guest_path(std::string_view raw, std::string* relative,
+                          bool allow_root) {
+    return normalize_guest_path_impl(raw, relative, allow_root);
 }
 
 bool query_file_handle(ThreadCtx& thread, std::uint32_t handle,

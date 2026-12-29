@@ -86,6 +86,7 @@
 #include "runtime/address_layout.h"
 #include "runtime/dynamic_dispatch.h"
 #include "kernel32_cp932.h"
+#include "kernel32_fs_internal.h"
 #include "win32_shims.hpp"
 
 #ifdef _WIN32
@@ -147,6 +148,18 @@ bool is_ascii_alpha(char ch) {
 
 char ascii_lower_char(char ch) {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+bool ascii_iequals(std::string_view lhs, std::string_view rhs) {
+    if (lhs.size() != rhs.size()) {
+        return false;
+    }
+    for (std::size_t i = 0u; i < lhs.size(); ++i) {
+        if (ascii_lower_char(lhs[i]) != ascii_lower_char(rhs[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string hex4(std::uint32_t value) {
@@ -324,65 +337,7 @@ bool read_guest_wide(ThreadCtx& thread, std::uint32_t address,
     return false;
 }
 
-// ---- path normalization (same rules as kernel32_fs_sys.cpp) ---------------
-
-// Normalizes a Windows-shaped guest path into the relative form accepted by
-// Vfs: forward slashes, drive prefix stripped, '.' collapsed and '..' popped
-// (escaping the root fails).  allow_root accepts a drive root or empty
-// segment list and returns an empty relative string.
-bool normalize_guest_path(std::string_view raw, std::string* relative,
-                          bool allow_root) {
-    relative->clear();
-    if (raw.empty()) {
-        return false;
-    }
-    std::string text(raw);
-    for (char& ch : text) {
-        if (ch == '\\') {
-            ch = '/';
-        }
-    }
-    if (text.size() >= 2u && text[1u] == ':' && is_ascii_alpha(text[0])) {
-        text.erase(0, 2u);
-    }
-    std::vector<std::string> segments;
-    std::size_t index = 0u;
-    while (index < text.size()) {
-        while (index < text.size() && text[index] == '/') {
-            ++index;
-        }
-        if (index >= text.size()) {
-            break;
-        }
-        std::size_t end = text.find('/', index);
-        if (end == std::string::npos) {
-            end = text.size();
-        }
-        std::string part = text.substr(index, end - index);
-        index = end;
-        if (part == ".") {
-            continue;
-        }
-        if (part == "..") {
-            if (segments.empty()) {
-                return false;
-            }
-            segments.pop_back();
-            continue;
-        }
-        segments.push_back(std::move(part));
-    }
-    if (segments.empty()) {
-        return allow_root;
-    }
-    std::string result = segments[0u];
-    for (std::size_t i = 1u; i < segments.size(); ++i) {
-        result.push_back('/');
-        result.append(segments[i]);
-    }
-    *relative = std::move(result);
-    return true;
-}
+// ---- path normalization (shared via kernel32_fs_internal.h) ---------------
 
 fs::path path_from_text(std::string_view text) {
     return fs::path(std::string(text));
@@ -3284,6 +3239,22 @@ std::string cp932_text_to_utf8(std::string_view bytes) {
     return out;
 }
 
+std::string utf8_text_to_cp932(std::string_view utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const std::vector<std::uint8_t> raw(
+        reinterpret_cast<const std::uint8_t*>(utf8.data()),
+        reinterpret_cast<const std::uint8_t*>(utf8.data()) + utf8.size());
+    std::vector<std::uint16_t> units;
+    (void)decode_multibyte(kCodePageUtf8, raw, false, &units);
+    bool used_default = false;
+    std::string out;
+    (void)encode_multibyte(kCodePage932, units, false, '?', true,
+                           &used_default, &out);
+    return out;
+}
+
 std::uint32_t MultiByteToWideChar(ThreadCtx& thread, std::uint32_t arg0,
                                   std::uint32_t arg1, std::uint32_t arg2,
                                   std::uint32_t arg3, std::uint32_t arg4,
@@ -4981,7 +4952,7 @@ std::uint32_t GetTempFileNameA(ThreadCtx& thread, std::uint32_t arg0,
             // The deterministic guest TEMP directory is a logical system
             // directory; materialize it on first use when the overlay is
             // enabled.  Arbitrary user paths still have to exist.
-            if (directory_relative == "Users/Amayui/AppData/Local/Temp" &&
+            if (ascii_iequals(directory_relative, "Local/Temp") &&
                 vfs.create_directories(
                     path_from_text(directory_relative))) {
                 directory =

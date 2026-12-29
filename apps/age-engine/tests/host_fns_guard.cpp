@@ -430,7 +430,6 @@ void guard_cinit(ProcessState& process) {
     constexpr std::uint32_t kCvtProbe = 0x0055E3DCu;
     constexpr std::uint32_t kDispatchTarget = 0x004E8C12u;  // mov [0x55E3DC], arg0
     constexpr std::uint32_t kEarlyStop = 0x0050FC0Cu;       // returns 2
-    constexpr std::uint32_t kCallerMarker = 0xA5A5A5A5u;
     constexpr std::uint32_t kArg = 0x0000002Au;
     constexpr std::uint32_t kPointerCookie = 0x5A17C0DEu;
     constexpr std::uint32_t kUntouched = 0xCAFEBABEu;
@@ -481,7 +480,7 @@ void guard_cinit(ProcessState& process) {
     write_u32(process, kCInitializerTable, kEarlyStop);
     check(guest_fn_00505240(kFpmathGlobal) == 1u,
           "cinit: section covers [0x0052FDA0]");
-    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+    check(guest_fn_004EE154(kArg) == 2u,
           "cinit: returns the non-zero __initterm_e result");
     check(read_u32(kCvtProbe) == kArg,
           "cinit: [0x0052FDA0] target receives arg0");
@@ -501,7 +500,7 @@ void guard_cinit(ProcessState& process) {
     write_u32(process, kCvtProbe, kUntouched);
     check(guest_fn_00505240(kFpmathGlobal) == 0u,
           "cinit: shrunken section excludes 0x0052FDA0");
-    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+    check(guest_fn_004EE154(kArg) == 2u,
           "cinit: skips [0x0052FDA0] when IsNonwritable returns 0");
     check(read_u32(kCvtProbe) == kUntouched,
           "cinit: skipped target is not resolved or called");
@@ -509,7 +508,7 @@ void guard_cinit(ProcessState& process) {
     // Zero [0x0052FDA0] skips the branch before the predicate call.
     write_u32(process, kFpmathGlobal, 0u);
     write_u32(process, kCvtProbe, kUntouched);
-    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+    check(guest_fn_004EE154(kArg) == 2u,
           "cinit: skips the fpmath branch for a zero slot");
     check(read_u32(kCvtProbe) == kUntouched,
           "cinit: zero [0x0052FDA0] does not dispatch");
@@ -1519,7 +1518,7 @@ void guard_batch2a_win32_shims() {
                   *thread, dir_ea, pfx_ea, 0x1234u, out_ea) == 0x1234u,
               "GetTempFileNameA: uUnique!=0 returns uUnique");
         const auto no_file = process.vfs().resolve(
-            "Users/Amayui/AppData/Local/Temp/TST1234.TMP", true);
+            "Local/Temp/TST1234.TMP", true);
         check(!no_file.has_value() || !no_file->exists,
               "GetTempFileNameA: uUnique!=0 does not create file");
         const std::uint32_t created_id =
@@ -1527,9 +1526,12 @@ void guard_batch2a_win32_shims() {
                 *thread, dir_ea, pfx_ea, 0u, out_ea);
         check(created_id == 1u, "GetTempFileNameA: uUnique==0 picks 1");
         const auto yes_file = process.vfs().resolve(
-            "Users/Amayui/AppData/Local/Temp/TST0001.TMP", true);
+            "Local/Temp/TST0001.TMP", true);
         check(yes_file.has_value() && yes_file->exists,
               "GetTempFileNameA: uUnique==0 creates empty file");
+        check(fs::exists(appdata_dir / "Local" / "Temp" / "TST0001.TMP", ec) &&
+                  !fs::exists(appdata_dir / "Users", ec),
+              "GetTempFileNameA: stores temp file under Local/Temp overlay");
 
         // 5. SetStdHandle / GetStdHandle
         check(age::runtime::win32::kernel32::GetStdHandle(
@@ -1904,6 +1906,167 @@ void guard_mmio_open_borrowed_handle(ProcessState& process,
     fs::remove_all(temp_dir, ec);
 }
 
+void guard_appdata_fs_and_find_cp932(ProcessState& process, std::uint32_t base) {
+    namespace fs = std::filesystem;
+    namespace k32 = age::runtime::win32::kernel32;
+    namespace sh32 = age::runtime::win32::shell32;
+
+    std::error_code ec;
+    const fs::path temp_dir =
+        fs::temp_directory_path(ec) / "age_engine_appdata_fs_guard";
+    fs::remove_all(temp_dir, ec);
+    const fs::path appdata_dir = temp_dir / "appdata";
+    fs::create_directories(appdata_dir, ec);
+    check(!ec, "appdata_fs: create temp appdata root");
+
+    const fs::path prev_appdata = process.vfs().appdata_root();
+    process.vfs().set_appdata_root(appdata_dir);
+
+    auto& thread = age::runtime::current_thread();
+    const std::uint32_t path_ea = base + 0x100u;
+    const std::uint32_t path2_ea = base + 0x300u;
+    const std::uint32_t data_ea = base + 0x500u;
+    const std::uint32_t count_ea = base + 0x700u;
+    const std::uint32_t find_ea = base + 0x800u;
+
+    auto write_cstr = [&](std::uint32_t ea, std::string_view text) {
+        write_bytes(process, ea, text.data(), text.size());
+        write_byte(process, ea + static_cast<std::uint32_t>(text.size()), 0u);
+    };
+
+    // Materialize Local / Roaming / Documents via SHGetFolderPathA(..., CREATE).
+    check(sh32::SHGetFolderPathA(thread, 0u, 0x801Cu, 0u, 0u, path_ea) == 0u,
+          "appdata_fs: SHGetFolderPathA Local|CREATE succeeds");
+    check(sh32::SHGetFolderPathA(thread, 0u, 0x801Au, 0u, 0u, path_ea) == 0u,
+          "appdata_fs: SHGetFolderPathA Roaming|CREATE succeeds");
+    check(sh32::SHGetFolderPathA(thread, 0u, 0x8005u, 0u, 0u, path_ea) == 0u,
+          "appdata_fs: SHGetFolderPathA Documents|CREATE succeeds");
+
+    // CreateDirectoryA + CreateFileA + GetFileAttributesA on all three special roots.
+    write_cstr(path_ea, "C:\\Users\\Amayui\\AppData\\Local\\Save");
+    check(k32::CreateDirectoryA(thread, path_ea, 0u) == 1u &&
+              fs::is_directory(appdata_dir / "Local" / "Save", ec),
+          "appdata_fs: CreateDirectoryA maps AppData\\Local\\Save -> Local/Save");
+
+    write_cstr(path_ea, "c:/users/amayui/appdata/roaming/cfg.ini");
+    const std::uint32_t h_roam =
+        k32::CreateFileA(thread, path_ea, 0x40000000u, 0u, 0u, 2u, 0x80u, 0u);
+    check(h_roam != 0xFFFFFFFFu && k32::CloseHandle(thread, h_roam) == 1u &&
+              fs::exists(appdata_dir / "Roaming" / "cfg.ini", ec),
+          "appdata_fs: CreateFileA maps lowercase AppData/Roaming -> Roaming");
+
+    write_cstr(path_ea, "C:\\Users\\Amayui\\Documents\\note.txt");
+    const std::uint32_t h_doc =
+        k32::CreateFileA(thread, path_ea, 0x40000000u, 0u, 0u, 2u, 0x80u, 0u);
+    check(h_doc != 0xFFFFFFFFu && k32::CloseHandle(thread, h_doc) == 1u &&
+              fs::exists(appdata_dir / "Documents" / "note.txt", ec),
+          "appdata_fs: CreateFileA maps Documents -> Documents");
+
+    check(!fs::exists(appdata_dir / "Users", ec),
+          "appdata_fs: no stray Users directory created under appdata");
+
+    // Boundary check: AppData\LocalLow must NOT be rewritten to LocalLow.
+    write_cstr(path_ea, "C:\\Users\\Amayui\\AppData\\LocalLow");
+    check(k32::GetFileAttributesA(thread, path_ea) == 0xFFFFFFFFu,
+          "appdata_fs: AppData\\LocalLow is not mapped to Local");
+
+    // Write / Copy / Move / Delete under AppData\Local\Save.
+    write_cstr(path_ea, "C:\\Users\\Amayui\\AppData\\Local\\Save\\slot01.sav");
+    const std::uint32_t h_save =
+        k32::CreateFileA(thread, path_ea, 0xC0000000u, 0u, 0u, 2u, 0x80u, 0u);
+    check(h_save != 0xFFFFFFFFu, "appdata_fs: CreateFileA creates slot01.sav");
+    write_bytes(process, data_ea, "SAVE", 4u);
+    write_u32(process, count_ea, 0u);
+    check(k32::WriteFile(thread, h_save, data_ea, 4u, count_ea, 0u) == 1u &&
+              process.memory().rd32(count_ea).value_or(0u) == 4u &&
+              k32::CloseHandle(thread, h_save) == 1u,
+          "appdata_fs: WriteFile + CloseHandle succeeds");
+
+    check(k32::GetFileAttributesA(thread, path_ea) != 0xFFFFFFFFu,
+          "appdata_fs: GetFileAttributesA finds slot01.sav under Local");
+
+    write_cstr(path2_ea, "C:\\Users\\Amayui\\AppData\\Local\\Save\\slot02.sav");
+    check(k32::CopyFileA(thread, path_ea, path2_ea, 1u) == 1u &&
+              fs::exists(appdata_dir / "Local" / "Save" / "slot02.sav", ec),
+          "appdata_fs: CopyFileA works under AppData\\Local");
+
+    write_cstr(path_ea, "C:\\Users\\Amayui\\AppData\\Local\\Save\\slot03.sav");
+    check(k32::MoveFileA(thread, path2_ea, path_ea) == 1u &&
+              !fs::exists(appdata_dir / "Local" / "Save" / "slot02.sav", ec) &&
+              fs::exists(appdata_dir / "Local" / "Save" / "slot03.sav", ec),
+          "appdata_fs: MoveFileA works under AppData\\Local");
+    check(k32::DeleteFileA(thread, path_ea) == 1u &&
+              !fs::exists(appdata_dir / "Local" / "Save" / "slot03.sav", ec),
+          "appdata_fs: DeleteFileA works under AppData\\Local");
+
+    // Seed UTF-8 Japanese files under Local/Save and enumerate via FindFirstFileA.
+    check(process.vfs().write_file(
+              k32::fs_path_from_utf8("Local/Save/表示.txt"), "HYOUJI"),
+          "appdata_fs: seed UTF-8 表示.txt");
+    check(process.vfs().write_file(
+              k32::fs_path_from_utf8("Local/Save/能力.dat"), "NOURYOKU"),
+          "appdata_fs: seed UTF-8 能力.dat");
+
+    write_cstr(path_ea, "C:\\Users\\Amayui\\AppData\\Local\\Save\\*");
+    std::vector<std::string> found_names;
+    const std::uint32_t h_find = k32::FindFirstFileA(thread, path_ea, find_ea);
+    check(h_find != 0xFFFFFFFFu,
+          "appdata_fs: FindFirstFileA finds files under AppData\\Local\\Save");
+    if (h_find != 0xFFFFFFFFu) {
+        auto read_find_name = [&]() {
+            std::string name;
+            for (std::uint32_t i = 0u; i < 260u; ++i) {
+                const auto ch = process.memory().rd8(find_ea + 0x2Cu + i);
+                if (!ch.has_value() || *ch == 0u) break;
+                name.push_back(static_cast<char>(*ch));
+            }
+            return name;
+        };
+        found_names.push_back(read_find_name());
+        while (k32::FindNextFileA(thread, h_find, find_ea) != 0u) {
+            found_names.push_back(read_find_name());
+        }
+        check(k32::FindClose(thread, h_find) == 1u,
+              "appdata_fs: FindClose succeeds");
+    }
+
+    const std::string cp932_hyouji = "\x95\x5C\x8E\xA6.txt";
+    const std::string cp932_nouryoku = "\x94\x5C\x97\xCD.dat";
+    check(found_names.size() == 3u,
+          "appdata_fs: FindFirstFileA/FindNextFileA yields all 3 files");
+    check(std::find(found_names.begin(), found_names.end(), "slot01.sav") !=
+              found_names.end(),
+          "appdata_fs: FindNextFileA includes slot01.sav");
+    check(std::find(found_names.begin(), found_names.end(), cp932_hyouji) !=
+              found_names.end(),
+          "appdata_fs: WIN32_FIND_DATAA.cFileName encodes 表示.txt as CP932");
+    check(std::find(found_names.begin(), found_names.end(), cp932_nouryoku) !=
+              found_names.end(),
+          "appdata_fs: WIN32_FIND_DATAA.cFileName encodes 能力.dat as CP932");
+
+    // Round-trip: open the CP932 cFileName returned by FindFirstFileA with CreateFileA.
+    const std::string reopen_guest =
+        "C:\\Users\\Amayui\\AppData\\Local\\Save\\" + cp932_hyouji;
+    write_cstr(path_ea, reopen_guest);
+    const std::uint32_t h_jp =
+        k32::CreateFileA(thread, path_ea, 0x80000000u, 1u, 0u, 3u, 0x80u, 0u);
+    check(h_jp != 0xFFFFFFFFu,
+          "appdata_fs: CreateFileA reopens CP932 cFileName from FindFirstFileA");
+    if (h_jp != 0xFFFFFFFFu) {
+        fill_bytes(process, data_ea, 8u, 0u);
+        write_u32(process, count_ea, 0u);
+        check(k32::ReadFile(thread, h_jp, data_ea, 6u, count_ea, 0u) == 1u &&
+                  process.memory().rd32(count_ea).value_or(0u) == 6u &&
+                  bytes_are(process, data_ea, "HYOUJI", 6u),
+              "appdata_fs: ReadFile reads 表示.txt contents after CP932 round-trip");
+        check(k32::CloseHandle(thread, h_jp) == 1u,
+              "appdata_fs: CloseHandle succeeds on Japanese save file");
+    }
+
+    process.vfs().set_appdata_root(prev_appdata);
+    fs::remove_all(temp_dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1922,6 +2085,7 @@ int main() {
     guard_batch2a_win32_shims();
     guard_batch2b_semaphore_wait(process, base);
     guard_mmio_open_borrowed_handle(process, base);
+    guard_appdata_fs_and_find_cp932(process, base);
     guard_quartz_dshow_com();
     guard_memset(process, base);
     guard_strlen(process, base);
@@ -1981,29 +2145,27 @@ int main() {
         check(age::generated::guest_fn_004F7C70(s, t) == 0u,
               "strcspn: empty string returns 0");
 
-        // _strpbrk (0x004F9AB0), ignoring spurious ecx
+        // _strpbrk (0x004F9AB0)
         put_bytes(s, {'a', 'b', 0xFDu, 'd', 0x00u});
         put_bytes(t, {0x00u});
-        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == 0u,
+        check(age::generated::guest_fn_004F9AB0(s, t) == 0u,
               "strpbrk: empty control returns 0");
         put_bytes(t, {'z', 0xFDu, 0x00u});
-        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == s + 2u,
-              "strpbrk: matches high-bit byte and ignores ecx");
+        check(age::generated::guest_fn_004F9AB0(s, t) == s + 2u,
+              "strpbrk: matches high-bit byte");
         put_bytes(t, {'x', 'y', 0x00u});
-        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == 0u,
+        check(age::generated::guest_fn_004F9AB0(s, t) == 0u,
               "strpbrk: no match returns 0");
 
-        // _strrchr (0x00506A30), ignoring spurious ecx
+        // _strrchr (0x00506A30)
         put_bytes(s, {'a', 'b', 'a', 0xFEu, 'c', 0x00u});
-        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0x12340061u) ==
-                  s + 2u,
+        check(age::generated::guest_fn_00506A30(s, 0x12340061u) == s + 2u,
               "strrchr: returns last match and masks ch to low byte");
-        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0xFEu) ==
-                  s + 3u,
+        check(age::generated::guest_fn_00506A30(s, 0xFEu) == s + 3u,
               "strrchr: matches high-bit unsigned byte");
-        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0u) == s + 5u,
+        check(age::generated::guest_fn_00506A30(s, 0u) == s + 5u,
               "strrchr: ch == 0 returns terminating NUL EA");
-        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 'z') == 0u,
+        check(age::generated::guest_fn_00506A30(s, 'z') == 0u,
               "strrchr: missing byte returns 0");
     }
     {

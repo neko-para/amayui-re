@@ -1,17 +1,26 @@
 #pragma once
 
-// Internal file-handle helpers shared between kernel32_fs_sys.cpp and
-// winmm.cpp (borrowed Win32 HANDLE access for mmioOpenA).  Not part of the
-// guest ABI surface.
+// Internal file-handle and path-normalization helpers shared across the
+// kernel32 / winmm shims.  Not part of the guest ABI surface.
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace age::runtime {
 struct ThreadCtx;
 }  // namespace age::runtime
 
 namespace age::runtime::win32::kernel32 {
+
+// Normalizes a Windows-shaped guest path into the relative form accepted by
+// Vfs: forward slashes, drive prefix stripped, leading/trailing separators
+// removed, '.' collapsed, '..' popped (escaping the root fails), and the
+// AppData/Documents special prefixes mapped onto Local/Roaming/Documents.
+// `allow_root` accepts an empty segment list and yields an empty relative path.
+bool normalize_guest_path(std::string_view raw, std::string* relative,
+                          bool allow_root = false);
 
 struct BorrowedFileInfo {
     std::uint64_t current_offset = 0u;

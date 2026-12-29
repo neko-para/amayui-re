@@ -19,6 +19,10 @@ std::uint32_t cp932_uchar_to_unicode(std::uint32_t uchar);
 // 以及 -A 路径 shim 在按 `/` / `\` 归一化之前的解码。
 std::string cp932_text_to_utf8(std::string_view bytes);
 
+// UTF-8 字节串 → CP932（非法序列或无法映射字符替换为 '?'）。
+// 用于 FindFirstFileA / FindNextFileA 写回 WIN32_FIND_DATAA.cFileName 等 -A 输出。
+std::string utf8_text_to_cp932(std::string_view utf8);
+
 // UTF-8 字节串 → std::filesystem::path（经 std::u8string，避免宿主 CP_ACP）。
 inline std::filesystem::path fs_path_from_utf8(std::string_view utf8) {
     return std::filesystem::path{std::u8string(
