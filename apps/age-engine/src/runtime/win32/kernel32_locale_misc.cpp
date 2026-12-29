@@ -4747,7 +4747,7 @@ std::uint32_t RaiseException(ThreadCtx& thread, std::uint32_t arg0,
     }
 #endif
     std::fflush(stderr);
-    std::abort();
+    std::exit(0);
 }
 
 std::uint32_t RtlUnwind(ThreadCtx& thread, std::uint32_t arg0,
@@ -4762,7 +4762,7 @@ std::uint32_t RtlUnwind(ThreadCtx& thread, std::uint32_t arg0,
                  static_cast<unsigned>(arg2), static_cast<unsigned>(arg3));
     (void)thread;
     std::fflush(stderr);
-    std::abort();
+    std::exit(0);
 }
 
 // ==========================================================================
