@@ -313,9 +313,6 @@ bool SdlHost::create_window(std::uint32_t hwnd, const std::string& title,
     if ((style & kWsThickFrame) != 0u) {
         flags |= SDL_WINDOW_RESIZABLE;
     }
-    if ((style & kWsPopup) != 0u && (style & kWsCaption) == 0u) {
-        flags |= SDL_WINDOW_BORDERLESS;
-    }
     SDL_Window* window =
         SDL_CreateWindow(title.c_str(), width, height, flags);
     if (window == nullptr) {
