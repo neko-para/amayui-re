@@ -23101,6 +23101,132 @@ void guard_frame_buffer_indirect_ebp_call() {
     remember("frame buffer indirect ebp call", r.definition);
 }
 
+// 62) register_dead_after() may walk past a direct call to a confirmed
+// typed callee that does not read the queried register, and must fail closed
+// when the callee takes that register as an input parameter.
+void guard_register_dead_after_live_typed_call() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution caller = make_abi();
+
+    BodyAbiResolution cdecl1 = make_abi();
+    cdecl1.cleanup = CleanupOwner::Caller;
+    cdecl1.ret_imm_bytes = 0;
+    cdecl1.return_unconfirmed = false;
+    cdecl1.return_kind = ReturnKind::U32;
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    cdecl1.stack_params.push_back(a0);
+    cdecl1.stack_offsets.push_back(0);
+
+    BodyAbiResolution cdecl0 = make_abi();
+    cdecl0.cleanup = CleanupOwner::Caller;
+    cdecl0.ret_imm_bytes = 0;
+    cdecl0.return_unconfirmed = false;
+    cdecl0.return_kind = ReturnKind::U32;
+
+    BodyAbiResolution thiscall0 = cdecl0;
+    thiscall0.ecx = true;
+
+    BodyAbiResolution noret0 = cdecl0;
+    noret0.no_ret = true;
+
+    BodyAbiResolution sec_cookie = make_abi();
+    sec_cookie.cleanup = CleanupOwner::Caller;
+    sec_cookie.ret_imm_bytes = 0;
+    sec_cookie.return_unconfirmed = false;
+    sec_cookie.return_kind = ReturnKind::Unknown;
+    sec_cookie.ecx = true;
+
+    const guest_ea kCdecl1 = 0x00401200u;
+    const guest_ea kCdecl0 = 0x00401300u;
+    const guest_ea kThiscall0 = 0x00401400u;
+    const guest_ea kNoret0 = 0x00401500u;
+    const guest_ea kSecCookie = 0x004E73EBu;
+    EmitAbiEntry entries[] = {
+        {kCdecl1, &cdecl1, false},
+        {kCdecl0, &cdecl0, false},
+        {kThiscall0, &thiscall0, false},
+        {kNoret0, &noret0, false},
+        {kSecCookie, &sec_cookie, false},
+    };
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries, 5);
+
+    const auto append_call = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+
+    // Single-block Reuse slot forces `slot.push_index == kNpos; slot.ambiguous
+    // = true`, so `consume_cleanup_pop()` must ask `register_dead_after()`.
+    const auto build_case = [&](guest_ea second_call, u8 pop_op,
+                                bool clear_ecx) {
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+            0x6A, 0x01,                    // push 1
+        });
+        append_call(code, kCdecl1);        // call cdecl1 (retires Push)
+        code.insert(code.end(), {0x89, 0x04, 0x24});  // mov [esp], eax (Reuse)
+        append_call(code, kCdecl1);        // call cdecl1 (retires Reuse)
+        code.push_back(pop_op);            // pop ecx (0x59) or pop eax (0x58)
+        append_call(code, second_call);    // call target
+        if (clear_ecx) {
+            code.insert(code.end(), {0xB9, 0x00, 0x00, 0x00, 0x00});  // mov ecx, 0
+        }
+        code.insert(code.end(), {0x5D, 0xC3});  // pop ebp; ret
+        return code;
+    };
+
+    // Positive: cdecl0 does not read ecx, and `mov ecx, 0` overwrites ecx,
+    // so `pop ecx` is proven dead across the call and discarded.
+    const EmitResult r = emit_bytes(build_case(kCdecl0, 0x59, true), standard,
+                                    caller, &index);
+    require_no_manual(r, "register_dead_after live typed call positive");
+    check(r.definition.find("caller-cleanup discard: pop") !=
+              std::string::npos,
+          "register_dead_after live typed call positive: pop ecx discarded");
+    remember("register_dead_after live typed call positive", r.definition);
+
+    // Negative 1: thiscall0 reads ecx, so `pop ecx` must NOT be discarded.
+    const EmitResult nr1 = emit_bytes(build_case(kThiscall0, 0x59, true),
+                                      standard, caller, &index);
+    check(nr1.definition.find("caller-cleanup discard: pop") ==
+              std::string::npos,
+          "register_dead_after live typed call negative: ecx read blocks "
+          "discard");
+    remember("register_dead_after live typed call negative ecx",
+             nr1.definition);
+
+    // Negative 2: no_ret=true callee (may be a tail-call thunk) must fail
+    // closed instead of discarding `pop ecx`.
+    const EmitResult nr2 = emit_bytes(build_case(kNoret0, 0x59, true),
+                                      standard, caller, &index);
+    check(nr2.definition.find("caller-cleanup discard: pop") ==
+              std::string::npos,
+          "register_dead_after live typed call negative: no_ret blocks "
+          "discard");
+    remember("register_dead_after live typed call negative noret",
+             nr2.definition);
+
+    // Negative 3: kSecurityCheckCookieEa (0x004E73EB) is emitted as `(void)`
+    // and preserves eax, so `pop eax` followed by `call 0x004E73EB; ret` must
+    // NOT be discarded.
+    const EmitResult nr3 = emit_bytes(build_case(kSecCookie, 0x58, false),
+                                      standard, caller, &index);
+    check(nr3.definition.find("caller-cleanup discard: pop") ==
+              std::string::npos,
+          "register_dead_after live typed call negative: security cookie "
+          "preserves eax");
+    remember("register_dead_after live typed call negative cookie",
+             nr3.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -23253,6 +23379,7 @@ int main() {
     guard_pop_ebp_jmp_frameless_chunk();
     guard_gs_cookie_add_esp_interlude();
     guard_frame_buffer_indirect_ebp_call();
+    guard_register_dead_after_live_typed_call();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

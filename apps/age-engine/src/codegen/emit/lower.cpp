@@ -17464,7 +17464,48 @@ bool Lowerer::register_dead_after(std::size_t index, u8 reg) const {
                 return false;
             }
         }
-        if (insn.op == Op::Call) return false;  // fail closed on call args
+        if (insn.op == Op::Call) {
+            if (insn.branch != BranchKind::Direct ||
+                !insn.branch_target.has_value()) {
+                return false;
+            }
+            const guest_ea callee_ea = *insn.branch_target;
+            // Special call lowerings bypass evaluate_call_gate():
+            // __alloca_probe_16 reads eax unconditionally,
+            // __security_check_cookie is emitted as `(void)` and preserves
+            // eax, and EH targets emit abort/return stubs.
+            if (callee_ea == kAllocaProbe16Ea ||
+                callee_ea == kSecurityCheckCookieEa ||
+                eh_target_for_site(i) != nullptr) {
+                return false;
+            }
+            const TargetInfo target = resolve_target(callee_ea);
+            if (target.kind != TargetKind::Typed || target.abi == nullptr ||
+                !call_gate_reliable(*target.abi)) {
+                return false;
+            }
+            const abi::BodyAbiResolution& callee = *target.abi;
+            // `no_ret` only means zero Op::Ret instructions (tail-call
+            // thunks still return to the caller), so fail closed here.
+            if (callee.no_ret) return false;
+            const bool reads_reg =
+                (reg == 0 && callee.eax) || (reg == 1 && callee.ecx) ||
+                (reg == 2 && callee.edx) || (reg == 3 && callee.ebx) ||
+                (reg == 6 && callee.esi) || (reg == 7 && callee.edi);
+            if (reads_reg) return false;
+            const abi::ReturnKind kind =
+                effective_return_kind(callee.return_kind);
+            if ((kind == abi::ReturnKind::U32 ||
+                 kind == abi::ReturnKind::Unknown) &&
+                reg == 0) {
+                continue;
+            }
+            if (kind == abi::ReturnKind::U64 && (reg == 0 || reg == 2)) {
+                continue;
+            }
+            if (!enqueue_after(i)) return false;
+            continue;
+        }
         if (insn.flow == FlowClass::Trap || insn.op == Op::Int3) {
             continue;  // noreturn terminal: no continuation reads the value
         }
