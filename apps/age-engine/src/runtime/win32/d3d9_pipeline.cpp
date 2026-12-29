@@ -898,43 +898,74 @@ bool build_sampler(const DeviceState& state, GpuSampler* out, std::string* why) 
     return true;
 }
 
-enum class StageConst { None, Diffuse, TFactor };
-enum class StageExpr { Invalid, Texture, Const };
+// stage 0 的 CURRENT 就是 DIFFUSE（纹理级链的输入 = 顶点色）；TFACTOR 是整批 Draw 的常量色。
+enum class ConstSrc : std::uint8_t { None = 0, Diffuse, TFactor };
+bool const_arg_at_stage0(std::uint32_t arg, ConstSrc* out) {
+    if (arg == 0u || arg == 1u) {
+        *out = ConstSrc::Diffuse;
+        return true;
+    }
+    if (arg == 3u) {
+        *out = ConstSrc::TFactor;
+        return true;
+    }
+    return false;
+}
+bool arg_is_texture(std::uint32_t arg) { return arg == 2u; }
+
+enum class ExprKind : std::uint8_t { Const = 0, Texture, ModulateTextureConst, Unsupported };
+struct StageExpr {
+    ExprKind kind = ExprKind::Unsupported;
+    ConstSrc ck = ConstSrc::None;  // kind==Const / ModulateTextureConst 时有效
+};
 
 StageExpr stage_expr_for(std::uint32_t op, std::uint32_t arg1,
-                         std::uint32_t arg2, StageConst* ck) {
-    *ck = StageConst::None;
+                         std::uint32_t arg2) {
+    StageExpr e;
+    ConstSrc ck = ConstSrc::None;
     switch (op) {
-        case 1u:  // DISABLE == SELECTARG1
-            return stage_expr_for(2u, arg1, 0u, ck);
-        case 2u:  // SELECTARG1
-            if (arg1 == 2u) return StageExpr::Texture;
-            if (arg1 == 0u || arg1 == 1u) { *ck = StageConst::Diffuse; return StageExpr::Const; }
-            if (arg1 == 3u) { *ck = StageConst::TFactor; return StageExpr::Const; }
-            return StageExpr::Invalid;
-        case 3u:  // SELECTARG2
-            if (arg2 == 2u) return StageExpr::Texture;
-            if (arg2 == 0u || arg2 == 1u) { *ck = StageConst::Diffuse; return StageExpr::Const; }
-            if (arg2 == 3u) { *ck = StageConst::TFactor; return StageExpr::Const; }
-            return StageExpr::Invalid;
-        case 4u:  // MODULATE
-            if (arg1 == 2u && (arg2 == 0u || arg2 == 1u || arg2 == 3u)) {
-                *ck = arg2 == 3u ? StageConst::TFactor : StageConst::Diffuse;
-                return StageExpr::Texture;  // texture * const; mapped below
+        case 1u:  // D3DTOP_DISABLE == SELECTARG1
+            return stage_expr_for(2u, arg1, 0u);
+        case 2u:  // D3DTOP_SELECTARG1
+            if (arg_is_texture(arg1)) { e.kind = ExprKind::Texture; return e; }
+            if (const_arg_at_stage0(arg1, &ck)) { e.kind = ExprKind::Const; e.ck = ck; return e; }
+            return e;
+        case 3u:  // D3DTOP_SELECTARG2
+            if (arg_is_texture(arg2)) { e.kind = ExprKind::Texture; return e; }
+            if (const_arg_at_stage0(arg2, &ck)) { e.kind = ExprKind::Const; e.ck = ck; return e; }
+            return e;
+        case 4u: {  // D3DTOP_MODULATE
+            ConstSrc c1 = ConstSrc::None;
+            ConstSrc c2 = ConstSrc::None;
+            if (arg_is_texture(arg1) && const_arg_at_stage0(arg2, &c2)) {
+                e.kind = ExprKind::ModulateTextureConst;
+                e.ck = c2;
+                return e;
             }
-            if (arg2 == 2u && (arg1 == 0u || arg1 == 1u || arg1 == 3u)) {
-                *ck = arg1 == 3u ? StageConst::TFactor : StageConst::Diffuse;
-                return StageExpr::Texture;
+            if (const_arg_at_stage0(arg1, &c1) && arg_is_texture(arg2)) {
+                e.kind = ExprKind::ModulateTextureConst;
+                e.ck = c1;
+                return e;
             }
-            return StageExpr::Invalid;
+            return e;
+        }
         default:
-            return StageExpr::Invalid;
+            return e;
     }
+}
+
+void note_const(ConstSrc ck, bool* has_diffuse, bool* has_tfactor) {
+    if (ck == ConstSrc::Diffuse) *has_diffuse = true;
+    else if (ck == ConstSrc::TFactor) *has_tfactor = true;
 }
 
 bool texture_mode_for(const DeviceState& state, bool texture_present,
                       GpuTexMode* mode, bool* color_from_tfactor,
                       std::string* why) {
+    if (mode == nullptr) {
+        if (why) *why = "texture_mode_for: mode 为空";
+        return false;
+    }
     if (color_from_tfactor != nullptr) *color_from_tfactor = false;
     const std::uint32_t op_c = state.stage_state[0][1];
     const std::uint32_t a1_c = state.stage_state[0][2];
@@ -942,53 +973,67 @@ bool texture_mode_for(const DeviceState& state, bool texture_present,
     const std::uint32_t op_a = state.stage_state[0][4];
     const std::uint32_t a1_a = state.stage_state[0][5];
     const std::uint32_t a2_a = state.stage_state[0][6];
-    StageConst cc = StageConst::None, ac = StageConst::None;
-    const StageExpr ce = stage_expr_for(op_c, a1_c, a2_c, &cc);
-    const StageExpr ae = stage_expr_for(op_a, a1_a, a2_a, &ac);
-    if (ce == StageExpr::Invalid || ae == StageExpr::Invalid) {
-        if (why) *why = "纹理级 0 的 op/arg 组合无法表达";
+    const StageExpr cs = stage_expr_for(op_c, a1_c, a2_c);
+    const StageExpr as = stage_expr_for(op_a, a1_a, a2_a);
+    if (cs.kind == ExprKind::Unsupported || as.kind == ExprKind::Unsupported) {
+        if (why) {
+            char buf[224];
+            std::snprintf(buf, sizeof(buf),
+                          "纹理级 0 的 op/arg 不能等价表达（color op=%u arg=%u/%u，alpha op=%u arg=%u/%u）",
+                          op_c, a1_c, a2_c, op_a, a1_a, a2_a);
+            *why = buf;
+        }
         return false;
     }
-    if (cc == StageConst::TFactor || ac == StageConst::TFactor) {
-        if (why) *why = "纹理级 0 的 TFACTOR 组合未实现";
+    // GPU 片元着色器只有一个"顶点色"输入槽：DIFFUSE 与 TFACTOR 不能同时出现（否则无法区分）。
+    bool has_diffuse = false;
+    bool has_tfactor = false;
+    note_const(cs.ck, &has_diffuse, &has_tfactor);
+    note_const(as.ck, &has_diffuse, &has_tfactor);
+    if (has_diffuse && has_tfactor) {
+        if (why) *why = "纹理级 0 同时用了 DIFFUSE 与 TFACTOR（GPU 只有一个顶点色输入槽）";
         return false;
     }
-    // 0 = texture (possibly multiplied by vertex diffuse), 1 = const diffuse.
-    auto kind_for = [&](std::uint32_t op, std::uint32_t a1, std::uint32_t a2,
-                        StageConst c) -> int {
-        if (op == 4u) return 0;
-        std::uint32_t chosen = 0;
-        if (op == 1u || op == 2u) chosen = a1;
-        else if (op == 3u) chosen = a2;
-        else return -1;
-        if (chosen == 2u) return 0;
-        if (chosen == 0u || chosen == 1u) return 1;
-        if (chosen == 3u) return 2;
-        return -1;
-    };
-    const int ck = kind_for(op_c, a1_c, a2_c, cc);
-    const int ak = kind_for(op_a, a1_a, a2_a, ac);
     if (!texture_present) {
+        if (has_tfactor) {
+            if (why) *why = "无纹理时纹理级 0 不支持 TFACTOR";
+            return false;
+        }
         // No texture bound: D3D9 samples white (1,1,1,1).  Only the common
         // modulate/select identity forms are expressible as vertex color.
         *mode = GpuTexMode::ModulateBoth;
         return true;
     }
-    // (color kind, alpha kind): 0=texture, 1=const diffuse, 2=const tfactor.
-    if (ck == 0 && ak == 0) {
-        const bool c_mod = op_c == 4u;
-        const bool a_mod = op_a == 4u;
-        if (c_mod && a_mod) *mode = GpuTexMode::ModulateBoth;
-        else if (!c_mod && !a_mod) *mode = GpuTexMode::SelectTextureBoth;
-        else if (c_mod && !a_mod) *mode = GpuTexMode::ModulateColorSelectAlpha;
-        else *mode = GpuTexMode::SelectColorModulateAlpha;
-    } else if (ck == 0 && ak == 1) {
-        *mode = op_c == 4u ? GpuTexMode::ModulateColorDiffuseAlpha
-                           : GpuTexMode::SelectColorDiffuseAlpha;
-    } else {
-        if (why) *why = "纹理级 0 需要 TFACTOR/未表达的组合";
-        return false;
+    const bool use_tfactor = has_tfactor;
+    // 组合 → 片元置换（Const 槽在 GPU 上由顶点色承载：DIFFUSE 原样，TFACTOR 整批替换）
+    auto pair = [](ExprKind c, ExprKind a) {
+        return static_cast<int>(c) * 8 + static_cast<int>(a);
+    };
+    const int key = pair(cs.kind, as.kind);
+    switch (key) {
+        case pair(ExprKind::ModulateTextureConst, ExprKind::ModulateTextureConst):
+            *mode = GpuTexMode::ModulateBoth;
+            break;
+        case pair(ExprKind::Texture, ExprKind::Texture):
+            *mode = GpuTexMode::SelectTextureBoth;
+            break;
+        case pair(ExprKind::ModulateTextureConst, ExprKind::Texture):
+            *mode = GpuTexMode::ModulateColorSelectAlpha;
+            break;
+        case pair(ExprKind::Texture, ExprKind::ModulateTextureConst):
+            *mode = GpuTexMode::SelectColorModulateAlpha;
+            break;
+        case pair(ExprKind::ModulateTextureConst, ExprKind::Const):
+            *mode = GpuTexMode::ModulateColorDiffuseAlpha;
+            break;
+        case pair(ExprKind::Texture, ExprKind::Const):
+            *mode = GpuTexMode::SelectColorDiffuseAlpha;
+            break;
+        default:
+            if (why) *why = "纹理级 0 的组合（Const/Const 或 Const 在颜色侧）没有 GPU 片元置换";
+            return false;
     }
+    if (color_from_tfactor != nullptr) *color_from_tfactor = use_tfactor;
     return true;
 }
 
@@ -1136,12 +1181,28 @@ bool prepare_target(ThreadCtx& thread, const DeviceState& state, GpuRaster* gpu,
 }
 
 bool finish_gpu_batch(ThreadCtx& thread, GpuRaster* gpu,
-                      const SurfaceState& target, const GpuRasterState& gs,
+                      const SurfaceState& target, const DeviceState& state,
+                      const GpuRasterState& gs, bool color_from_tfactor,
                       std::vector<GpuRasterVertex>* triangles,
                       const GpuRasterTexture* texture, std::string* why) {
     (void)thread;
     (void)target;
     if (triangles->empty()) return true;
+    // TFACTOR（D3DRS_TEXTUREFACTOR）是每批 Draw 的常量色：GPU 顶点色整批替换成它。
+    if (texture != nullptr && color_from_tfactor) {
+        double tf[4] = {1.0, 1.0, 1.0, 1.0};
+        color_from_d3d(state.render_state[60], tf);
+        const float tf_r = static_cast<float>(tf[0]);
+        const float tf_g = static_cast<float>(tf[1]);
+        const float tf_b = static_cast<float>(tf[2]);
+        const float tf_a = static_cast<float>(tf[3]);
+        for (GpuRasterVertex& gv : *triangles) {
+            gv.r = tf_r * gv.invw;
+            gv.g = tf_g * gv.invw;
+            gv.b = tf_b * gv.invw;
+            gv.a = tf_a * gv.invw;
+        }
+    }
     return gpu->rasterQueue(triangles->data(), triangles->size(), texture, gs, why);
 }
 
@@ -1745,7 +1806,7 @@ std::uint32_t drawPrimitiveUP(ThreadCtx& thread, std::uint32_t dev,
     }
     state.rasterized += static_cast<std::uint32_t>(triangles.size() / 3u);
     state.draws += 1u;
-    if (!finish_gpu_batch(thread, gpu, target, gs, &triangles,
+    if (!finish_gpu_batch(thread, gpu, target, state, gs, tfactor, &triangles,
                           have_texture ? &tex : nullptr, why)) {
         state.skipped_draws += 1u;
         internal_store(thread, thread.process->com().user_of(dev), state);
@@ -1892,7 +1953,7 @@ std::uint32_t drawPrimitive(ThreadCtx& thread, std::uint32_t dev,
     }
     state.rasterized += static_cast<std::uint32_t>(triangles.size() / 3u);
     state.draws += 1u;
-    if (!finish_gpu_batch(thread, gpu, target, gs, &triangles,
+    if (!finish_gpu_batch(thread, gpu, target, state, gs, tfactor, &triangles,
                           have_texture ? &tex : nullptr, why)) {
         state.skipped_draws += 1u;
         internal_store(thread, thread.process->com().user_of(dev), state);
@@ -2110,7 +2171,7 @@ std::uint32_t drawIndexedPrimitive(ThreadCtx& thread, std::uint32_t dev,
     }
     state.rasterized += static_cast<std::uint32_t>(triangles.size() / 3u);
     state.draws += 1u;
-    if (!finish_gpu_batch(thread, gpu, target, gs, &triangles,
+    if (!finish_gpu_batch(thread, gpu, target, state, gs, tfactor, &triangles,
                           have_texture ? &tex : nullptr, why)) {
         state.skipped_draws += 1u;
         internal_store(thread, thread.process->com().user_of(dev), state);
@@ -2244,7 +2305,7 @@ std::uint32_t drawIndexedPrimitiveUP(ThreadCtx& thread, std::uint32_t dev,
     }
     state.rasterized += static_cast<std::uint32_t>(triangles.size() / 3u);
     state.draws += 1u;
-    if (!finish_gpu_batch(thread, gpu, target, gs, &triangles,
+    if (!finish_gpu_batch(thread, gpu, target, state, gs, tfactor, &triangles,
                           have_texture ? &tex : nullptr, why)) {
         state.skipped_draws += 1u;
         internal_store(thread, thread.process->com().user_of(dev), state);
