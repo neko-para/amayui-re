@@ -1265,3 +1265,7 @@ MEMBER	ecx_this_0050CD05	0x0050CD05
 GROUP	crt_004EC889	0	0	-	Caller	0	false	0x004EC889: if ([0x0055E3FC]!=0) tail-call 0x004FA907
 RET	crt_004EC889	u32	returns 0 or CheckOneShotStaticDestruction() result
 MEMBER	crt_004EC889	0x004EC889
+# Virtual method 0x004CCC60 (s3_data_ptr_table): called via vtable as thiscall (ecx + 7 stack args, ret 28); implementation ignores incoming ecx.
+GROUP	vtable_this_004CCC60	1	0	0,4,8,12,16,20,24	Callee	28	false	thiscall vtable method with unused incoming ecx (expected_sig=0x555521)
+MEMBER	vtable_this_004CCC60	0x004CCC60
+RETEA	0x004CCC60	u32	inferred_vtable_thiscall_u32
