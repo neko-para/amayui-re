@@ -451,19 +451,23 @@ std::uint32_t joyGetPosEx(ThreadCtx& thread, std::uint32_t uJoyID,
 std::uint32_t mixerOpen(ThreadCtx& thread, std::uint32_t phmx,
                         std::uint32_t uMxId, std::uint32_t dwCallback,
                         std::uint32_t dwInstance, std::uint32_t fdwOpen) {
-    (void)uMxId;
     (void)dwCallback;
     (void)dwInstance;
     (void)fdwOpen;
     if (phmx != 0u && thread.process != nullptr) {
         (void)write_guest_u32(thread, phmx, 0u);
     }
+    std::fprintf(stderr,
+                 "[winmm] mixerOpen(uMxId=%u) -> MMSYSERR_NODRIVER (%u)\n",
+                 uMxId, kMmsyserrNoDriver);
     return kMmsyserrNoDriver;
 }
 
 std::uint32_t mixerClose(ThreadCtx& thread, std::uint32_t hmx) {
     (void)thread;
-    (void)hmx;
+    std::fprintf(stderr,
+                 "[winmm] mixerClose(hmx=0x%08X) -> MMSYSERR_INVALHANDLE (%u)\n",
+                 hmx, kMmsyserrInvalHandle);
     return kMmsyserrInvalHandle;
 }
 
@@ -472,9 +476,12 @@ std::uint32_t mixerSetControlDetails(ThreadCtx& thread,
                                      std::uint32_t pmxcd,
                                      std::uint32_t fdwDetails) {
     (void)thread;
-    (void)hmxobj;
     (void)pmxcd;
     (void)fdwDetails;
+    std::fprintf(stderr,
+                 "[winmm] mixerSetControlDetails(hmxobj=0x%08X) -> "
+                 "MMSYSERR_NODRIVER (%u)\n",
+                 hmxobj, kMmsyserrNoDriver);
     return kMmsyserrNoDriver;
 }
 
@@ -484,10 +491,12 @@ std::uint32_t mciSendCommandA(ThreadCtx& thread, std::uint32_t mciId,
                               std::uint32_t uMsg, std::uint32_t dwParam1,
                               std::uint32_t dwParam2) {
     (void)thread;
-    (void)mciId;
-    (void)uMsg;
     (void)dwParam1;
     (void)dwParam2;
+    std::fprintf(stderr,
+                 "[winmm] mciSendCommandA(mciId=%u, uMsg=0x%08X) -> "
+                 "MCIERR_UNSUPPORTED_FUNCTION (%u)\n",
+                 mciId, uMsg, kMcierrUnsupportedFunction);
     return kMcierrUnsupportedFunction;
 }
 
@@ -501,16 +510,21 @@ std::uint32_t mciSendStringA(ThreadCtx& thread, std::uint32_t lpstrCommand,
         thread.process != nullptr) {
         (void)thread.process->memory().wr8(lpstrReturnString, 0u);
     }
+    std::fprintf(stderr,
+                 "[winmm] mciSendStringA() -> MCIERR_UNSUPPORTED_FUNCTION "
+                 "(%u)\n",
+                 kMcierrUnsupportedFunction);
     return kMcierrUnsupportedFunction;
 }
 
 std::uint32_t mciGetErrorStringA(ThreadCtx& thread, std::uint32_t mcierr,
                                  std::uint32_t pszText,
                                  std::uint32_t cchText) {
-    (void)mcierr;
     if (pszText != 0u && cchText != 0u && thread.process != nullptr) {
         (void)thread.process->memory().wr8(pszText, 0u);
     }
+    std::fprintf(stderr,
+                 "[winmm] mciGetErrorStringA(mcierr=%u) -> FALSE\n", mcierr);
     return 0u;  // FALSE: no message table is available
 }
 

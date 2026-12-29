@@ -297,14 +297,11 @@ bool SdlHost::create_window(std::uint32_t hwnd, const std::string& title,
     if (!video_inited_) {
         if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
             last_error_ = SDL_GetError();
-            if (!show_window_enabled_) {
-                std::fprintf(stderr,
-                             "[sdl_host] hidden mode: SDL_InitSubSystem(VIDEO) "
-                             "failed (%s); continuing headless\n",
-                             last_error_.c_str());
-                return true;
-            }
-            return false;
+            std::fprintf(stderr,
+                         "[sdl_host] fatal: SDL_InitSubSystem(VIDEO) failed: "
+                         "%s (headless mode is not supported)\n",
+                         last_error_.c_str());
+            std::abort();
         }
         video_inited_ = true;
     }
@@ -323,14 +320,11 @@ bool SdlHost::create_window(std::uint32_t hwnd, const std::string& title,
         SDL_CreateWindow(title.c_str(), width, height, flags);
     if (window == nullptr) {
         last_error_ = SDL_GetError();
-        if (!show_window_enabled_) {
-            std::fprintf(stderr,
-                         "[sdl_host] hidden mode: SDL_CreateWindow failed "
-                         "(%s); continuing headless\n",
-                         last_error_.c_str());
-            return true;
-        }
-        return false;
+        std::fprintf(stderr,
+                     "[sdl_host] fatal: SDL_CreateWindow failed: %s "
+                     "(headless mode is not supported)\n",
+                     last_error_.c_str());
+        std::abort();
     }
     const SDL_WindowID id = SDL_GetWindowID(window);
     windows_[hwnd] = window;

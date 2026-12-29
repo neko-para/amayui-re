@@ -1597,8 +1597,8 @@ std::uint32_t com_IDirectDrawSurface3_SetColorKey(ThreadCtx& thread,
         return kInvalidObject;
     }
     if ((flags & ~(kCkSrcBlt | kCkDestBlt)) != 0u) {
-        ddraw_log("SetColorKey", "dwFlags=0x%08X is unsupported",
-                  static_cast<unsigned>(flags));
+        ddraw_trap("SetColorKey", "dwFlags=0x%08X is unsupported",
+                   static_cast<unsigned>(flags));
         return kUnsupported;
     }
     std::uint32_t low = 0u, high = 0u;

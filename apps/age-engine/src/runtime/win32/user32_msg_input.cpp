@@ -1297,7 +1297,8 @@ std::uint32_t GetCursorPos(ThreadCtx& thread, std::uint32_t lpPoint) {
     std::int32_t x = 0;
     std::int32_t y = 0;
     bool have_host_pos = false;
-    if (thread.process != nullptr) {
+    if (thread.process != nullptr &&
+        thread.process->host().show_window_enabled()) {
         have_host_pos = thread.process->host().get_cursor_pos(&x, &y);
     }
     {
@@ -1323,7 +1324,9 @@ std::uint32_t SetCursorPos(ThreadCtx& thread, std::uint32_t x,
                            std::uint32_t y) {
     const std::int32_t sx = static_cast<std::int32_t>(x);
     const std::int32_t sy = static_cast<std::int32_t>(y);
-    if (thread.process != nullptr && thread.process->host().video_active()) {
+    if (thread.process != nullptr &&
+        thread.process->host().show_window_enabled() &&
+        thread.process->host().video_active()) {
         if (!thread.process->host().set_cursor_pos(sx, sy)) {
             return 0u;
         }
@@ -1461,19 +1464,23 @@ std::uint32_t MessageBoxA(ThreadCtx& thread, std::uint32_t hWnd,
         return kIdOk;
     }
     SdlHost& host = thread.process->host();
-    if (!host.show_window_enabled()) {
-        // Hidden / automation mode: never block on a system dialog.  The
-        // deterministic IDOK result matches SDL_ShowSimpleMessageBox's single
-        // OK button.
-        return kIdOk;
-    }
     std::string text;
     std::string caption;
     (void)read_guest_ansi(thread, lpText, &text);
     (void)read_guest_ansi(thread, lpCaption, &caption);
-    const bool shown = host.show_simple_message_box(
-        uType, kernel32::cp932_text_to_utf8(caption),
-        kernel32::cp932_text_to_utf8(text));
+    const std::string caption_utf8 = kernel32::cp932_text_to_utf8(caption);
+    const std::string text_utf8 = kernel32::cp932_text_to_utf8(text);
+    if (!host.show_window_enabled()) {
+        // Hidden / automation mode: log the message and return the win32
+        // default button for uType (e.g. MB_YESNO -> IDNO) without blocking.
+        std::fprintf(stderr,
+                     "[user32] MessageBoxA (hidden) uType=0x%08X caption=\"%s\" "
+                     "text=\"%s\"\n",
+                     uType, caption_utf8.c_str(), text_utf8.c_str());
+        return message_box_default_result(uType);
+    }
+    const bool shown =
+        host.show_simple_message_box(uType, caption_utf8, text_utf8);
     return shown ? kIdOk : message_box_default_result(uType);
 }
 

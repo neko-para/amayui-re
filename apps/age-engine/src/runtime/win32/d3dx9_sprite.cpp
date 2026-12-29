@@ -515,8 +515,10 @@ std::uint32_t draw(ThreadCtx& thread, std::uint32_t state_ea,
     std::int32_t left = 0, top = 0, right = 0, bottom = 0;
     if (rect_ea == 0u) {
         if (texture == 0u) {
-            // Preserve the old headless no-op contract for Draw(NULL,NULL).
-            return kSOk;
+            std::fprintf(stderr,
+                         "[d3dx9] fatal: ID3DXSprite::Draw(NULL, NULL) has no "
+                         "source dimensions\n");
+            std::abort();
         }
         eflags |= kBeHasSrcRect;
         left = 0; top = 0;
