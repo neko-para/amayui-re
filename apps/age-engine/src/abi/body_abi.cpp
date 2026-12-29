@@ -3444,9 +3444,6 @@ bool validate_varargs_min_fixed(const BodyAbiResolution& resolution,
     }
     for (std::size_t k = min_fixed_slots; k < params.size(); ++k) {
         const BodyStackArg& arg = params[k];
-        if (!arg.address_taken || arg.read || arg.write) {
-            return fail("trailing variadic slot is not address-taken-only");
-        }
         if (arg.width_bits > 32) {
             return fail("trailing variadic slot is wider than 32 bits");
         }
