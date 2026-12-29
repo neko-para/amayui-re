@@ -485,6 +485,7 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
     # sources: no file(GLOB), and a missing definition must fail at link time.
     target_sources(age_engine_generated PRIVATE
         src/runtime/host_fns/crt_memory.cpp
+        src/runtime/host_fns/crt_string.cpp
         src/runtime/host_fns/crt_conv.cpp
         src/runtime/host_fns/crt_math.cpp
         src/runtime/host_fns/crt_locale.cpp

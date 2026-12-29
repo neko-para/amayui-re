@@ -1261,3 +1261,7 @@ MEMBER	eax_004F7EB4	0x004F7EB4
 # Batch 7: split from manual_048 (thiscall StandardDeviation calls 0x0050CC9A(ecx))
 GROUP	ecx_this_0050CD05	1	0	-	Caller	0	true	HillClimbing::MeasuredHistory::StandardDeviation(void): calls 0x0050CC9A(ecx)
 MEMBER	ecx_this_0050CD05	0x0050CD05
+# Group N4: 0x004EC889 takes no register args; caller 0x004EE2C1 calls u32().
+GROUP	crt_004EC889	0	0	-	Caller	0	false	0x004EC889: if ([0x0055E3FC]!=0) tail-call 0x004FA907
+RET	crt_004EC889	u32	returns 0 or CheckOneShotStaticDestruction() result
+MEMBER	crt_004EC889	0x004EC889

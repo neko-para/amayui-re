@@ -3667,7 +3667,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004E6EBE	func	emit_guest	0x004E6EBE	-	s2_call	s2_call	yes	proc	emitted_auto	12	yes	v1_group	12
 0x004E6ED7	func	emit_guest	0x004E6ED7	-	s2_call	s2_call	yes	proc	emitted_auto	18	yes	v1_group	18
 0x004E6F18	thunk.tail	emit_guest	0x004E6F18	0x004EA462	s2_call	s2_call	yes	collapsed	emitted_auto	5	yes	v1_group	5
-0x004E6F30	func	emit_guest	0x004E6F30	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	66	yes	v1_group	66
+0x004E6F30	func	host_override	0x004E6F30	-	host	host	yes	collapsed	host_override	66	yes	v1_group	66
 0x004E6FB6	func	emit_guest	0x004E6FB6	-	s2_call	s2_call	yes	proc	emitted_auto	6	yes	v1_group	6
 0x004E6FC6	unresolved	legacy_provisional	0x004E6FC6	-	weak	s3_data_ptr_isolated	no	proc	emitted_auto	15	yes	v1_group	15
 0x004E6FE7	func	emit_guest	0x004E6FE7	-	s2_call	s2_call	yes	collapsed	emitted_auto	16	yes	v1_group	16
@@ -3921,7 +3921,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004EC7FF	func	emit_guest	0x004EC7FF	-	s2_call	s2_call	yes	proc	emitted_auto	16	yes	v1_group	16
 0x004EC82C	func	emit_guest	0x004EC82C	-	s2_call	s2_call	yes	collapsed	emitted_auto	29	yes	v1_group	29
 0x004EC87A	func	emit_guest	0x004EC87A	-	s2_call	s2_call	yes	collapsed	emitted_auto	7	yes	v1_group	7
-0x004EC889	thunk.tail	emit_guest	0x004EC889	0x004FA907	s3_data_ptr_table	s3_data_ptr_table	yes	label	emitted_local_manual	3	yes	v1_group	3
+0x004EC889	thunk.tail	host_override	0x004EC889	-	host	host	yes	label	host_override	3	yes	v1_group	3
 0x004EC897	unresolved	legacy_provisional	0x004EC897	-	weak	s2_direct_jcc	no	label	emitted_auto	5	no	v1_group	5
 0x004EC898	func	emit_guest	0x004EC898	-	s2_call	s2_call	yes	collapsed	emitted_auto	24	yes	v1_group	24
 0x004EC8CD	func	emit_guest	0x004EC8CD	0x004EC898	s2_call	s2_call	yes	collapsed	emitted_auto	7	yes	v1_group	7
@@ -4130,12 +4130,12 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004F26B7	func	host_override	0x004F26B7	-	host	host	yes	label	host_override	11	yes	v1_group	11
 0x004F26EC	func	host_override	0x004F26EC	-	host	host	yes	label	host_override	3	yes	v1_group	3
 0x004F26F6	func	host_override	0x004F26F6	-	host	host	yes	label	host_override	8	yes	v1_group	8
-0x004F2709	func	emit_guest	0x004F2709	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	3	yes	v1_group	3
+0x004F2709	func	host_override	0x004F2709	-	host	host	yes	collapsed	host_override	3	yes	v1_group	3
 0x004F2719	unresolved	legacy_provisional	0x004F2719	-	weak	s2_direct_jcc	no	collapsed	emitted_auto	1	no	v1_group	1
 0x004F2720	func	host_override	0x004F2720	-	host	host	yes	collapsed	host_override	9	yes	v1_group	9
 0x004F2737	func	host_override	0x004F2737	-	host	host	yes	collapsed	host_override	23	yes	v1_group	23
 0x004F2780	func	host_override	0x004F2780	-	host	host	yes	collapsed	host_override	11	yes	v1_group	11
-0x004F2795	func	emit_guest	0x004F2795	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	6	yes	v1_group	6
+0x004F2795	func	host_override	0x004F2795	-	host	host	yes	collapsed	host_override	6	yes	v1_group	6
 0x004F27AC	func	host_override	0x004F27AC	-	host	host	yes	collapsed	host_override	7	yes	v1_group	7
 0x004F27C5	func	host_override	0x004F27C5	-	host	host	yes	collapsed	host_override	21	yes	v1_group	21
 0x004F2808	func	host_override	0x004F2808	-	host	host	yes	collapsed	host_override	7	yes	v1_group	7
@@ -4147,7 +4147,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004F3481	func	host_override	0x004F3481	-	host	host	yes	label	host_override	18	yes	v1_group	18
 0x004F34B6	func	host_override	0x004F34B6	-	host	host	yes	label	host_override	10	yes	v1_group	10
 0x004F34CE	thunk.tail	host_override	0x004F34CE	-	host	host	yes	label	host_override	1	yes	v1_group	1
-0x004F34D3	unresolved	legacy_provisional	0x004F34D3	0x004F26F6	weak	s2_direct_jcc	no	label	emitted_local_manual	1	no	v1_group	1
+0x004F34D3	thunk.tail	host_override	0x004F34D3	-	host	host	yes	label	host_override	1	yes	v1_group	1
 0x004F34D8	func	host_override	0x004F34D8	-	host	host	yes	label	host_override	5	yes	v1_group	5
 0x004F34EA	func	host_override	0x004F34EA	-	host	host	yes	label	host_override	9	yes	v1_group	9
 0x004F3504	func	host_override	0x004F3504	-	host	host	yes	label	host_override	4	yes	v1_group	4
@@ -4210,7 +4210,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004F5B20	func	host_override	0x004F5B20	-	host	host	yes	collapsed	host_override	20	yes	v1_group	20
 0x004F5B5E	func	host_override	0x004F5B5E	-	host	host	yes	collapsed	host_override	17	yes	v1_group	17
 0x004F5B9B	func	host_override	0x004F5B9B	-	host	host	yes	collapsed	host_override	20	yes	v1_group	20
-0x004F5BDC	func	emit_guest	0x004F5BDC	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	1	yes	v1_group	1
+0x004F5BDC	func	host_override	0x004F5BDC	-	host	host	yes	collapsed	host_override	1	yes	v1_group	1
 0x004F5BE3	func	host_override	0x004F5BE3	-	host	host	yes	collapsed	host_override	99	yes	v1_group	99
 0x004F5D2A	func	host_override	0x004F5D2A	-	host	host	yes	collapsed	host_override	16	yes	v1_group	16
 0x004F5D5D	func	host_override	0x004F5D5D	-	host	host	yes	collapsed	host_override	22	yes	v1_group	22
@@ -4227,7 +4227,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004F746B	func	emit_guest	0x004F746B	-	s2_call	s2_call	yes	collapsed	emitted_auto	88	yes	v1_group	88
 0x004F7569	unresolved	legacy_provisional	0x004F7569	-	weak	s3_data_ptr_isolated	no	collapsed	emitted_auto	346	no	v1_group	346
 0x004F78C9	unresolved	legacy_provisional	0x004F78C9	-	weak	s3_data_ptr_isolated	no	collapsed	emitted_auto	291	no	v1_group	291
-0x004F7C70	func	emit_guest	0x004F7C70	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	35	yes	v1_group	35
+0x004F7C70	func	host_override	0x004F7C70	-	host	host	yes	collapsed	host_override	35	yes	v1_group	35
 0x004F7CB6	func	emit_guest	0x004F7CB6	-	s2_call	s2_call	yes	collapsed	emitted_auto	49	yes	v1_group	49
 0x004F7D18	func	emit_guest	0x004F7D18	-	s2_call	s2_call	yes	collapsed	emitted_auto	55	yes	v1_group	55
 0x004F7D9C	func	emit_guest	0x004F7D9C	-	s2_call	s2_call	yes	collapsed	emitted_auto	17	yes	v1_group	17
@@ -4243,7 +4243,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x004F8434	func	emit_guest	0x004F8434	-	s2_call	s2_call	yes	collapsed	emitted_auto	1786	yes	v1_group	1786
 0x004F9988	func	host_override	0x004F9988	-	host	host	yes	collapsed	host_override	92	yes	v1_group	92
 0x004F9A6F	func	emit_guest	0x004F9A6F	-	s2_call	s2_call	yes	collapsed	emitted_auto	23	yes	v1_group	23
-0x004F9AB0	func	emit_guest	0x004F9AB0	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	33	yes	v1_group	33
+0x004F9AB0	func	host_override	0x004F9AB0	-	host	host	yes	collapsed	host_override	33	yes	v1_group	33
 0x004F9AF0	func	host_override	0x004F9AF0	-	host	host	yes	collapsed	host_override	9	yes	v1_group	9
 0x004F9B0E	func	host_override	0x004F9B0E	-	host	host	yes	collapsed	host_override	90	yes	v1_group	90
 0x004F9CA0	func	host_override	0x004F9CA0	-	host	host	yes	collapsed	host_override	9	yes	v1_group	9
@@ -4664,7 +4664,7 @@ ea	role	disposition	owner_ea	tail_target_ea	evidence_class	seed_class	seed_stron
 0x00506A04	func	host_override	0x00506A04	-	host	host	yes	collapsed	host_override	2	yes	v1_group	2
 0x00506A07	func	emit_guest	0x00506A07	-	s2_call	s2_call	yes	proc	emitted_auto	2	yes	v1_group	2
 0x00506A0F	func	emit_guest	0x00506A0F	-	s2_call	s2_call	yes	collapsed	emitted_auto	11	yes	v1_group	11
-0x00506A30	func	emit_guest	0x00506A30	-	s2_call	s2_call	yes	collapsed	emitted_local_manual	23	yes	v1_group	23
+0x00506A30	func	host_override	0x00506A30	-	host	host	yes	collapsed	host_override	23	yes	v1_group	23
 0x00506A5D	func	emit_guest	0x00506A5D	-	s2_call	s2_call	yes	collapsed	emitted_auto	27	yes	v1_group	27
 0x00506AAE	func	emit_guest	0x00506AAE	-	s2_call	s2_call	yes	collapsed	emitted_auto	18	yes	v1_group	18
 0x00506ADC	func	emit_guest	0x00506ADC	-	s2_call	s2_call	yes	proc	emitted_auto	70	yes	v1_group	70

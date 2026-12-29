@@ -389,5 +389,12 @@ std::uint32_t guest_fn_00505755() { dead_helper("__handle_exc"); }
 std::uint32_t guest_fn_00505CE0() { dead_helper("__set_statfp"); }
 std::uint32_t guest_fn_00510D62() { dead_helper("__control87"); }
 std::uint32_t guest_fn_00505D38() { dead_helper("___set_fpsr_sse2"); }
+std::uint32_t guest_fn_004F2709(std::uint32_t ecx) {
+    (void)ecx;
+    dead_helper("__rttosnpopde");
+}
+std::uint32_t guest_fn_004F2795() { dead_helper("__load_CW"); }
+std::uint32_t guest_fn_004F34D3() { dead_helper("negYTOXerror"); }
+std::uint32_t guest_fn_004F5BDC() { dead_helper("ctranexit"); }
 
 }  // namespace age::generated

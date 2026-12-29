@@ -513,6 +513,10 @@ void guard_cinit(ProcessState& process) {
     check(read_u32(kCvtProbe) == kUntouched,
           "cinit: zero [0x0052FDA0] does not dispatch");
 
+    check(process.memory().rd32(0x0055E3FCu).value_or(1u) == 0u &&
+              age::generated::guest_fn_004EC889() == 0u,
+          "0x004EC889: returns 0 when [0x0055E3FC] == 0");
+
     check(process.memory().unmap_image_section(kImageBase),
           "cinit: synthetic PE32 image unmaps");
     const auto stats_after = process.memory().stats();
@@ -1927,6 +1931,80 @@ int main() {
                       process, base);
     guard_memcpy_impl("_memcpy_0: returns dst",
                       &age::generated::guest_fn_004E78E0, process, base);
+    {
+        // CRT string host_overrides (crt_string.cpp)
+        const auto put_bytes = [&](std::uint32_t addr,
+                                   const std::vector<std::uint8_t>& bs) {
+            for (std::size_t i = 0; i < bs.size(); ++i) {
+                write_byte(process, addr + static_cast<std::uint32_t>(i),
+                           bs[i]);
+            }
+        };
+        const std::uint32_t s = base + 0x700u;
+        const std::uint32_t t = base + 0x740u;
+
+        // _strstr (0x004E6F30): empty needle returns haystack without reading
+        // haystack memory.
+        put_bytes(t, {0x00u});
+        check(age::generated::guest_fn_004E6F30(0x00000000u, t) == 0x00000000u,
+              "strstr: empty needle returns unmapped haystack untouched");
+        put_bytes(s, {'a', 'a', 'a', 'b', 'c', 0x00u});
+        put_bytes(t, {'a', 'a', 'b', 0x00u});
+        check(age::generated::guest_fn_004E6F30(s, t) == s + 1u,
+              "strstr: partial prefix overlap matches at +1");
+        put_bytes(t, {'a', 'a', 'a', 0x00u});
+        check(age::generated::guest_fn_004E6F30(s, t) == s,
+              "strstr: match at start");
+        put_bytes(t, {'b', 'c', 0x00u});
+        check(age::generated::guest_fn_004E6F30(s, t) == s + 3u,
+              "strstr: match at end");
+        put_bytes(t, {'x', 'y', 0x00u});
+        check(age::generated::guest_fn_004E6F30(s, t) == 0u,
+              "strstr: missing needle returns 0");
+
+        // _strcspn (0x004F7C70)
+        put_bytes(s, {'a', 'b', 0xFEu, 'd', 0x00u});
+        put_bytes(t, {0x00u});
+        check(age::generated::guest_fn_004F7C70(s, t) == 4u,
+              "strcspn: empty control returns full length");
+        put_bytes(t, {0xFEu, 'z', 0x00u});
+        check(age::generated::guest_fn_004F7C70(s, t) == 2u,
+              "strcspn: matches high-bit unsigned byte");
+        put_bytes(t, {'a', 0x00u});
+        check(age::generated::guest_fn_004F7C70(s, t) == 0u,
+              "strcspn: match at index 0");
+        put_bytes(t, {'x', 'y', 0x00u});
+        check(age::generated::guest_fn_004F7C70(s, t) == 4u,
+              "strcspn: no match returns full length");
+        put_bytes(s, {0x00u});
+        check(age::generated::guest_fn_004F7C70(s, t) == 0u,
+              "strcspn: empty string returns 0");
+
+        // _strpbrk (0x004F9AB0), ignoring spurious ecx
+        put_bytes(s, {'a', 'b', 0xFDu, 'd', 0x00u});
+        put_bytes(t, {0x00u});
+        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == 0u,
+              "strpbrk: empty control returns 0");
+        put_bytes(t, {'z', 0xFDu, 0x00u});
+        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == s + 2u,
+              "strpbrk: matches high-bit byte and ignores ecx");
+        put_bytes(t, {'x', 'y', 0x00u});
+        check(age::generated::guest_fn_004F9AB0(0xDEADBEEFu, s, t) == 0u,
+              "strpbrk: no match returns 0");
+
+        // _strrchr (0x00506A30), ignoring spurious ecx
+        put_bytes(s, {'a', 'b', 'a', 0xFEu, 'c', 0x00u});
+        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0x12340061u) ==
+                  s + 2u,
+              "strrchr: returns last match and masks ch to low byte");
+        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0xFEu) ==
+                  s + 3u,
+              "strrchr: matches high-bit unsigned byte");
+        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 0u) == s + 5u,
+              "strrchr: ch == 0 returns terminating NUL EA");
+        check(age::generated::guest_fn_00506A30(0xDEADBEEFu, s, 'z') == 0u,
+              "strrchr: missing byte returns 0");
+    }
 
     if (g_failures != 0) {
         std::printf("%d host-fns guard check(s) failed\n", g_failures);

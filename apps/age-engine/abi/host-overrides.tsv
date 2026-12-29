@@ -165,3 +165,12 @@ HOST	0x0050C2BA	crt_eh_runtime	__ExceptionPtr::_CallCopyCtor(void *,void *,uint,
 HOST	0x0050C46C	crt_eh_runtime	__ExceptionPtr::~__ExceptionPtr(void)
 HOST	0x0050C87B	crt_eh_runtime	std::tr1::shared_ptr<__ExceptionPtr>::reset<__ExceptionPtr,void (*)(__ExceptionPtr *),_DebugMallocator<int>>(__ExceptionPtr *,void (*)(__ExceptionPtr *),_DebugMallocator<int>)
 HOST	0x0050CA1F	crt_eh_runtime	__ExceptionPtr::_CopyException(void const *,_s_ThrowInfo const *,bool)
+HOST	0x004E6F30	crt_string	_strstr
+HOST	0x004F7C70	crt_string	_strcspn
+HOST	0x004F9AB0	crt_string	_strpbrk
+HOST	0x00506A30	crt_string	_strrchr
+HOST	0x004EC889	crt_image	label_004EC889
+HOST	0x004F2709	crt_math_dead	__rttosnpopde
+HOST	0x004F2795	crt_math_dead	__load_CW
+HOST	0x004F34D3	crt_math_dead	negYTOXerror
+HOST	0x004F5BDC	crt_math_dead	ctranexit

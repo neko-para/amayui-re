@@ -613,4 +613,24 @@ std::uint32_t guest_fn_0050CA1F(std::uint32_t arg0, std::uint32_t arg1, std::uin
     (void)arg3;
     seh_unimplemented(0x0050CA1Fu, "__ExceptionPtr::_CopyException(void const *,_s_ThrowInfo const *,bool)");
 }
+
+// 0x004EC889: cmp ds:dword_55E3FC, 0; jz locret_4EC897;
+// jmp CheckOneShotStaticDestruction(void) (0x004FA907)
+std::uint32_t guest_fn_004EC889() {
+    constexpr std::uint32_t kFlagEa = 0x0055E3FCu;
+    const MemoryArena& memory = ::age::runtime::current_process().memory();
+    const auto flag = memory.rd32(kFlagEa);
+    if (!flag.has_value()) {
+        std::fprintf(stderr,
+                     "age-engine host_fn 0x004EC889: invalid guest dword at "
+                     "0x%08X\n",
+                     static_cast<unsigned>(kFlagEa));
+        std::fflush(stderr);
+        std::abort();
+    }
+    if (*flag != 0u) {
+        return guest_fn_004FA907(0u);
+    }
+    return 0u;
+}
 }  // namespace age::generated
