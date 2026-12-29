@@ -684,6 +684,11 @@ std::uint32_t CreateWindowExA(ThreadCtx& thread, std::uint32_t dwExStyle,
     if (thread.process != nullptr &&
         !thread.process->host().create_window(hwnd, title, client_w,
                                                client_h, dwStyle)) {
+        std::fprintf(stderr,
+                     "[user32] CreateWindowExA: host().create_window failed "
+                     "hwnd=0x%08X size=%dx%d style=0x%08X err=%s\n",
+                     hwnd, client_w, client_h, dwStyle,
+                     thread.process->host().last_error().c_str());
         {
             WindowTables& tables = window_tables();
             std::lock_guard<std::mutex> lock(tables.mutex);

@@ -1967,9 +1967,11 @@ std::uint32_t D3DXLoadMeshHierarchyFromXInMemory(
             static_cast<std::uint32_t>(plan.source->materials.size());
         const std::uint32_t hr = call_guest_callback<std::uint32_t(
             std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
-            std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t)>(
+            std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t,
+            std::uint32_t)>(
             thread, methods[1], pAllocateHierarchy, temps.name, temps.meshdata,
-            temps.materials, num_materials, 0u, 0u, out_slot);
+            temps.materials, 0u /* pEffectInstances */, num_materials, 0u, 0u,
+            out_slot);
         free_temps(thread, &temps);
         if (hresult_failed(hr)) {
             mesh_warn(method, "guest CreateMeshContainer(%u) returned 0x%08X", index, hr);
