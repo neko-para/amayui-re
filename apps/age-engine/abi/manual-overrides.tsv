@@ -1304,3 +1304,6 @@ MEMBER	vorbis_004E47B0	0x004E47B0
 # 0x004D4870: tail-jump thunk forwarding arg0 to vt+0xB0 (sub_4878B0 stdcall(arg0))
 GROUP	dshow_thunk_004D4870	1	0	0	Callee	4	false	sub_4D4870: __thiscall(this, arg0) tail-jmp thunk to sub_4878B0(arg0)
 MEMBER	dshow_thunk_004D4870	0x004D4870
+# 0x004D5860: IBaseFilter::Pause(this) stdcall; auto ABI falsely inferred unused ecx
+GROUP	dshow_pause_004D5860	0	0	0	Callee	4	false	sub_4D5860: IBaseFilter::Pause(this) __stdcall, unused ecx
+MEMBER	dshow_pause_004D5860	0x004D5860

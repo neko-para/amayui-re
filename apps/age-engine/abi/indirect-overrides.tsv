@@ -164,5 +164,7 @@ call_ea	ecx	edx	eax	ebx	esi	edi	stack_args	note
 0x004D0DD2	1	0	0	0	0	0	0	sub_4D0D00 vt+0x2C __thiscall (this)
 0x004D0DE4	1	0	0	0	0	0	1	sub_4D0D00 vt+0x20 sub_4D4870 __thiscall (this, arg0)
 0x004D4882	0	0	0	0	0	0	1	sub_4D4870 tail jmp vt+0xB0 sub_4878B0 __stdcall (arg0)
+0x004D489B	0	0	0	0	0	0	0	sub_4D4890 tail jmp vt+0x74 sub_4D3DA0 () [callee takes 0 args]
+0x004D5958	1	0	0	0	0	0	1	sub_4D5860 vt+0x30 __thiscall (this, 1)
 0x00509DDD	1	0	0	0	0	0	0	IScheduler::vt+0x04 Id() __thiscall retn 0	-	callee
 0x00509E8B	1	0	0	0	0	0	0	IScheduler::vt+0x04 Id() __thiscall retn 0	-	callee
