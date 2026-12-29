@@ -1602,7 +1602,10 @@ bool scan_body_function(
             const bool base_esp =
                 mem.has_base && mem.base.cls == RegClass::Gpr32 &&
                 mem.base.index == static_cast<u8>(Gpr32::Esp);
-            if (base_esp && !esp_self_noop) {
+            const bool index_esp =
+                mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                mem.index.index == static_cast<u8>(Gpr32::Esp);
+            if ((base_esp || index_esp) && !esp_self_noop) {
                 facts.has_esp_memory_access = true;
             }
             const auto record_arg = [&](u32 aligned, u32 byte_in_slot) {
@@ -2067,17 +2070,18 @@ bool scan_body_function(
         }
     }
 
-    // ---- Entry-stack-intact StandardEbp/EhEbp tail thunk fact ----
-    // A call-free body with no body stack arguments, no ESP memory access and
-    // no indirect jump may tail-jump with ESP == entry ESP. Every reachable
-    // exit must be the single external direct jmp and its entry-ESP depth must
-    // be statically zero. complete_tail_stack_abi() then merges the target's
-    // stack ABI while preserving this caller's own register ABI.
-    if (entry_stack_frame && !esp_scan_has_call && esp_depth_usable &&
-        !facts.has_esp_memory_access && !facts.has_indirect_jump &&
-        facts.stack_args.empty() && !facts.width_unconfirmed &&
-        !facts.fp_stack_arg_unconfirmed && !facts.wide_stack_arg &&
-        !insns.empty()) {
+    // ---- Entry-stack-intact StandardEbp/EhEbp indirect-register forwarder ----
+    // A call-free body with no body stack arguments, no ESP memory access
+    // (base or index), no fuzzy SP alignment, and a single reachable exit that
+    // is an indirect register tail jump (`jmp r32`) with statically zero
+    // entry-ESP delta forwards its caller's stack arguments verbatim.
+    if (entry_stack_frame && !frame.fuzzy_sp_aligned && !esp_scan_has_call &&
+        esp_depth_usable && !facts.has_esp_memory_access &&
+        !facts.decode_failed && facts.unsupported_control_flow_count == 0 &&
+        !facts.liveness_unknown && facts.stack_args.empty() &&
+        !facts.indexed_stack_arg && !facts.unaligned_stack_arg &&
+        !facts.width_unconfirmed && !facts.fp_stack_arg_unconfirmed &&
+        !facts.wide_stack_arg && !insns.empty()) {
         std::vector<bool> reachable(insns.size(), false);
         std::vector<std::size_t> work;
         reachable[0] = true;
@@ -2092,9 +2096,8 @@ bool scan_body_function(
                 }
             }
         }
-        std::size_t external = 0;
+        std::size_t external_reg_jmp = 0;
         std::size_t tail_index = static_cast<std::size_t>(-1);
-        guest_ea tail_target = 0;
         bool other_exit = false;
         for (std::size_t i = 0; i < insns.size(); ++i) {
             if (!reachable[i]) continue;
@@ -2106,14 +2109,14 @@ bool scan_body_function(
                 continue;
             }
             if (insn.flow == FlowClass::Jump) {
-                if (insn.branch == BranchKind::Direct &&
-                    insn.branch_target.has_value()) {
-                    if (index_by_ea.find(*insn.branch_target) ==
-                        index_by_ea.end()) {
-                        ++external;
-                        tail_index = i;
-                        tail_target = *insn.branch_target;
-                    }
+                if (insn.branch == BranchKind::IndirectReg) {
+                    ++external_reg_jmp;
+                    tail_index = i;
+                } else if (insn.branch == BranchKind::Direct &&
+                           insn.branch_target.has_value() &&
+                           index_by_ea.find(*insn.branch_target) !=
+                               index_by_ea.end()) {
+                    // internal direct jump
                 } else {
                     other_exit = true;
                 }
@@ -2130,64 +2133,11 @@ bool scan_body_function(
             }
             if (successors[i].empty()) other_exit = true;
         }
-        if (!other_exit && external == 1 &&
+        if (!other_exit && external_reg_jmp == 1 &&
             tail_index < insns.size() && esp_depth_known[tail_index] &&
             esp_delta_before[tail_index] == 0) {
-            // Must-defined GPR mask before the tail jmp: full 32-bit
-            // definitions on every reachable path from entry. Unknown /
-            // non-converged analysis leaves the mask 0 (the merge then
-            // conservatively adds the target's register inputs).
-            u8 def_mask = 0;
-            {
-                const std::size_t n = insns.size();
-                std::vector<std::vector<std::size_t>> preds(n);
-                for (std::size_t i = 0; i < n; ++i) {
-                    for (const std::size_t succ : successors[i]) {
-                        if (succ < n) preds[succ].push_back(i);
-                    }
-                }
-                const u8 kTop = kTrackMask;
-                std::vector<u8> def_in(n, kTop);
-                std::vector<u8> def_out(n, kTop);
-                if (reachable[0]) def_in[0] = 0;
-                bool changed = true;
-                std::size_t iterations = 0;
-                while (changed && iterations++ < n * 8u + 64u) {
-                    changed = false;
-                    for (std::size_t i = 0; i < n; ++i) {
-                        if (!reachable[i]) continue;
-                        u8 in = 0;
-                        if (i != 0) {
-                            in = kTop;
-                            bool any = false;
-                            for (const std::size_t pred : preds[i]) {
-                                if (!reachable[pred]) continue;
-                                if (!any) {
-                                    in = def_out[pred];
-                                    any = true;
-                                } else {
-                                    in &= def_out[pred];
-                                }
-                            }
-                            if (!any) in = kTop;
-                        }
-                        if (in != def_in[i]) {
-                            def_in[i] = in;
-                            changed = true;
-                        }
-                        const u8 out = static_cast<u8>(
-                            in | (full32_def_masks[i] & kTrackMask));
-                        if (out != def_out[i]) {
-                            def_out[i] = out;
-                            changed = true;
-                        }
-                    }
-                }
-                const bool converged = !changed;
-                (void)converged;
-                (void)tail_target;
-                (void)tail_index;
-            }
+            facts.entry_stack_forward_ok = true;
+            facts.entry_stack_forward_jmp_ea = insns[tail_index].ea;
         }
     }
 

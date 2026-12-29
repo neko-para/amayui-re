@@ -8577,8 +8577,29 @@ void guard_s2c_driver_support() {
               "s2c driver override: header + 9 columns accepted");
         check(overrides.size() == 1 && overrides[0].call_ea == 0x004010D5u &&
                   overrides[0].ecx && !overrides[0].edx &&
-                  overrides[0].stack_args == 1 && overrides[0].note.empty(),
+                  overrides[0].stack_args == 1 && overrides[0].note.empty() &&
+                  overrides[0].cleanup == CleanupOwner::Unknown,
               "s2c driver override: empty trailing note parsed");
+    }
+    {
+        const std::string text =
+            "call_ea\tecx\tedx\teax\tebx\tesi\tedi\tstack_args\tnote\treturn_kind\tcleanup\n"
+            "0x004010D6\t1\t0\t0\t0\t0\t0\t3\ttest\tu32\tcallee\n"
+            "0x004010D7\t0\t0\t0\t0\t0\t0\t2\ttest\t-\tcaller\n";
+        check(parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: 11 columns accepted");
+        check(overrides.size() == 2 &&
+              overrides[0].return_kind == ReturnKind::U32 &&
+              overrides[0].cleanup == CleanupOwner::Callee &&
+              overrides[1].return_kind == ReturnKind::Unknown &&
+              overrides[1].cleanup == CleanupOwner::Caller,
+              "s2c driver override: 11-column cleanup parsed");
+    }
+    {
+        const std::string text =
+            "0x004010D8\t1\t0\t0\t0\t0\t0\t1\ttest\t-\tbogus\n";
+        check(!parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: invalid cleanup rejected");
     }
     {
         const std::string text =
@@ -13611,6 +13632,117 @@ void guard_unified_stack_anchors() {
         remember("unified anchors clobbered write shape", r.definition);
     }
 
+    // Positive (Cluster 2): unresolved indirect call clears stack anchor
+    // (rel.anchor == 0), then a block-local `push ecx; fstp dword ptr [esp]`
+    // writes a freshly pushed pending slot (never frame_buf). It must keep
+    // feasible=true so indexed [ebp+idx*4-disp] lowers via frame_indexed_offset.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,  // prologue, sub esp, 0x20
+                      0xFF, 0xD2,                          // call edx (unresolved)
+                      0x51,                                // push ecx
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x1C, 0x24,                    // fstp dword ptr [esp]
+                      0xFF, 0xD0,                          // call eax
+                      0x8D, 0x74, 0xBD, 0xF0,              // lea esi, [ebp+edi*4-0x10]
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),                        // leave; ret
+            facts, abi);
+        check(!has_spot_at(r, kEntry + 16, Reason::ArgAddressTaken) &&
+                  !has_spot_at(r, kEntry + 20, Reason::FrameIndexed),
+              "block-local push slot write keeps frame_buffer_mode");
+        check(has(r, "frame_indexed_offset("),
+              "block-local push slot write emits frame_indexed_offset");
+        remember("block-local push slot write keeps frame_buffer_mode",
+                 r.definition);
+    }
+
+    // Positive (Cluster 2): intervening non-ESP x87 local store/load between
+    // push and fstp [esp] stays admitted.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,
+                      0xFF, 0xD2,                          // call edx
+                      0x51,                                // push ecx
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x5D, 0xF8,                    // fstp dword ptr [ebp-0x08]
+                      0xD9, 0x45, 0xF8,                    // fld dword ptr [ebp-0x08]
+                      0xD9, 0x1C, 0x24,                    // fstp dword ptr [esp]
+                      0xFF, 0xD0,                          // call eax
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),
+            facts, abi);
+        check(!has_spot_at(r, kEntry + 22, Reason::FrameIndexed) &&
+                  has(r, "frame_indexed_offset("),
+              "block-local push slot write allows non-ESP local op");
+    }
+
+    // Negative (Cluster 2): insufficient push depth (1 push, write at [esp+4]).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,
+                      0xFF, 0xD2,                          // call edx
+                      0x51,                                // push ecx
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x5C, 0x24, 0x04,              // fstp dword ptr [esp+4]
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 15, Reason::FrameIndexed) &&
+                  !has(r, "frame_indexed_offset("),
+              "block-local push slot write rejects insufficient depth");
+    }
+
+    // Negative (Cluster 2): 16-bit operand-size push (66 6A 01) only moves ESP
+    // by 2 bytes and must NOT admit fstp [esp].
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,
+                      0xFF, 0xD2,                          // call edx
+                      0x66, 0x6A, 0x01,                    // push word 1
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x1C, 0x24,                    // fstp dword ptr [esp]
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 16, Reason::FrameIndexed) &&
+                  !has(r, "frame_indexed_offset("),
+              "block-local push slot write rejects 16-bit push imm8");
+    }
+
+    // Negative (Cluster 2): push [esp+4] / push esp / push fs must NOT admit.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,
+                      0xFF, 0xD2,                          // call edx
+                      0xFF, 0x74, 0x24, 0x04,              // push dword ptr [esp+4]
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x1C, 0x24,                    // fstp dword ptr [esp]
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 17, Reason::FrameIndexed) &&
+                  !has(r, "frame_indexed_offset("),
+              "block-local push slot write rejects push [esp+4]");
+    }
+
+    // Negative (Cluster 2): intervening label (cross-block) must NOT admit.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20,
+                      0xFF, 0xD2,                          // call edx
+                      0x51,                                // push ecx
+                      0xEB, 0x00,                          // jmp +0 (label)
+                      0xD9, 0xE8,                          // fld1
+                      0xD9, 0x1C, 0x24,                    // fstp dword ptr [esp]
+                      0x8B, 0x54, 0xBD, 0xF0,              // mov edx, [ebp+edi*4-0x10]
+                      0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 16, Reason::FrameIndexed) &&
+                  !has(r, "frame_indexed_offset("),
+              "block-local push slot write rejects cross-block push");
+    }
+
     // Positive (S3): a large non-dyn frame image with frame_base anchors
     // declares exactly one FrameScope / one frame_buf pointer, and keeps the
     // legacy non-zero FrameScope semantics via frame_buf_ptr_uninit.
@@ -18123,6 +18255,31 @@ void guard_tail_entry_stack_forward() {
         r = emit_indexed(atoi_code, ebp, caller, callee);
         expect_gated(r, atoi_site, Reason::CallArgsMismatch,
                      "tail entry caller width_unconfirmed");
+        // An inherited tail-forwarder ABI whose target marks the slot
+        // address_taken still forwards cleanly when the forwarder body itself
+        // takes no argument addresses.
+        caller = make_stack_abi({0});
+        caller.inherited = true;
+        caller.stack_params[0].address_taken = true;
+        r = emit_indexed(atoi_code, ebp, caller, callee);
+        check(r.definition.find("return guest_fn_") != std::string::npos,
+              "tail entry inherited address_taken: forwards by value");
+        check(!has_spot_at(r, atoi_site, Reason::CallArgsMismatch),
+              "tail entry inherited address_taken: no call_args_mismatch");
+        // Negative: inherited ABI MUST still refuse if the forwarder's own
+        // facts record address_taken on that slot.
+        {
+            BodyAbiFacts ebp_taken = ebp;
+            BodyStackArg own_arg;
+            own_arg.stack_off = 0;
+            own_arg.ebp_disp = 8;
+            own_arg.width_bits = 32;
+            own_arg.address_taken = true;
+            ebp_taken.stack_args.push_back(own_arg);
+            r = emit_indexed(atoi_code, ebp_taken, caller, callee);
+            expect_gated(r, atoi_site, Reason::CallArgsMismatch,
+                         "tail entry inherited own address_taken");
+        }
     }
     // A real lea [ebp+8] body with an address-taken caller slot: the lea lowers
     // to an address helper, and the tail still refuses to forward by value.
@@ -19015,6 +19172,80 @@ void guard_caller_cleanup_residual_reuse() {
               "caller-cleanup cross-block residual reuse: written slot becomes "
               "the second argument");
         remember("caller-cleanup cross-block residual reuse", r.definition);
+    }
+
+    // Reserve residual slots across a zero-stack-slot caller-cleanup intrinsic
+    // (0x4734F0 shape): sub esp,8; fld1; fstp qword [esp]; call cdecl2;
+    // call zero_st0_cdecl; fld1; fstp qword [esp]; call cdecl2; add esp,8.
+    // The zero-slot caller-cleanup call must preserve the retired reserve slots.
+    {
+        BodyAbiResolution zero_st0 = make_callee(0, CleanupOwner::Caller, 0);
+        zero_st0.st0_inputs = 1;
+        constexpr guest_ea kZeroSt0 = 0x00401300u;
+        const EmitAbiEntry entries5[] = {
+            {kCdecl1, &cdecl1, false},
+            {kCdecl2, &cdecl2, false},
+            {kZeroSt0, &zero_st0, false},
+            {kStdcall2, &stdcall2, false},
+            {kStdcall3, &stdcall3, false},
+        };
+        EmitIndex index5;
+        index5.abis = std::span<const EmitAbiEntry>(entries5, 5);
+        std::vector<u8> code = {0x83, 0xEC, 0x08,   // sub esp, 8
+                                0xD9, 0xE8,         // fld1
+                                0xDD, 0x1C, 0x24};  // fstp qword [esp]
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0xD9, 0xE8});      // fld1 (provides st0)
+        append_call(code, kZeroSt0);
+        code.insert(code.end(), {0xD9, 0xE8,         // fld1
+                                 0xDD, 0x1C, 0x24}); // fstp qword [esp]
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0x83, 0xC4, 0x08,   // add esp, 8
+                                 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller, &index5);
+        require_no_manual(r, "zero-slot caller-cleanup preserves reserve slots");
+        check(r.definition.find("guest_fn_00401300(") != std::string::npos,
+              "zero-slot caller-cleanup preserves reserve slots: intrinsic live");
+        check(r.definition.find("prw_") != std::string::npos,
+              "zero-slot caller-cleanup preserves reserve slots: second fstp "
+              "reuses retired reserve slots");
+        remember("zero-slot caller-cleanup preserves reserve slots",
+                 r.definition);
+    }
+
+    // Negative: a zero-stack-slot noreturn caller-cleanup call must NOT
+    // preserve retired cleanup slots.
+    {
+        BodyAbiResolution zero_nr = make_callee(0, CleanupOwner::Caller, 0);
+        zero_nr.no_ret = true;
+        constexpr guest_ea kZeroNr = 0x00401400u;
+        const EmitAbiEntry entries5[] = {
+            {kCdecl1, &cdecl1, false},
+            {kCdecl2, &cdecl2, false},
+            {kZeroNr, &zero_nr, false},
+            {kStdcall2, &stdcall2, false},
+            {kStdcall3, &stdcall3, false},
+        };
+        EmitIndex index5;
+        index5.abis = std::span<const EmitAbiEntry>(entries5, 5);
+        std::vector<u8> code = {0x83, 0xEC, 0x08,
+                                0xD9, 0xE8,
+                                0xDD, 0x1C, 0x24};
+        append_call(code, kCdecl2);
+        append_call(code, kZeroNr);
+        code.insert(code.end(), {0xD9, 0xE8,
+                                 0xDD, 0x1C, 0x24});
+        append_call(code, kCdecl2);
+        code.insert(code.end(), {0x83, 0xC4, 0x08,
+                                 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller, &index5);
+        // Because zero_nr.no_ret is true, both direct_pending_effect and
+        // direct_caller_cleanup_call refuse to preserve retired cleanup slots,
+        // so the second cdecl2 call cannot reuse prw_.
+        check(r.definition.find("guest_fn_00401200(prw_") ==
+                      std::string::npos &&
+                  !r.spots.empty(),
+              "zero-slot noreturn caller-cleanup does not preserve cleanup");
     }
 
     // Reserve residual slots: sub esp,8; fstp qword [esp]; call cdecl2;

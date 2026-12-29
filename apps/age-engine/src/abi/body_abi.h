@@ -172,6 +172,11 @@ struct BodyAbiFacts {
     bool has_indirect_jump = false;
     bool esp_tail_pattern = false;  // sub [esp+arg_0], imm; jmp direct target
     guest_ea esp_tail_target = 0;
+    // StandardEbp/EhEbp body with no body stack args, no calls, no ESP memory
+    // access (base or index), and exactly one reachable exit: an indirect
+    // register tail jump (`jmp r32`) with statically zero entry-ESP delta.
+    bool entry_stack_forward_ok = false;
+    guest_ea entry_stack_forward_jmp_ea = 0;
     std::vector<guest_ea> direct_jump_targets;  // direct jmp targets, sorted/dedup
 
     bool has_ret = false;

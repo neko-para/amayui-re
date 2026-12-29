@@ -3841,6 +3841,52 @@ void guard_fuzzy_sp_aligned_frame() {
 
 }  // namespace
 
+void guard_entry_stack_forward_ok() {
+    // Positive: StandardEbp call-free thunk ending in `jmp eax` at entry ESP=0.
+    {
+        const std::vector<u8> code = {
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x8B, 0x49, 0x04,  // mov ecx, [ecx+4]
+            0x8B, 0x01,        // mov eax, [ecx]
+            0x8B, 0x40, 0x08,  // mov eax, [eax+8]
+            0x5D,              // pop ebp
+            0xFF, 0xE0,        // jmp eax
+        };
+        const BodyAbiFacts f = scan_bytes(code).abi;
+        check(f.entry_stack_forward_ok,
+              "entry_stack_forward_ok: positive StandardEbp jmp eax");
+        check(f.entry_stack_forward_jmp_ea == kFunctionEa + 12,
+              "entry_stack_forward_ok: jmp ea recorded");
+    }
+    // Negative: IndirectMem `jmp [eax+8]` must stay false.
+    {
+        const std::vector<u8> code = {
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x8B, 0x01,        // mov eax, [ecx]
+            0x5D,              // pop ebp
+            0xFF, 0x60, 0x08,  // jmp dword ptr [eax+8]
+        };
+        const BodyAbiFacts f = scan_bytes(code).abi;
+        check(!f.entry_stack_forward_ok,
+              "entry_stack_forward_ok: rejects IndirectMem jmp");
+    }
+    // Negative: body containing a call must stay false.
+    {
+        const std::vector<u8> code = {
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0xFF, 0xD1,        // call ecx
+            0x5D,              // pop ebp
+            0xFF, 0xE0,        // jmp eax
+        };
+        const BodyAbiFacts f = scan_bytes(code).abi;
+        check(!f.entry_stack_forward_ok,
+              "entry_stack_forward_ok: rejects body with call");
+    }
+}
+
 int main() {
     guard_x87_direct_call_return_propagation();
     guard_unknown_data_instructions();
@@ -3873,6 +3919,7 @@ int main() {
     guard_switch_cmp_reg_const();
     guard_switch_shared_guard_dominance();
     guard_fuzzy_sp_aligned_frame();
+    guard_entry_stack_forward_ok();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;

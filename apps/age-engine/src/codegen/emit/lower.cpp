@@ -2513,6 +2513,9 @@ private:
     bool check_mmx_instruction(std::size_t index);
     void compute_frame_depth();
     void plan_frame_usage();
+    bool block_local_push_slot_write(std::size_t index,
+                                     const Operand& operand,
+                                     u8 shape_width) const;
     void plan_packed_stack_args();
     std::optional<u32> frame_buffer_offset(std::int32_t disp,
                                            u8 width_bits) const;
@@ -3649,6 +3652,69 @@ static bool is_gs_cookie_xor_ebp(const std::vector<DecodedInsn>& insns,
     return has_local_load && has_check_call;
 }
 
+bool Lowerer::block_local_push_slot_write(std::size_t index,
+                                          const Operand& operand,
+                                          u8 shape_width) const {
+    if (index >= insns_.size() || operand.kind != OperandKind::Mem) {
+        return false;
+    }
+    const MemOperand& mem = operand.mem;
+    if (shape_width == 0 || (shape_width % 8u) != 0) return false;
+    const std::int64_t bytes = static_cast<std::int64_t>(shape_width / 8u);
+    if (mem.disp < 0 || (mem.disp % 4) != 0) return false;
+    const std::size_t block_idx = block_of_insn(index);
+    if (block_idx == kNpos || block_idx >= blocks_.size()) return false;
+    const std::size_t begin = blocks_[block_idx].begin;
+    std::int64_t depth_bytes = 0;
+    for (std::size_t j = index; j-- > begin;) {
+        if (j < states_.size() && states_[j].structural) return false;
+        const DecodedInsn& prev = insns_[j];
+        if (is_lea_esp_esp(prev)) continue;
+        if (prev.op == Op::Push) {
+            if (prev.operand_width_bits != 32 ||
+                (prev.stack_width_bits != 0 && prev.stack_width_bits != 32) ||
+                prev.operand_count != 1 || prev.lock || prev.rep != 0 ||
+                prev.seg_override != SegOverride::None) {
+                return false;
+            }
+            const Operand& src = prev.operands[0];
+            if (src.kind == OperandKind::Reg) {
+                if (src.reg.cls != RegClass::Gpr32 || src.reg.index == 4) {
+                    return false;
+                }
+            } else if (src.kind == OperandKind::Mem) {
+                if (src.width_bits != 32 || src.mem.address_width_bits != 32) {
+                    return false;
+                }
+                const bool base_esp =
+                    src.mem.has_base && src.mem.base.cls == RegClass::Gpr32 &&
+                    src.mem.base.index == 4;
+                const bool index_esp =
+                    src.mem.has_index && src.mem.index.cls == RegClass::Gpr32 &&
+                    src.mem.index.index == 4;
+                if (base_esp || index_esp) return false;
+            } else if (src.kind == OperandKind::Imm) {
+                if (src.width_bits != 32 && src.width_bits != 8) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            depth_bytes += 4;
+            if (depth_bytes >= bytes && mem.disp <= depth_bytes - bytes) {
+                return true;
+            }
+            continue;
+        }
+        if (prev.flow != FlowClass::None ||
+            is_unmodeled_stack_effect(prev) ||
+            ((prev.gpr_read_mask | prev.gpr_write_mask) & gpr_bit(4)) != 0) {
+            return false;
+        }
+    }
+    return false;
+}
+
 void Lowerer::plan_frame_usage() {
     promoted_locals_.clear();
     frame_buffer_mode_ = false;
@@ -3775,6 +3841,14 @@ void Lowerer::plan_frame_usage() {
                             ? stack_rel_before_[i]
                             : StackRelation{};
                     if (rel.anchor != 3) {
+                        u8 local_shape_width = 0;
+                        if (rel.anchor == 0 &&
+                            esp_relative_pending_write_shape(
+                                insn, operand, &local_shape_width) &&
+                            block_local_push_slot_write(i, operand,
+                                                        local_shape_width)) {
+                            continue;
+                        }
                         feasible = false;
                         continue;
                     }
@@ -6353,6 +6427,16 @@ long Lowerer::call_arg_estimate(std::size_t index) const {
     long typed_args = -1;
     if (insn.branch == BranchKind::Direct && insn.branch_target) {
         const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Import) {
+            const EmitImportContract* contract =
+                find_import_contract(target.slot_ea);
+            u32 effect_words = 0;
+            if (contract != nullptr &&
+                contract->state == ImportContractState::Usable &&
+                import_contract_stack_effect(*contract, &effect_words)) {
+                return static_cast<long>(effect_words);
+            }
+        }
         if (target.kind == TargetKind::Typed && target.abi != nullptr) {
             u32 effect_words = 0;
             if (!target.abi->no_ret &&
@@ -6397,6 +6481,11 @@ long Lowerer::call_arg_estimate(std::size_t index) const {
                 }
             }
             typed_args = any ? static_cast<long>(max_off / 4u) + 1 : 0;
+        }
+    } else {
+        if (const IndirectOverride* ov = find_indirect_override(insn.ea);
+            ov != nullptr && ov->cleanup == abi::CleanupOwner::Callee) {
+            return static_cast<long>(ov->stack_args);
         }
     }
     // The call consumes/clears all pushes in its argument region except the
@@ -6654,6 +6743,11 @@ u32 Lowerer::callee_stack_effect(std::size_t call_index, bool* known) const {
         }
         return 0;
     }
+    if (const IndirectOverride* ov = find_indirect_override(insn.ea);
+        ov != nullptr && ov->cleanup == abi::CleanupOwner::Callee) {
+        *known = true;
+        return static_cast<u32>(ov->stack_args);
+    }
     if (call_index >= target_resolutions_.size()) return 0;
     const TargetResolutionInfo& resolution = target_resolutions_[call_index];
     if (resolution.resolution == TargetResolution::Import) {
@@ -6730,6 +6824,11 @@ u32 Lowerer::callee_declared_stack_slots(std::size_t call_index,
             }
         }
         return 0;
+    }
+    if (const IndirectOverride* ov = find_indirect_override(insn.ea);
+        ov != nullptr && ov->cleanup == abi::CleanupOwner::Callee) {
+        *known = true;
+        return static_cast<u32>(ov->stack_args);
     }
     if (call_index >= target_resolutions_.size()) return 0;
     const TargetResolutionInfo& resolution = target_resolutions_[call_index];
@@ -7590,16 +7689,57 @@ void Lowerer::recover_save_pairs_by_token() {
                     callee_declared_stack_slots(idx, &slots_known);
                 if (slots_known &&
                     static_cast<std::int64_t>(declared_slots) > st.d) {
-                    // Do not turn a call that the old pending model could
-                    // satisfy into a newly missing-argument call by dropping
-                    // save pushes from its pending stack (a dual-use slot).
-                    std::int64_t old_extra = 1;
-                    for (const auto& token : st.toks) {
-                        if (token.second) ++old_extra;
+                    // Verified variadic minimum fixed arity: when the call
+                    // satisfies evaluate_call_gate()'s varargs_prefix contract
+                    // and the pending order is simple (no save token interleaved
+                    // above unprotected args), trailing declared slots beyond
+                    // st.d are optional variadic home slots that the emitter
+                    // zero-fills and do not reach into protected Save tokens.
+                    bool varargs_prefix_ok = false;
+                    if (st.pending_order_simple &&
+                        insn.branch == BranchKind::Direct &&
+                        insn.branch_target.has_value()) {
+                        const TargetInfo tinfo =
+                            resolve_target(*insn.branch_target);
+                        if (tinfo.kind == TargetKind::Typed &&
+                            tinfo.abi != nullptr &&
+                            call_gate_reliable(*tinfo.abi)) {
+                            const abi::BodyAbiResolution& abi = *tinfo.abi;
+                            const u32 min_fixed = abi.varargs_min_fixed_slots;
+                            if (min_fixed != 0 && min_fixed < declared_slots &&
+                                st.d >= static_cast<std::int64_t>(min_fixed) &&
+                                abi.cleanup == abi::CleanupOwner::Caller &&
+                                abi.ret_imm_bytes == 0 && abi.ret_imm_unique &&
+                                !abi.no_ret && !abi.st0 &&
+                                abi.st0_inputs == 0) {
+                                const std::vector<u32> offsets =
+                                    callee_stack_offsets(abi);
+                                bool contiguous =
+                                    offsets.size() == declared_slots;
+                                for (std::size_t k = 0;
+                                     contiguous && k < offsets.size(); ++k) {
+                                    if (offsets[k] !=
+                                        static_cast<u32>(k) * 4u) {
+                                        contiguous = false;
+                                    }
+                                }
+                                varargs_prefix_ok = contiguous;
+                            }
+                        }
                     }
-                    if (static_cast<std::int64_t>(declared_slots) ==
-                        st.d + old_extra) {
-                        return false;
+                    if (!varargs_prefix_ok) {
+                        // Do not turn a call that the old pending model could
+                        // satisfy into a newly missing-argument call by
+                        // dropping save pushes from its pending stack (a
+                        // dual-use slot).
+                        std::int64_t old_extra = 1;
+                        for (const auto& token : st.toks) {
+                            if (token.second) ++old_extra;
+                        }
+                        if (static_cast<std::int64_t>(declared_slots) ==
+                            st.d + old_extra) {
+                            return false;
+                        }
                     }
                 }
                 if (known) {
@@ -16132,6 +16272,9 @@ bool Lowerer::direct_caller_cleanup_call(
     }
     const abi::BodyAbiResolution& abi = *gate.target.abi;
     if (abi.cleanup != abi::CleanupOwner::Caller) return false;
+    // Zero-slot noreturn caller-cleanup calls must not keep older retired
+    // cleanup slots alive (matches direct_pending_effect's !abi.no_ret gate).
+    if (abi.no_ret && gate.slots == 0 && pending.empty()) return false;
     // These cases downgrade the call to a manual call during emission.
     if (resolution_st0_inputs(abi) != 0) return false;
     // A variadic minimum-fixed-arity call can land here with pending < slots:
@@ -16621,7 +16764,6 @@ void Lowerer::compute_push_usage() {
                             }
                             continue;
                         }
-                        tentative_top_words = 0;
                         CallGate gate;
                         if (!states_[i].manual_pre) {
                             const guest_ea target =
@@ -16725,10 +16867,11 @@ void Lowerer::compute_push_usage() {
                                 cleanup.clear();
                             }
                         } else if (effect == DirectPendingEffect::KeepAll) {
-                            // Surplus caller-cleanup / zero-slot callee: the
-                            // pending stack is unchanged and older cleanup
-                            // slots below it stay live.
+                            // Surplus caller-cleanup / zero-slot callee /
+                            // zero-slot caller-cleanup: both stacks stay
+                            // unchanged (including tentative_top_words).
                         } else {
+                            tentative_top_words = 0;
                             if (direct_caller_cleanup_call(i, pending)) {
                                 for (const PendingRef& ref : pending) {
                                     CleanupSlot slot;
@@ -16918,7 +17061,6 @@ void Lowerer::compute_push_usage() {
                     }
                     continue;
                 }
-                tentative_top_words = 0;
                 CallGate gate;
                 if (!states_[i].manual_pre) {
                     const guest_ea target =
@@ -16951,8 +17093,9 @@ void Lowerer::compute_push_usage() {
                         cleanup.clear();
                     }
                 } else if (effect == DirectPendingEffect::KeepAll) {
-                    // keep both stacks
+                    // keep both stacks (including tentative_top_words)
                 } else {
+                    tentative_top_words = 0;
                     if (direct_caller_cleanup_call(i, pending)) {
                         for (const PendingRef& ref : pending) {
                             CleanupSlot slot;
@@ -19470,7 +19613,6 @@ void Lowerer::analyze_indirect_calls() {
                         reliable = 0;
                     }
                 } else {
-                    tentative_top_words = 0;
                     const guest_ea target =
                         insn.branch_target ? *insn.branch_target : 0;
                     const CallGate gate = evaluate_call_gate(
@@ -19479,6 +19621,7 @@ void Lowerer::analyze_indirect_calls() {
                     const DirectPendingEffect effect =
                         direct_pending_effect(i, gate, pending.size());
                     if (effect == DirectPendingEffect::PopSlots) {
+                        tentative_top_words = 0;
                         if (!try_pop_pending_words(pending, gate.slots)) {
                             pending.clear();
                             cleanup.clear();
@@ -19487,6 +19630,7 @@ void Lowerer::analyze_indirect_calls() {
                             consume(gate.slots);
                         }
                     } else if (effect == DirectPendingEffect::ClearAll) {
+                        tentative_top_words = 0;
                         if (direct_caller_cleanup_call(i, pending)) {
                             for (const PendingRef& ref : pending) {
                                 CleanupSlot slot;
@@ -20493,6 +20637,12 @@ DirectPendingEffect Lowerer::direct_pending_effect(
         if (pending_count > gate.slots) {
             return DirectPendingEffect::KeepAll;
         }
+        // A zero-stack-slot caller-cleanup call (including intrinsics such as
+        // __ftol2_sse that consume ST0 only) consumes no stack memory and
+        // leaves existing retired cleanup slots intact.
+        if (gate.slots == 0 && abi.ret_imm_bytes == 0 && !abi.no_ret) {
+            return DirectPendingEffect::KeepAll;
+        }
         return DirectPendingEffect::ClearAll;
     }
     return DirectPendingEffect::ClearAll;
@@ -21295,6 +21445,37 @@ bool Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 code +=
                     kIndent + "eax = " + callee + "(" + arg_text + ");\n";
             }
+            {
+                DirectCallStackEvidence ev;
+                ev.call_ea = insn.ea;
+                ev.target_ea = target_ea;
+                ev.pending_slots = pending_.size();
+                ev.all32 = pending_entry_all_32(pending_);
+                ev.pending_lost =
+                    index < pending_lost_at_.size() && pending_lost_at_[index];
+                ev.live_typed = (gate.kind == CallGate::Kind::LiveTyped);
+                const std::size_t b = block_of_insn(index);
+                if (b != kNpos && b < blocks_.size()) {
+                    for (std::size_t k = index + 1; k < blocks_[b].end; ++k) {
+                        std::size_t add_words = 0;
+                        if (plain_add_esp_cleanup_delta(insns_[k],
+                                                        &add_words) &&
+                            add_words > 0) {
+                            ev.has_post_add_esp = true;
+                            break;
+                        }
+                        if (insns_[k].op == Op::Call ||
+                            insns_[k].op == Op::Push ||
+                            insns_[k].op == Op::Pop ||
+                            insns_[k].op == Op::Leave ||
+                            is_sub_add_esp_imm(insns_[k]) ||
+                            (insns_[k].gpr_write_mask & gpr_bit(4)) != 0) {
+                            break;
+                        }
+                    }
+                }
+                result_.direct_call_evidence.push_back(ev);
+            }
             const DirectPendingEffect effect =
                 direct_pending_effect(index, gate, pending_.size());
             if (effect == DirectPendingEffect::PopSlots) {
@@ -21689,8 +21870,24 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                       params.size() == wanted;
             for (std::size_t k = 0; ok && k < params.size(); ++k) {
                 const abi::BodyStackArg& arg = params[k];
+                bool slot_address_taken = arg.address_taken;
+                if (slot_address_taken && abi_->inherited) {
+                    slot_address_taken = true;
+                    if (in_.facts != nullptr) {
+                        bool own_taken = false;
+                        for (const abi::BodyStackArg& own :
+                             in_.facts->stack_args) {
+                            if (own.stack_off == arg.stack_off &&
+                                own.address_taken) {
+                                own_taken = true;
+                                break;
+                            }
+                        }
+                        slot_address_taken = own_taken;
+                    }
+                }
                 if (arg.stack_off != static_cast<u32>(k) * 4u ||
-                    arg.width_unconfirmed) {
+                    slot_address_taken || arg.width_unconfirmed) {
                     ok = false;
                 }
                 if (arg.width_bits != 0 && arg.width_bits != 8 &&
@@ -24656,6 +24853,7 @@ EmitResult Lowerer::run() {
 
     EmitResult result;
     result.spots = std::move(result_.spots);
+    result.direct_call_evidence = std::move(result_.direct_call_evidence);
     result.status = result.spots.empty() ? EmitStatus::EmittedAuto
                                          : EmitStatus::EmittedLocalManual;
     result.decoded_insns = insns_.size();

@@ -543,10 +543,25 @@ bool parse_functions_tsv(const std::string& text,
     return true;
 }
 
+struct EntryV2Meta {
+    guest_ea ea = 0;
+    std::string role;
+    std::string disposition;
+    guest_ea owner_ea = 0;
+    bool has_owner_ea = false;
+    guest_ea tail_target_ea = 0;
+    bool has_tail_target_ea = false;
+    std::string evidence_class;
+    std::string seed_class;
+    std::string seed_strong;
+    bool fence = false;
+};
+
 bool load_entries_v2_fence(
     const std::string& path, const std::vector<FunctionInput>& inputs,
     std::vector<guest_ea>* out,
     std::map<std::uint32_t, std::uint32_t>* tail_targets_out,
+    std::vector<EntryV2Meta>* meta_out,
     std::string* error) {
     constexpr std::string_view kHeaderV2 =
         "ea\trole\tdisposition\towner_ea\ttail_target_ea\tevidence_class\t"
@@ -657,6 +672,26 @@ bool load_entries_v2_fence(
                 return false;
             }
             if (fields[11] == "yes") fence.insert(ea);
+            EntryV2Meta meta;
+            meta.ea = ea;
+            meta.role = std::string(fields[1]);
+            meta.disposition = std::string(fields[2]);
+            if (fields[3] != "-") {
+                u32 owner_ea32 = 0;
+                if (!parse_hex_u32(fields[3], &owner_ea32)) {
+                    *error = "entries-v2 " + path + " line " +
+                             std::to_string(line_number) +
+                             " has an invalid owner_ea: " +
+                             std::string(fields[3]);
+                    return false;
+                }
+                meta.owner_ea = static_cast<guest_ea>(owner_ea32);
+                meta.has_owner_ea = true;
+            }
+            meta.evidence_class = std::string(fields[5]);
+            meta.seed_class = std::string(fields[6]);
+            meta.seed_strong = std::string(fields[7]);
+            meta.fence = (fields[11] == "yes");
             if (fields[4] != "-") {
                 u32 tail_ea32 = 0;
                 if (!parse_hex_u32(fields[4], &tail_ea32)) {
@@ -666,6 +701,8 @@ bool load_entries_v2_fence(
                              std::string(fields[4]);
                     return false;
                 }
+                meta.tail_target_ea = static_cast<guest_ea>(tail_ea32);
+                meta.has_tail_target_ea = true;
                 u64 static_insns = 0;
                 const bool is_small_tail =
                     parse_u64(std::string(fields[10]), &static_insns) &&
@@ -675,6 +712,7 @@ bool load_entries_v2_fence(
                     tail_targets[ea32] = tail_ea32;
                 }
             }
+            if (meta_out != nullptr) meta_out->push_back(std::move(meta));
         }
         begin = end + 1;
     }
@@ -919,8 +957,9 @@ int main(int argc, char** argv) {
     }
     std::vector<guest_ea> fence_entries;
     std::map<std::uint32_t, std::uint32_t> tail_targets_v2;
+    std::vector<EntryV2Meta> entries_v2_meta;
     if (!load_entries_v2_fence(entries_v2_path, inputs, &fence_entries,
-                               &tail_targets_v2, &error)) {
+                               &tail_targets_v2, &entries_v2_meta, &error)) {
         std::cerr << "[body-emit-gen] " << error << "\n";
         return 2;
     }
@@ -1361,6 +1400,150 @@ int main(int argc, char** argv) {
         prepared.push_back(std::move(p));
     }
 
+    // ---- absorb zero-reference continuations already covered by owner ----
+    // Uses entries-v2 metadata (never eh-runtime.tsv, so owners traversing
+    // the continuation do not trip eh_forbidden_reached).
+    {
+        std::map<guest_ea, const EntryV2Meta*> v2_by_ea;
+        std::set<guest_ea> v2_tail_targets;
+        std::set<guest_ea> v2_child_owners;
+        for (const EntryV2Meta& m : entries_v2_meta) {
+            v2_by_ea[m.ea] = &m;
+            if (m.has_tail_target_ea) v2_tail_targets.insert(m.tail_target_ea);
+            if (m.has_owner_ea && m.owner_ea != m.ea) {
+                v2_child_owners.insert(m.owner_ea);
+            }
+        }
+        std::map<guest_ea, std::size_t> prep_index;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            prep_index[prepared[i].input.ea] = i;
+        }
+        std::set<guest_ea> direct_branch_targets;
+        bool all_scanned = true;
+        for (const Prepared& p : prepared) {
+            if (!p.scan_ok) {
+                if (!p.import_thunk) all_scanned = false;
+                continue;
+            }
+            for (const BodyCallSiteFact& call : p.scan.direct_calls) {
+                direct_branch_targets.insert(call.target_ea);
+            }
+            for (const guest_ea jt : p.scan.abi.direct_jump_targets) {
+                direct_branch_targets.insert(jt);
+            }
+        }
+        std::set<guest_ea> absorbed_set;
+        std::map<guest_ea, std::string> absorbed_notes;
+        auto owner_decodes_ea = [&](const Prepared& owner, guest_ea target) {
+            if (!owner.scan_ok || owner.import_thunk) return false;
+            const std::span<const u8> hull(owner.scan_hull.data(),
+                                           owner.scan_hull.size());
+            const std::span<const CodeRange> ranges(owner.scan_ranges.data(),
+                                                    owner.scan_ranges.size());
+            for (const CodeRange& r : ranges) {
+                if (target < r.begin || target >= r.end) continue;
+                if (r.begin < owner.scan_hull_base) return false;
+                guest_ea cur = r.begin;
+                while (cur < r.end) {
+                    if (cur == target) return true;
+                    const std::size_t off =
+                        static_cast<std::size_t>(cur - owner.scan_hull_base);
+                    if (off >= hull.size()) return false;
+                    const std::size_t rem =
+                        static_cast<std::size_t>(r.end - cur);
+                    const std::size_t avail = std::min(rem, hull.size() - off);
+                    const DecodeResult dec =
+                        decode_instruction(hull.subspan(off, avail), cur);
+                    if (!dec.ok() || !dec.insn.has_value() ||
+                        dec.insn->length == 0) {
+                        return false;
+                    }
+                    cur += dec.insn->length;
+                }
+                return false;
+            }
+            return false;
+        };
+        std::set<guest_ea> owner_needed;
+        for (const Prepared& p : prepared) {
+            const guest_ea g = p.input.ea;
+            const auto v2_it = v2_by_ea.find(g);
+            if (v2_it == v2_by_ea.end()) continue;
+            const EntryV2Meta& m = *v2_it->second;
+            if (m.role != "continuation" || m.fence ||
+                m.disposition != "legacy_provisional" ||
+                !m.has_owner_ea || m.owner_ea == g ||
+                m.evidence_class != "none" || m.seed_class != "none" ||
+                m.seed_strong != "no") {
+                continue;
+            }
+            if (!all_scanned) continue;
+            if (v2_tail_targets.count(g) != 0 ||
+                v2_child_owners.count(g) != 0) {
+                continue;
+            }
+            if (direct_branch_targets.count(g) != 0) continue;
+            if (have_host_overrides &&
+                host_overrides.entries.count(g) != 0) {
+                continue;
+            }
+            if (have_overrides &&
+                (find_manual_signature(overrides, g) != nullptr ||
+                 overrides.denied.count(g) != 0 ||
+                 overrides.varargs_min_fixed_slots.count(g) != 0)) {
+                continue;
+            }
+            if (have_eh_runtime && eh_runtime_plan.find(g) != nullptr) {
+                continue;
+            }
+            const auto owner_it = prep_index.find(m.owner_ea);
+            if (owner_it == prep_index.end()) continue;
+            const Prepared& owner = prepared[owner_it->second];
+            if (have_host_overrides &&
+                host_overrides.entries.count(owner.input.ea) != 0) {
+                continue;
+            }
+            if (!owner_decodes_ea(owner, g)) continue;
+            absorbed_set.insert(g);
+            owner_needed.insert(m.owner_ea);
+            absorbed_notes[g] = "absorbed by owner " + hex_ea(m.owner_ea) +
+                                "; entries-v2 continuation with "
+                                "evidence_class=none";
+        }
+        // Owner itself must never be absorbed.
+        for (const guest_ea ow : owner_needed) {
+            absorbed_set.erase(ow);
+            absorbed_notes.erase(ow);
+        }
+        if (!absorbed_set.empty()) {
+            std::vector<Prepared> kept;
+            kept.reserve(prepared.size());
+            for (Prepared& p : prepared) {
+                if (absorbed_set.count(p.input.ea) != 0) {
+                    auto in_it = std::lower_bound(
+                        inputs.begin(), inputs.end(), p.input.ea,
+                        [](const FunctionInput& a, guest_ea ea) {
+                            return a.ea < ea;
+                        });
+                    if (in_it != inputs.end() && in_it->ea == p.input.ea) {
+                        NotGeneratedRow row;
+                        row.input = &(*in_it);
+                        row.eh_class = "absorbed_continuation";
+                        row.note = absorbed_notes[p.input.ea];
+                        not_generated_rows.push_back(std::move(row));
+                    }
+                    continue;
+                }
+                kept.push_back(std::move(p));
+            }
+            std::sort(not_generated_rows.begin(), not_generated_rows.end(),
+                      [](const NotGeneratedRow& a, const NotGeneratedRow& b) {
+                          return a.input->ea < b.input->ea;
+                      });
+            prepared = std::move(kept);
+        }
+    }
+
     // Direct caller evidence (same filter as the skeleton driver).
     std::map<guest_ea, std::vector<BodyCallSiteFact>> incoming;
     for (const Prepared& p : prepared) {
@@ -1531,12 +1714,38 @@ int main(int argc, char** argv) {
     std::size_t tail_iterations = 0;
     while (tail_changed && tail_iterations++ < prepared.size() + 2) {
         tail_changed = false;
-        for (Entry& entry : entries) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            Entry& entry = entries[i];
             if (!entry.pending) continue;
             const auto target = index_by_ea.find(entry.inherit_target);
             if (target == index_by_ea.end()) continue;
             const Entry& target_entry = entries[target->second];
             if (target_entry.pending || !target_entry.resolution.generated) {
+                continue;
+            }
+            const Prepared& p = prepared[i];
+            const BodyAbiResolution& tres = target_entry.resolution;
+            if (p.scan_ok && tres.stack_offsets.empty() &&
+                tres.cleanup == CleanupOwner::Caller &&
+                tres.ret_imm_bytes == 0 && !p.scan.abi.stack_args.empty() &&
+                p.scan.direct_calls.empty() &&
+                !p.scan.abi.has_indirect_jump &&
+                !p.scan.abi.indexed_stack_arg &&
+                !p.scan.abi.unaligned_stack_arg &&
+                !p.scan.abi.width_unconfirmed &&
+                !p.scan.abi.fp_stack_arg_unconfirmed &&
+                !p.scan.abi.wide_stack_arg && !p.scan.abi.liveness_unknown &&
+                !p.scan.abi.decode_failed &&
+                p.scan.abi.unsupported_control_flow_count == 0) {
+                BodyAbiResolution result = resolve_body_abi(
+                    p.scan.abi, entry.completion, nullptr, p.extent_ok,
+                    p.extent_complete);
+                result.return_kind = tres.return_kind;
+                result.return_source = tres.return_source;
+                result.return_unconfirmed = tres.return_unconfirmed;
+                entry.resolution = result;
+                entry.pending = false;
+                tail_changed = true;
                 continue;
             }
             BodyAbiResolution result = target_entry.resolution;
@@ -1717,6 +1926,259 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ---- indirect-register tail-forwarder arity closure ----
+    // For each entry_stack_forward_ok thunk (call-free StandardEbp/EhEbp body
+    // ending in a single reachable `jmp r32` at entry ESP == 0), test whether
+    // a unique stack arity k in [1, 16] with Callee cleanup, ret_imm = 4k, and
+    // no_ret = true cleanly satisfies every reachable direct call site without
+    // growing the global manual spot, incompatible, override, or fatal sets.
+    {
+        std::vector<std::size_t> candidates;
+        std::set<guest_ea> candidate_eas;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const Prepared& p = prepared[i];
+            const BodyAbiResolution& res = entries[i].resolution;
+            if (!p.scan_ok || p.import_thunk || !p.scan.abi.entry_stack_forward_ok) {
+                continue;
+            }
+            if (res.manual || res.inherited || !res.generated || res.st0 ||
+                res.st0_inputs != 0 || res.eax || res.ebx || res.esi ||
+                res.edi || !res.stack_offsets.empty()) {
+                continue;
+            }
+            if (have_host_overrides &&
+                host_overrides.entries.count(p.input.ea) != 0) {
+                continue;
+            }
+            if (res.return_kind != ReturnKind::Unknown &&
+                res.return_kind != ReturnKind::U32) {
+                continue;
+            }
+            // Reject candidates referenced by any direct jmp/jcc or
+            // entries-v2 tail_target_ea (only clean direct-call targets are
+            // eligible).
+            bool non_call_ref = false;
+            for (const EntryV2Meta& m : entries_v2_meta) {
+                if (m.has_tail_target_ea && m.tail_target_ea == p.input.ea) {
+                    non_call_ref = true;
+                    break;
+                }
+            }
+            for (const Prepared& other : prepared) {
+                if (non_call_ref) break;
+                if (!other.scan_ok || other.input.ea == p.input.ea) continue;
+                for (const guest_ea jt : other.scan.abi.direct_jump_targets) {
+                    if (jt == p.input.ea) non_call_ref = true;
+                }
+            }
+            if (non_call_ref) continue;
+            candidates.push_back(i);
+            candidate_eas.insert(p.input.ea);
+        }
+
+        if (!candidates.empty()) {
+            // Map each candidate thunk EA to all caller indices that directly
+            // call it (plus callers for baseline evidence).
+            std::map<guest_ea, std::vector<std::size_t>> callers_by_thunk;
+            for (std::size_t i = 0; i < prepared.size(); ++i) {
+                if (!prepared[i].scan_ok) continue;
+                std::set<guest_ea> seen_t;
+                for (const BodyCallSiteFact& call :
+                     prepared[i].scan.direct_calls) {
+                    if (candidate_eas.count(call.target_ea) != 0 &&
+                        seen_t.insert(call.target_ea).second) {
+                        callers_by_thunk[call.target_ea].push_back(i);
+                    }
+                }
+            }
+
+            // Build a lightweight emit helper for a subset of caller indices.
+            const auto emit_single = [&](std::size_t idx,
+                                         const EmitIndex& eidx) {
+                const Prepared& p = prepared[idx];
+                const Entry& entry = entries[idx];
+                const bool deny = !entry.deny_reason.empty() &&
+                                  entry.resolution.generated &&
+                                  !entry.resolution.manual;
+                EmitInput input;
+                input.entry_ea = p.input.ea;
+                input.hull_base_ea = p.hull_base;
+                input.hull = std::span<const u8>(p.hull.data(), p.hull.size());
+                input.ranges = std::span<const CodeRange>(p.ranges.data(),
+                                                          p.ranges.size());
+                input.facts = p.scan_ok ? &p.scan.abi : nullptr;
+                input.abi = &entry.resolution;
+                input.index = &eidx;
+                input.symbol = p.input.symbol;
+                input.kind = p.input.kind;
+                input.parent = p.input.parent;
+                input.owner = p.input.owner;
+                input.import_thunk = p.import_thunk;
+                input.extent_complete = p.extent_complete;
+                input.abi_denied = deny;
+                input.deny_reason = entry.deny_reason;
+                input.indirect_overrides = std::span<const IndirectOverride>(
+                    indirect_overrides.data(), indirect_overrides.size());
+                input.target_index = target_enabled ? &target_index : nullptr;
+                input.switch_tables = std::span<const SwitchTableFact>(
+                    p.switch_tables.data(), p.switch_tables.size());
+                EmitOptions opts;
+                opts.optimistic_indirect_pending = optimistic_indirect_pending;
+                return emit_function(input, opts);
+            };
+
+            const auto apply_candidate_k = [](BodyAbiResolution res, u32 k) {
+                res.stack_offsets.clear();
+                res.stack_params.clear();
+                for (u32 slot = 0; slot < k; ++slot) {
+                    const u32 off = slot * 4u;
+                    res.stack_offsets.push_back(off);
+                    BodyStackArg arg;
+                    arg.stack_off = off;
+                    arg.ebp_disp = 8u + off;
+                    arg.width_bits = 32;
+                    arg.read = true;
+                    res.stack_params.push_back(arg);
+                }
+                res.cleanup = CleanupOwner::Callee;
+                res.ret_imm_bytes = static_cast<u16>(k * 4u);
+                res.ret_imm_unique = true;
+                res.no_ret = true;
+                res.width_unconfirmed = false;
+                res.type_unconfirmed = false;
+                return res;
+            };
+
+            // Build baseline EmitIndex referencing entries[].resolution.
+            std::vector<EmitAbiEntry> closure_abis;
+            closure_abis.reserve(prepared.size());
+            for (std::size_t i = 0; i < prepared.size(); ++i) {
+                EmitAbiEntry ae;
+                ae.ea = prepared[i].input.ea;
+                ae.abi = &entries[i].resolution;
+                ae.label_only = prepared[i].input.kind == "label";
+                ae.symbol = prepared[i].input.symbol;
+                closure_abis.push_back(ae);
+            }
+            std::vector<EmitImportThunk> closure_imports;
+            for (const Prepared& p : prepared) {
+                if (!p.import_thunk) continue;
+                closure_imports.push_back(
+                    EmitImportThunk{p.input.ea, p.import_slot});
+            }
+            EmitIndex closure_index;
+            closure_index.abis = std::span<const EmitAbiEntry>(
+                closure_abis.data(), closure_abis.size());
+            closure_index.imports = std::span<const EmitImportThunk>(
+                closure_imports.data(), closure_imports.size());
+
+            // Pre-compute baseline results only for callers of candidate thunks.
+            std::set<std::size_t> affected_callers;
+            for (const auto& [tea, cs] : callers_by_thunk) {
+                affected_callers.insert(cs.begin(), cs.end());
+            }
+            std::map<std::size_t, EmitResult> base_results;
+            for (const std::size_t cidx : affected_callers) {
+                base_results[cidx] = emit_single(cidx, closure_index);
+            }
+
+            std::set<std::size_t> resolved;
+            bool closure_changed = true;
+            std::size_t closure_iter = 0;
+            while (closure_changed && closure_iter++ < candidates.size() + 1) {
+                closure_changed = false;
+                for (const std::size_t tidx : candidates) {
+                    if (resolved.count(tidx) != 0) continue;
+                    const guest_ea tea = prepared[tidx].input.ea;
+                    const auto cit = callers_by_thunk.find(tea);
+                    if (cit == callers_by_thunk.end() || cit->second.empty()) {
+                        continue;
+                    }
+                    const BodyAbiResolution saved_abi =
+                        entries[tidx].resolution;
+                    u32 unique_k = 0;
+                    std::size_t matches = 0;
+                    for (u32 k = 1; k <= 16; ++k) {
+                        entries[tidx].resolution =
+                            apply_candidate_k(saved_abi, k);
+                        bool ok = true;
+                        std::size_t total_sites = 0;
+                        for (const std::size_t cidx : cit->second) {
+                            const EmitResult& base = base_results[cidx];
+                            const EmitResult trial =
+                                emit_single(cidx, closure_index);
+                            if (!trial.override_errors.empty() ||
+                                !trial.fatal_errors.empty()) {
+                                ok = false;
+                                break;
+                            }
+                            if (trial.incompatible.size() >
+                                base.incompatible.size()) {
+                                ok = false;
+                                break;
+                            }
+                            std::set<std::pair<guest_ea, Reason>> base_spots;
+                            for (const ManualSpot& s : base.spots) {
+                                base_spots.insert({s.ea, s.reason});
+                            }
+                            std::set<guest_ea> tea_sites;
+                            for (const BodyCallSiteFact& cf :
+                                 prepared[cidx].scan.direct_calls) {
+                                if (cf.target_ea == tea) {
+                                    tea_sites.insert(cf.site_ea);
+                                }
+                            }
+                            for (const ManualSpot& s : trial.spots) {
+                                if (tea_sites.count(s.ea) != 0 ||
+                                    base_spots.count({s.ea, s.reason}) == 0) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if (!ok) break;
+                            if (trial.whole_reason.has_value() &&
+                                !base.whole_reason.has_value()) {
+                                ok = false;
+                                break;
+                            }
+                            for (const DirectCallStackEvidence& ev :
+                                 trial.direct_call_evidence) {
+                                if (ev.target_ea != tea) continue;
+                                ++total_sites;
+                                if (!ev.live_typed || ev.pending_lost ||
+                                    !ev.all32 || ev.pending_slots != k ||
+                                    ev.has_post_add_esp) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if (!ok) break;
+                        }
+                        if (ok && total_sites > 0) {
+                            unique_k = k;
+                            ++matches;
+                            if (matches > 1) break;
+                        }
+                    }
+                    if (matches == 1) {
+                        entries[tidx].resolution =
+                            apply_candidate_k(saved_abi, unique_k);
+                        for (const std::size_t cidx : cit->second) {
+                            base_results[cidx] =
+                                emit_single(cidx, closure_index);
+                        }
+                        resolved.insert(tidx);
+                        closure_changed = true;
+                        std::cout << "tail_forward_stack=" << hex_ea(tea)
+                                  << " slots=" << unique_k << "\n";
+                    } else {
+                        entries[tidx].resolution = saved_abi;
+                    }
+                }
+            }
+        }
+    }
+
     if (have_host_overrides) {
         for (const auto& [ea, host] : host_overrides.entries) {
             const auto found = index_by_ea.find(ea);
@@ -1842,7 +2304,7 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < prepared.size(); ++i) {
             const Prepared& p = prepared[i];
             const Entry& entry = entries[i];
-            if (have_host_overrides) {
+    if (have_host_overrides) {
                 const auto host_it =
                     host_overrides.entries.find(p.input.ea);
                 if (host_it != host_overrides.entries.end()) {

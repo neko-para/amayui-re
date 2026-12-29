@@ -153,6 +153,7 @@ struct IndirectOverride {
     bool edi = false;
     u8 stack_args = 0;
     abi::ReturnKind return_kind = abi::ReturnKind::Unknown;
+    abi::CleanupOwner cleanup = abi::CleanupOwner::Unknown;
     std::string note;
 };
 
@@ -359,6 +360,16 @@ struct EmitOptions {
     bool optimistic_indirect_pending = false;
 };
 
+struct DirectCallStackEvidence {
+    guest_ea call_ea = 0;
+    guest_ea target_ea = 0;
+    std::size_t pending_slots = 0;
+    bool all32 = false;
+    bool pending_lost = false;
+    bool live_typed = false;
+    bool has_post_add_esp = false;
+};
+
 struct EmitResult {
     EmitStatus status = EmitStatus::ManualFunction;
     std::string definition;
@@ -370,6 +381,9 @@ struct EmitResult {
     std::size_t lowered_insns = 0;
     std::vector<ImportUse> imports;
     std::vector<IncompatibleCall> incompatible;
+    // Direct-call pending stack evidence (reachable blocks only) for
+    // indirect-register tail-forwarder arity closure.
+    std::vector<DirectCallStackEvidence> direct_call_evidence;
     // S2c: one row per emitted indirect call site (sorted by call EA).
     std::vector<IndirectCallRecord> indirect;
     // Task5: one row per recognized indirect tail-jump site (sorted by site

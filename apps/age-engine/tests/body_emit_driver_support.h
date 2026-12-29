@@ -100,11 +100,12 @@ inline bool parse_indirect_overrides_text(
             fields[1] == "ecx") {
             continue;  // optional header line
         }
-        if (fields.size() != 9 && fields.size() != 10) {
+        if (fields.size() != 9 && fields.size() != 10 &&
+            fields.size() != 11) {
             *error = "indirect override line " + std::to_string(line_no) +
-                     ": expected 9 or 10 tab-separated fields "
+                     ": expected 9, 10, or 11 tab-separated fields "
                      "(call_ea ecx edx eax ebx esi edi stack_args note "
-                     "[return_kind])";
+                     "[return_kind] [cleanup])";
             return false;
         }
         IndirectOverride ov;
@@ -152,7 +153,7 @@ inline bool parse_indirect_overrides_text(
             return false;
         }
         ov.note = fields[8];
-        if (fields.size() == 10) {
+        if (fields.size() >= 10 && !fields[9].empty() && fields[9] != "-") {
             const std::string& rk = fields[9];
             if (rk == "unknown") {
                 ov.return_kind = age::engine::abi::ReturnKind::Unknown;
@@ -167,6 +168,20 @@ inline bool parse_indirect_overrides_text(
             } else {
                 *error = "indirect override line " + std::to_string(line_no) +
                          ": invalid return_kind " + rk;
+                return false;
+            }
+        }
+        if (fields.size() == 11) {
+            const std::string& cl = fields[10];
+            if (cl == "unknown" || cl == "-") {
+                ov.cleanup = age::engine::abi::CleanupOwner::Unknown;
+            } else if (cl == "callee") {
+                ov.cleanup = age::engine::abi::CleanupOwner::Callee;
+            } else if (cl == "caller") {
+                ov.cleanup = age::engine::abi::CleanupOwner::Caller;
+            } else {
+                *error = "indirect override line " + std::to_string(line_no) +
+                         ": invalid cleanup " + cl;
                 return false;
             }
         }
