@@ -69,6 +69,7 @@
 
 #include "user32_internal.h"
 #include "runtime/win32/gdi32_internal.h"
+#include "runtime/win32/kernel32_cp932.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::user32 {
@@ -682,8 +683,9 @@ std::uint32_t CreateWindowExA(ThreadCtx& thread, std::uint32_t dwExStyle,
         return 0u;
     }
     if (thread.process != nullptr &&
-        !thread.process->host().create_window(hwnd, title, client_w,
-                                               client_h, dwStyle)) {
+        !thread.process->host().create_window(
+            hwnd, kernel32::cp932_text_to_utf8(title), client_w, client_h,
+            dwStyle)) {
         std::fprintf(stderr,
                      "[user32] CreateWindowExA: host().create_window failed "
                      "hwnd=0x%08X size=%dx%d style=0x%08X err=%s\n",

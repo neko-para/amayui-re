@@ -4646,7 +4646,8 @@ std::uint32_t OutputDebugStringA(ThreadCtx& thread, std::uint32_t arg0) {
         return 0u;
     }
     if (!text.empty()) {
-        (void)std::fwrite(text.data(), 1u, text.size(), stderr);
+        const std::string utf8 = cp932_text_to_utf8(text);
+        (void)std::fwrite(utf8.data(), 1u, utf8.size(), stderr);
         (void)std::fflush(stderr);
     }
     return 0u;
