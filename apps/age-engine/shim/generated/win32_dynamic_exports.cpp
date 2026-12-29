@@ -13,6 +13,12 @@
 
 namespace age::generated::rt {
 
+std::uint32_t dyn_shim_RegCloseKey(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegCloseKey"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::advapi32::RegCloseKey(::age::runtime::current_thread(), arg0);
+}
+
 std::uint32_t dyn_shim__GetInstance_0() {
     static constinit ::age::runtime::ShimProfSite _prof_site{"agerc!GetInstance"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
@@ -91,10 +97,52 @@ std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1) {
     return ::age::runtime::win32::kernel32::GetProcAddress(::age::runtime::current_thread(), arg0, arg1);
 }
 
+std::uint32_t dyn_shim_LoadRegTypeLib(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"oleaut32!LoadRegTypeLib"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::oleaut32::LoadRegTypeLib(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t dyn_shim_LoadTypeLib(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"oleaut32!LoadTypeLib"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::oleaut32::LoadTypeLib(::age::runtime::current_thread(), arg0, arg1);
+}
+
 std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"shell32!SHGetFolderPathA"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::shell32::SHGetFolderPathA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t dyn_shim_GetActiveWindow() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetActiveWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::user32::GetActiveWindow(::age::runtime::current_thread());
+}
+
+std::uint32_t dyn_shim_GetLastActivePopup(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetLastActivePopup"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::user32::GetLastActivePopup(::age::runtime::current_thread(), arg0);
+}
+
+std::uint32_t dyn_shim_GetProcessWindowStation() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetProcessWindowStation"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::user32::GetProcessWindowStation(::age::runtime::current_thread());
+}
+
+std::uint32_t dyn_shim_GetUserObjectInformationW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetUserObjectInformationW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::user32::GetUserObjectInformationW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
+}
+
+std::uint32_t dyn_shim_MessageBoxW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!MessageBoxW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::user32::MessageBoxW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 }  // namespace age::generated::rt
@@ -102,6 +150,7 @@ std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, 
 namespace age::runtime::dynamic_dispatch {
 
 const DynamicShimEntry kDynamicShimEntries[] = {
+    {"advapi32", "RegCloseKey", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_RegCloseKey), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"agerc", "_GetInstance@0", 0u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__GetInstance_0), make_signature_tag(RetTag::U32, {})},
     {"agerc", "_OperateMenu@16", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__OperateMenu_16), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"agerc", "_SetNameLenMax@20", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim__SetNameLenMax_20), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
@@ -115,7 +164,14 @@ const DynamicShimEntry kDynamicShimEntries[] = {
     {"kernel32", "FlsGetValue", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_FlsGetValue), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"kernel32", "FlsSetValue", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_FlsSetValue), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"kernel32", "GetProcAddress", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetProcAddress), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"oleaut32", "LoadRegTypeLib", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_LoadRegTypeLib), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"oleaut32", "LoadTypeLib", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_LoadTypeLib), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"shell32", "SHGetFolderPathA", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_SHGetFolderPathA), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"user32", "GetActiveWindow", 0u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetActiveWindow), make_signature_tag(RetTag::U32, {})},
+    {"user32", "GetLastActivePopup", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetLastActivePopup), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"user32", "GetProcessWindowStation", 0u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetProcessWindowStation), make_signature_tag(RetTag::U32, {})},
+    {"user32", "GetUserObjectInformationW", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_GetUserObjectInformationW), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"user32", "MessageBoxW", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::rt::dyn_shim_MessageBoxW), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
 };
 const std::size_t kDynamicShimEntryCount = sizeof(kDynamicShimEntries) / sizeof(kDynamicShimEntries[0]);
 

@@ -822,7 +822,7 @@ std::uint32_t SetWindowPos(ThreadCtx& thread, std::uint32_t hWnd,
         client_h = window.client_h;
     }
     if (region != 0u) {
-        (void)set_region_to_rect(thread, region, 0, 0, client_w, client_h);
+        (void)add_rect_to_region(thread, region, 0, 0, client_w, client_h);
     }
     if (thread.process != nullptr) {
         SdlHost& host = thread.process->host();
@@ -1311,6 +1311,213 @@ std::uint32_t MsgWaitForMultipleObjects(ThreadCtx& thread,
     }
     // Finite timeout: the host is not allowed to block or sleep here.
     return kWaitTimeout;
+}
+
+// ===========================================================================
+// Dynamic exports: MessageBoxW, active/popup window, window station
+// ===========================================================================
+
+namespace {
+
+constexpr std::uint32_t kErrorInvalidHandle = 6u;
+
+std::uint32_t primary_window_hwnd() {
+    WindowTables& tables = window_tables();
+    std::lock_guard<std::mutex> lock(tables.mutex);
+    std::uint32_t best = 0u;
+    for (const auto& entry : tables.windows) {
+        if (best == 0u || entry.first < best) {
+            best = entry.first;
+        }
+    }
+    return best;
+}
+
+void append_utf8_codepoint(std::string& out, std::uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back('?');
+    }
+}
+
+std::string read_guest_utf16_as_utf8(ThreadCtx& thread,
+                                     std::uint32_t address) {
+    std::string out;
+    if (thread.process == nullptr || address == 0u) {
+        return out;
+    }
+    auto& memory = thread.process->memory();
+    const std::uint64_t room =
+        (std::uint64_t{1} << 32) - static_cast<std::uint64_t>(address);
+    const std::size_t max_units =
+        static_cast<std::size_t>(
+            room / 2u < static_cast<std::uint64_t>(kMaxGuestStringBytes)
+                ? room / 2u
+                : static_cast<std::uint64_t>(kMaxGuestStringBytes));
+    std::vector<std::uint16_t> units;
+    units.reserve(64u);
+    for (std::size_t i = 0; i < max_units; ++i) {
+        const auto ch =
+            memory.rd16(address + static_cast<std::uint32_t>(i * 2u));
+        if (!ch.has_value() || *ch == 0u) {
+            break;
+        }
+        units.push_back(*ch);
+    }
+    for (std::size_t i = 0; i < units.size(); ++i) {
+        const std::uint16_t u = units[i];
+        if (u >= 0xD800u && u <= 0xDBFFu) {
+            if (i + 1u < units.size() && units[i + 1u] >= 0xDC00u &&
+                units[i + 1u] <= 0xDFFFu) {
+                const std::uint32_t cp =
+                    0x10000u +
+                    ((static_cast<std::uint32_t>(u - 0xD800u) << 10) |
+                     static_cast<std::uint32_t>(units[i + 1u] - 0xDC00u));
+                append_utf8_codepoint(out, cp);
+                ++i;
+            } else {
+                out.push_back('?');
+            }
+        } else if (u >= 0xDC00u && u <= 0xDFFFu) {
+            out.push_back('?');
+        } else {
+            append_utf8_codepoint(out, u);
+        }
+    }
+    return out;
+}
+
+std::uint32_t message_box_default_result_w(std::uint32_t type) noexcept {
+    constexpr std::uint32_t kIdOk = 1u;
+    constexpr std::uint32_t kIdCancel = 2u;
+    constexpr std::uint32_t kIdAbort = 3u;
+    constexpr std::uint32_t kIdRetry = 4u;
+    constexpr std::uint32_t kIdIgnore = 5u;
+    constexpr std::uint32_t kIdYes = 6u;
+    constexpr std::uint32_t kIdNo = 7u;
+    constexpr std::uint32_t kIdTryAgain = 10u;
+    constexpr std::uint32_t kIdContinue = 11u;
+
+    const std::uint32_t low = type & 0x0Fu;
+    const std::uint32_t defbutton = (type >> 8) & 0x0Fu;
+    std::uint32_t ids[3] = {kIdOk, 0u, 0u};
+    std::size_t count = 1u;
+    switch (low) {
+        case 0x1u:
+            ids[0] = kIdOk;
+            ids[1] = kIdCancel;
+            count = 2u;
+            break;
+        case 0x2u:
+            ids[0] = kIdAbort;
+            ids[1] = kIdRetry;
+            ids[2] = kIdIgnore;
+            count = 3u;
+            break;
+        case 0x3u:
+            ids[0] = kIdYes;
+            ids[1] = kIdNo;
+            ids[2] = kIdCancel;
+            count = 3u;
+            break;
+        case 0x4u:
+            ids[0] = kIdYes;
+            ids[1] = kIdNo;
+            count = 2u;
+            break;
+        case 0x5u:
+            ids[0] = kIdRetry;
+            ids[1] = kIdCancel;
+            count = 2u;
+            break;
+        case 0x6u:
+            ids[0] = kIdCancel;
+            ids[1] = kIdTryAgain;
+            ids[2] = kIdContinue;
+            count = 3u;
+            break;
+        default:
+            break;
+    }
+    std::size_t index = 0u;
+    if (defbutton != 0u) {
+        index = defbutton < count ? static_cast<std::size_t>(defbutton)
+                                  : count - 1u;
+    }
+    if (low == 0x4u) {
+        // MB_YESNO defaults to IDNO (project contract: Enter / Esc / X all 7).
+        index = 1u;
+    }
+    return ids[index];
+}
+
+}  // namespace
+
+std::uint32_t MessageBoxW(ThreadCtx& thread, std::uint32_t hWnd,
+                          std::uint32_t lpText, std::uint32_t lpCaption,
+                          std::uint32_t uType) {
+    (void)hWnd;
+    constexpr std::uint32_t kIdOk = 1u;
+    if (thread.process == nullptr) {
+        return kIdOk;
+    }
+    SdlHost& host = thread.process->host();
+    const std::string text_utf8 = read_guest_utf16_as_utf8(thread, lpText);
+    const std::string caption_utf8 =
+        read_guest_utf16_as_utf8(thread, lpCaption);
+    if (!host.show_window_enabled()) {
+        std::fprintf(stderr,
+                     "[user32] MessageBoxW (hidden) uType=0x%08X "
+                     "caption=\"%s\" text=\"%s\"\n",
+                     uType, caption_utf8.c_str(), text_utf8.c_str());
+        return message_box_default_result_w(uType);
+    }
+    const bool shown =
+        host.show_simple_message_box(uType, caption_utf8, text_utf8);
+    return shown ? kIdOk : message_box_default_result_w(uType);
+}
+
+std::uint32_t GetActiveWindow(ThreadCtx& thread) {
+    (void)thread;
+    return primary_window_hwnd();
+}
+
+std::uint32_t GetLastActivePopup(ThreadCtx& thread, std::uint32_t hWnd) {
+    (void)thread;
+    (void)hWnd;
+    return primary_window_hwnd();
+}
+
+std::uint32_t GetProcessWindowStation(ThreadCtx& thread) {
+    thread.last_error = kErrorInvalidHandle;
+    return 0u;
+}
+
+std::uint32_t GetUserObjectInformationW(ThreadCtx& thread, std::uint32_t hObj,
+                                        std::uint32_t nIndex,
+                                        std::uint32_t pvInfo,
+                                        std::uint32_t nLength,
+                                        std::uint32_t lpnLengthNeeded) {
+    (void)hObj;
+    (void)nIndex;
+    (void)pvInfo;
+    (void)nLength;
+    (void)lpnLengthNeeded;
+    thread.last_error = kErrorInvalidHandle;
+    return 0u;
 }
 
 }  // namespace age::runtime::win32::user32

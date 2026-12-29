@@ -938,10 +938,10 @@ std::uint32_t GetThreadTimes(ThreadCtx& thread, std::uint32_t hThread,
         return 0u;
     }
     if (thread.process == nullptr ||
-        !guest_range_valid(lpCreationTime, 8u) ||
-        !guest_range_valid(lpExitTime, 8u) ||
-        !guest_range_valid(lpKernelTime, 8u) ||
-        !guest_range_valid(lpUserTime, 8u)) {
+        (lpCreationTime != 0u && !guest_range_valid(lpCreationTime, 8u)) ||
+        (lpExitTime != 0u && !guest_range_valid(lpExitTime, 8u)) ||
+        (lpKernelTime != 0u && !guest_range_valid(lpKernelTime, 8u)) ||
+        (lpUserTime != 0u && !guest_range_valid(lpUserTime, 8u))) {
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
@@ -963,10 +963,11 @@ std::uint32_t GetThreadTimes(ThreadCtx& thread, std::uint32_t hThread,
     // Exit time is zero for a live thread.  There is no per-guest-thread CPU
     // clock here, so kernel and user time are reported as zero rather than as
     // invented durations.
-    if (!write_guest_u64(thread, lpCreationTime, creation) ||
-        !write_guest_u64(thread, lpExitTime, 0u) ||
-        !write_guest_u64(thread, lpKernelTime, 0u) ||
-        !write_guest_u64(thread, lpUserTime, 0u)) {
+    if ((lpCreationTime != 0u &&
+         !write_guest_u64(thread, lpCreationTime, creation)) ||
+        (lpExitTime != 0u && !write_guest_u64(thread, lpExitTime, 0u)) ||
+        (lpKernelTime != 0u && !write_guest_u64(thread, lpKernelTime, 0u)) ||
+        (lpUserTime != 0u && !write_guest_u64(thread, lpUserTime, 0u))) {
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }

@@ -966,6 +966,7 @@ std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut,
                 const std::uint32_t raw = va_arg(ap, std::uint32_t);
                 WsSpec ptr_spec = sp;
                 ptr_spec.conv = 'X';
+                ptr_spec.alt = false;
                 ptr_spec.zero = true;
                 ptr_spec.left = false;
                 if (ptr_spec.width < 8) {
@@ -1245,9 +1246,7 @@ std::uint32_t GetQueueStatus(ThreadCtx& thread, std::uint32_t flags) {
                     status |= kQsPaint;
                 } else if (msg.message == kWmMouseMove) {
                     status |= kQsMouseMove;
-                } else if (msg.message == kWmMouseButtonDown ||
-                           msg.message == kWmMouseButtonUp ||
-                           msg.message == kWmMouseButtonDblClk ||
+                } else if ((msg.message >= 0x0201u && msg.message <= 0x0209u) ||
                            msg.message == kWmMouseWheel) {
                     status |= kQsMouseButton;
                 } else if (msg.message == kWmKeyDown ||

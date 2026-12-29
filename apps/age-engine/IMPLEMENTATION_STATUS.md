@@ -1,41 +1,100 @@
-# age-engine 实现状态
+# age-engine 实现现状（对照 `emulator-lift` 核实版）
 
-> 状态文档（非稳定契约）：只保留当前阶段、不可执行边界与“怎么查”。设计真源是 [2026-12-21 技术方案](../../docs/05-redesign/2026-12-21-lift-technical-plan-revision.md) 与 [审计](../../docs/05-redesign/2026-12-21-lift-plan-audit.md)；2026-12-17 模块设计是历史背景。当前阶段的父级裁决/设计/复审在 [`docs/05-redesign/2026-12-21-lift-body-codegen/`](../../docs/05-redesign/2026-12-21-lift-body-codegen/README.md)。构建/落点见 [README.md](README.md)。
+> 本文为 `apps/age-engine` 当前实现现状与 shim 逐模块核实结果的最新快照（2026-12-30），已替换旧历史内容。
 
-## 当前阶段（2026-12-21 收尾）
+## 一、生成代码与构建状态
 
-- **body C++ emitter（S1a–S2c-r2）已实现并收口**：`src/codegen/emit/` 逐指令把解码后的函数体降低为 C++；直接使用寄存器名（`eax/ecx/edx/ebx/esi/edi`），flags 不建变量、在读取点向后扫描取前一条生产者的值并排除 label/非直落边界，栈/序言按现有结构跳过、`[ebp+8+4k]`→`argN`、`[ebp-d]`→`rt::frame_base()+off`；x87 降为 `rt::x87_*` 空 helper，FS/GS 访存降为 `rt::fs_*`/`rt::gs_*`；直接调用走 typed `guest_fn_<EA>` / import `rt::shim_<slot>`（门控 fail-closed）；间接调用走 typed `rt::call_indirect<Fn>`。
-- **目标优先的间接调用（S2c-r2）**：有限格值传播解析动态目标；IAT/import 身份来自 PE import 表，签名来自 `.lst` 的 IAT 槽原型契约（`abi/import-contracts.tsv`）；解析为组内函数且 ABI 可靠时用 5,550 组 ABI；目标 ABI 优先、调用点只做参数一致性检查（目标不取的寄存器多余写忽略）；`Multi`/ABI 不可用/参数不一致落 manual；未解析目标保留原 R-A+ 调用点推断；**不做** points-to/对象/vtable/类型/SSA/跨函数/表索引/运行时目标校验。import 契约先只收 `__stdcall`、无变参、宽≤32、参数≤16；`wsprintfA`(varargs)/`SetFilePointerEx`(wide) 等走 manual/override。
-- **冻结输入/产物**：ABI 输入在 [`abi/`](abi/README.md)（`groups.tsv`/`group-ranges.tsv`/`manual-overrides.tsv`/`import-contracts.tsv`）；脚本在 [`scripts/`](scripts/)（`build_import_contracts.py`、`regenerate.sh`）；22 件生成物在默认本地输出路径 [`generated/`](generated/)（由 `scripts/regenerate.sh` 按需生成；该目录已加入 `.gitignore`、不再入库）。
-- **当前快照读数**（2026-12-21，`generated/`）：5,550 组；manifest status `emitted_auto` 1,548 / `emitted_local_manual` 3,667 / `manual_function` 335；`manual.tsv` 46,844 行；`incompatible.tsv` 8,403 行（call 7,034 / tail_jmp 694 / indirect_call 675）；`indirect_calls.tsv` 4,325 行（auto_inferred 3,650 / manual_ambiguous 365 / manual_unsupported 310 / auto_override 0），同槽冲突 77→1，worklist 失败 0；目标类别 Import 1,784 / GroupFunction 2 / Code 0 / Multi 0 / Unresolved 2,285 / NotAttempted 254。
-- **主要剩余 manual**：`call_args_unconsumed` 12,947、`push_surplus` 5,109、`arg_address_taken` 5,007、`call_args_mismatch` 4,282、`pop_without_push` 3,949、`call_arg_missing` 3,923、`callee_abi_unsupported` 3,277、`push_cross_block` 1,470、`frame_slot_unknown` 1,178、`esp_relative` 1,161、`fp_or_vector` 1,092、`shift_variable` 462、`indirect_jump` 443、`op_unsupported` 291、`string_op` 244、`atomic_op` 209、`frame_register_read` 215 等；其中未实现的指令类主要是间接 `jmp`、SSE/MMX（`fp_or_vector` 残量）、variable shift、string/atomic；其余是 pending/地址/ABI followups。
-- **复审状态**：S1a/S1b（含修复/fix2）、S2a/S2a-2、S2b-x87、S2c-FS、S2c-间接调用、目标解析普查、S2c-r2 设计与实现均已做独立复审；S2c-r2 实现复审的 P1-1（绝对写区间重叠）已修复并复核**放行**（`s2c-r2-review.md` 的“复审后修复轮”）。当前没有在跑的复审/实现任务。
+- **代码生成（`age_engine_body_emit_gen`）**：已重新编译并以 `corpus/assets/age/AGE.EXE__dumped.sectfix.EXE` + `abi/*` 重新生成 `apps/age-engine/generated/`（退出码 `0`）。
+  - `input_rows=5550`
+  - `status_emitted_auto=5305`、`status_emitted_local_manual=63`、`status_manual_function=1`、`status_host_override=175`、`status_not_generated=6`
+  - `output_parts=16`、`indirect_calls=5661`（`auto_inferred=5481`、`auto_override=156`、`manual_ambiguous=19`、`manual_unsupported=5`）
+- **二进制构建（Windows x64 / clang-cl + VS 18 Community）**：
+  - `apps/age-engine/out/bin/age_engine_body_emit_gen.exe`：构建成功
+  - `apps/age-engine/out/bin/age_engine_boot.exe`：构建成功
+  - `apps/age-engine/out/bin/age_engine_cli.exe`：构建成功
 
-## 当前边界（未做/不做）
+---
 
-- **没有运行期**：runtime、EH/SEH、Win32 shim 的真实行为、CRT、线程/TLS、guest memory/arena 实现、vtable/函数指针真实分派都未实现；`support.hpp` 的 helper/shim/`call_indirect` 是空 stub。
-- **不做**：points-to、对象/类布局、vtable/类型恢复、高层 CFG/源结构重建、完整 SSA/寄存器分配；不重建 guest 寄存器/EFLAGS/FENV/x87/SSE 状态；不用 FFI/trampoline/静态目标 EA 解析。
-- **保留的 R-A+ 后备**：E（对象/vtable）2,427 点仍按调用点推断；7 个 B 点在不可达 SEH/collapsed chunk 按 Unresolved 后备；2 个 F 点经 `mov ebx,[IAT]`+`lea ebx,[ebx+0]`（self-lea noop）解析为 Import。B 的 `wsprintfA`/wide/no_prototype、varargs、未知 typedef 宽度、`.lst` 原型未按微软文档逐条核验等是已知局限（详见 `s2c-r2-report.md` §11）。
-- **ABI 数据 followups**：`.tmp/age-codegen/abi-data-followups.md` 已归档到 `docs/05-redesign/2026-12-21-lift-body-codegen/abi-data-followups.md`；`caller_conflict_*`、`ret_imm_conflict`、稀疏栈偏移等门控口径见 `decisions.md` §17/§24/§30。
-- 旧 ABI-only 原型（seed 闭包）与 5,550 组 ABI 骨架仍作为前端/数据基础保留；ABI 骨架阶段的报告/脚本归档在 `docs/05-redesign/2026-12-21-lift-body-codegen/abi-skeleton/`。
+## 二、Shim 模块对照总览（vs `apps/emulator-lift`）
 
-## 怎么查
+| 模块 / DLL | 静态 IAT 覆盖 | 动态导出 / COM 现状 | 与 `emulator-lift` 对照结论 |
+|---|---|---|---|
+| **kernel32** | 149 / 149 | 动态导出表收录 6 条（`lift` 另有 ~47 条未进静态导入表的 API） | 核心已齐；本轮已修复 4 个文件中的 6 处高优先级 bug；剩余若干差异与 `GetFileTime`/`SetFileTime` 等待补 |
+| **user32** | 62 / 62 | 动态导出已补齐 5 个（`MessageBoxW`、`GetActiveWindow`、`GetLastActivePopup`、`GetProcessWindowStation`、`GetUserObjectInformationW`） | 静态导入与动态导出全覆盖；本轮修复 `wsprintfA` `%p`、`GetQueueStatus` 鼠标键位、`SetWindowPos` 无效区合并；剩余 `GetCursorPos`/`MessageBoxA`/`CreateWindowExA` 无边框等差异 |
+| **gdi32** | 23 / 23 | — | 无缺失 API；本轮修复 `AddFontMemResourceEx` 校验顺序；剩余 `GB2312_CHARSET -> FontFace::Std` 路由与 `code_page` 校验等差异 |
+| **d3d9** | 全覆盖 | `Direct3DCreate9`、`Direct3DCreate9Ex`（返回 `D3DERR_NOTAVAILABLE`）、`IDirect3D9` 16槽、`IDirect3DDevice9` 57槽、`IDirect3DSwapChain9` 8槽 | 基础对象与资源生命周期齐备（部分接口比 `lift` 更全）；存在 `Reset` 不重置管线状态、`GetRenderTargetData`/`UpdateSurface`/`StretchRect`/`ColorFill` 缺 GPU 屏障、`IDirect3DStateBlock9::Apply` 忽略 `D3DSBT_*` 等差异 |
+| **d3dx9_43** | 19 / 19 | Math 11 条、`ID3DXMesh` 21槽、`ID3DXSprite` 12槽、`ID3DXEffect` 25槽 | Math、Mesh、Sprite 与 `lift` 一致；`D3DXCreateTextureFromFileInMemory` 多支持 DXT1/3/5 但缺 16bpp BMP 与全 0 alpha 规则；**`ID3DXEffect` 仍为无头状态机（详见整模块缺失）** |
+| **ddraw** | 动态导出 | `DirectDrawCreate`、`IDirectDraw2` 9槽、`IDirectDrawSurface3` 13槽 | 与 `lift` 一致（含 16/32bpp、`Lock`、`GetDC`/`ReleaseDC`、`Flip`） |
+| **DSOUND.DLL** | 动态导出 | `DirectSoundCreate`、`IDirectSound8`、`IDirectSoundBuffer8`、`IDirectSoundNotify` + `AudioEngine` + feeder 接管 | 与 `lift` 一致 |
+| **WINMM.dll** | 20 / 20 | `time*` (6)、`joy*` (3)、`mixer*` (3)、`mci*` (3)、`mmio*` (5) | 计时与摇杆一致；本轮修复 `mmioRead` 借用句柄偏移与夹紧；`mixer*`/`mci*` 返回码口径与 `lift` 相反（`age` 返回错误码 6/274，`lift` 为成功 no-op） |
+| **MFPlat / MF / EVR / dxva2** | 15 / 15 | — | 与 `lift` 一致（Init 返回 `S_OK`，Create/GetService/DXVA2 清出参返回 `E_FAIL`） |
+| **quartz / DirectShow** | `CoCreateInstance` + 14 COM | 已同步 `IPin` / `IMemAllocator` / `IMediaSample`(+2) / `IReferenceClock` 契约、`HostObjects`、`AM_MEDIA_TYPE`/`VIDEOINFOHEADER`、`MovieDecoder`（`pl_mpeg` + `mpeg1_layer1`）、`DecoderFeed`、`AudioRenderer`；图管线 `quartz_dshow.cpp` 待接 `dshow::Graph` | 协议层、解码器与音频渲染器均已编译入库；剩余 `dshow::Graph` 路由接线 |
+| **ADVAPI32.dll** | 5 / 5 | 已补齐动态导出 `RegCloseKey` | 基本一致（`age` 参数校验更严） |
+| **ole32.dll** | 9 / 9 | — | 与 `lift` 一致 |
+| **OLEAUT32.dll** | 3 / 3 (`#7`–`#9`) | 已补齐动态导出 `LoadTypeLib`、`LoadRegTypeLib` | 静态序号与动态导出均已齐备 |
+| **VERSION.dll** | 3 / 3 | — | 有差异：不优先读内存 PE/`AGERC.DLL` 资源，非 ASCII 字符转 `'?'` |
+| **AGERC.DLL** | 动态模块 | 仅假基址 `0x10000000` + 4 个硬编码导出 | 未装载真实 PE、缺 17 个导出、`_ShowDialog@12` 无系统确认框 |
+| **SHLWAPI / SHELL32 / IMM32 / imagehlp** | 全覆盖 | — | 与 `lift` 一致 |
 
-```bash
-cd /Users/nekosu/Documents/Projects/amayui-re
-# 具名测试（只按改动面跑）
-ctest --test-dir apps/age-engine/out -R '^age-engine-body-emit$' --output-on-failure
-ctest --test-dir apps/age-engine/out -R '^age-engine-group-corpus$' --output-on-failure
-# import 契约校验（需 .lst 解压视图）
-python3 apps/age-engine/scripts/build_import_contracts.py --check
-python3 apps/age-engine/scripts/build_import_contracts.py --selftest
-# 重生成 22 件到 generated/
-bash apps/age-engine/scripts/regenerate.sh
-# 当前测试列表 / 历史
-ctest --test-dir apps/age-engine/out -N
-git log --oneline -- apps/age-engine
-```
+---
 
-- 当前读数的原始证据：`generated/indirect_calls.tsv`、`generated/manifest.tsv`、`generated/manual.tsv`、`generated/incompatible.tsv`（`generated/` 为本地输出，不入库；按需用 `scripts/regenerate.sh` 重生成）与归档里的 `s2c-r2-report.md`、`indirect-target-resolution-census.md`。
-- 设计/裁决/复审完整快照：`docs/05-redesign/2026-12-21-lift-body-codegen/`（`decisions.md` 是父级裁决；`reports/` 是各阶段实现/复审）。
-- `.tmp/age-codegen/` 的旧阶段输出、变异备份与分析快照仍是本机 scratch，不是真源。
+## 三、本轮已修复的差异
+
+1. **`kernel32_locale_misc.cpp`**
+   - `decode_multibyte`：`byte == 0u` 原样输出 `0x0000`，不再因 `mapped == 0u` 判非法导致 NUL 终止丢失。
+   - `encode_multibyte`：将 `0x00A5 -> 0x5C` 与 `0x203E -> 0x7E` 映射移入 `code_page == kCodePage932` 分支。
+   - `WideCharToMultiByte`：`use_default` 改为 `default_char_ptr != 0u`，只要传入非空 `lpDefaultChar` 即生效。
+2. **`kernel32_sync_mem.cpp`**
+   - `VirtualAlloc`：显式非页对齐地址返回 `0 + ERROR_INVALID_PARAMETER (87)`；`address == 0 && mode == Commit` 改走 `ReserveCommit`。
+3. **`kernel32.cpp`**
+   - `GetProcAddress`：无效 `hModule` 分支错误码由 `127` 改为 `ERROR_MOD_NOT_FOUND (126)`。
+   - `TlsAlloc` / `TlsFree` / `FlsAlloc` / `FlsFree`：在分配/释放槽位时清零当前线程对应槽位值，避免复用读到旧值。
+4. **`kernel32_thread_slist.cpp`**
+   - `GetThreadTimes`：允许 4 个时间输出指针各自为 `NULL`，仅对非空指针校验并写入。
+5. **`user32_msg_input.cpp`**
+   - `wsprintfA`：`%p` 分支显式清 `alt`，避免 `%#p` 输出 `0X` 前缀。
+   - `GetQueueStatus`：`QS_MOUSEBUTTON` 分支从 `0x0201..0x0203` 扩为 `0x0201..0x0209`（补齐右键/中键消息）。
+6. **`user32_window.cpp`**
+   - `SetWindowPos`：由 `set_region_to_rect` 改为 `add_rect_to_region`，合并而非覆盖原无效区。
+7. **`gdi32.cpp`**
+   - `AddFontMemResourceEx`：先校验 `pFileView`、`cjSize` 及可读范围，再将 `*pNumFonts` 写 `0`。
+8. **`winmm.cpp`**
+   - `mmioRead`（借用句柄分支）：按 `stream.end_read` 夹紧读取长度，改用 `kernel32::read_file_handle_at(stream.borrowed_base_offset + stream.pos)`，移除仅检查可读性的限制。
+
+9. **零散动态导出补齐（8 条，`dynamic_exports.tsv` + `gen_win32_shims.py --write`）**
+   - `user32`：`MessageBoxW`、`GetActiveWindow`、`GetLastActivePopup`、`GetProcessWindowStation`、`GetUserObjectInformationW`。
+   - `oleaut32`：`LoadTypeLib`、`LoadRegTypeLib`。
+   - `advapi32`：`RegCloseKey`。
+
+10. **DirectShow 协议层与 4 个宿主侧 COM 接口同步（`com_interfaces.tsv` / `com_methods.tsv` + `gen_win32_shims.py --write`）**
+    - 新增 `IPin`（18 槽）、`IMemAllocator`（9 槽）、`IMediaSample`（21 槽，含 `IMediaSample2` `+0x4C/+0x50`）、`IReferenceClock`（7 槽）共 55 个方法契约（`com_interfaces=32`、`com_methods=530`、`com_thunks=723`）。
+    - 新增 `src/runtime/win32/dshow/{dshow.h,media_type.cpp,objects.h,objects.cpp}` 并加入 `CMakeLists.txt`，实现非阻塞 `IMemAllocator::GetBuffer`、`IMediaSample2::GetProperties`（`pMediaType=0`）、`IReferenceClock::GetTime` 以及 `AM_MEDIA_TYPE`/`VIDEOINFOHEADER` 构造与释放。
+
+11. **MPG 解码与影片音频渲染模块移植**
+    - 新增 `src/runtime/video/{mpeg1_layer1,movie_decoder}.{h,cpp}` 与 `src/runtime/win32/dshow/{decoder_feed,audio_render}.{h,cpp}`，并在 `CMakeLists.txt` 中链接 `emulator-lift/third_party/pl_mpeg/pl_mpeg_impl.cpp` 与其头文件目录。
+
+---
+
+## 四、整模块缺失（需要后续专项引入）
+
+> 注：**D3D9 CPU 软光栅回退预期不支持**，仅走 GPU 光栅管线。
+
+1. **DirectShow 图管线路由（`dshow::Graph` → `quartz_dshow.cpp`）**
+   - 宿主侧 COM 契约、`HostObjects`、`MovieDecoder`（`pl_mpeg` + `mpeg1_layer1`）、`DecoderFeed`、`AudioRenderer` 均已就绪并编译通过；仅剩将同步版 `dshow::Graph` 接入 `quartz_dshow.cpp`。
+2. **GPU Effect 后端与 `ID3DXEffect` FX 运行时**
+   - `d3dx9_effect.cpp` 仅为无头状态机（不解析 FX 文本、不绑定 `EffectDrawScope`、`Begin` 恒写 `*pPasses=1`）；`d3d9_pipeline.cpp` 缺少 `gpuQueueEffectDraw`、CPU `SnowVS` 与内置 shader（`FadePs20`/`FadePs10`/`SlideBlurPs20`/`ZoomBlurPs20`/`SnowPs10`）。
+   - 同时 `d3d9.cpp` 声明了 `vs_1_0` / `ps_2_0` 但缺 `effectCapsGuard`，存在诱导引擎走入 Effect 路径后静默误画的风险。
+5. **Guest SEH / C++ EH 派发器**
+   - `RaiseException` / `RtlUnwind` 仅打印诊断后 `std::exit(0)`，无 `SehState` 派发与栈展开。
+6. **`AGERC.DLL` 真实 PE 装载与完整导出表**
+   - 目前仅假基址 `0x10000000` + 4 个导出，缺其余 17 个导出及 `id==3` SDL 关闭确认弹窗。
+
+---
+
+## 五、待补齐的小项与次要差异
+
+- **user32**：修正 `SdlHost::{get,set}_cursor_pos` 屏幕坐标偏移、`MessageBoxA` 窗口模式使用 `SDL_ShowMessageBox` 支持 `MB_YESNO`、`CreateWindowExA` 无 `WS_CAPTION` 全屏无边框、`PostQuitMessage` 尾哨兵语义、`MsgWaitForMultipleObjects` 非零有限超时真等句柄。
+- **gdi32**：`FontDesc` 补充 `code_page` 字段与 `GB2312_CHARSET -> FontFace::Std` 路由。
+- **kernel32**：`SetCurrentDirectoryA`/`GetCurrentDirectoryA`/路径 API 统一走 UTF-8/CP932 与进程 cwd；`LCMapStringW` 补齐 `BYTEREV`/`HIRAGANA`/`KATAKANA`/`HALFWIDTH`/`FULLWIDTH`；`GetFileTime`/`SetFileTime` 改为宿主真实时间戳；`DuplicateHandle` 支持伪句柄实体化；`GetLocaleInfoA/W` 补齐 5 个 `LCType`。
+- **d3d9 / d3dx9**：`Reset` 重置渲染/管线状态并同步窗口模式；`GetRenderTargetData`/`UpdateSurface`/`StretchRect`/`ColorFill`/`D3DXLoadSurfaceFromSurface` 补齐 GPU 镜像同步屏障；`IDirect3DStateBlock9::Apply` 按 `D3DSBT_*` 过滤状态子集；`D3DXCreateTextureFromFileInMemory` 补齐 16bpp BMP 与全 0 alpha 32bpp BMP 规则；`GetAdapterDisplayMode` 读取共享显示模式状态。
+- **winmm / version**：确认 `winmm` `mixer*`/`mci*` 返回码口径；`VERSION.dll` 优先读取内存 PE/`AGERC.DLL` 资源并使用 CP932 编码；`cli/main.cpp` 结束后检查并报告 `audio().feederFailed()`。

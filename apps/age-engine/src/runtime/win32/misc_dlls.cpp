@@ -916,6 +916,47 @@ std::uint32_t ordinal_0009(ThreadCtx& thread, std::uint32_t arg0) {
     return 0u;
 }
 
+std::uint32_t LoadTypeLib(ThreadCtx& thread, std::uint32_t szFile,
+                          std::uint32_t pptlib) {
+    constexpr std::uint32_t kEPointer = 0x80004003u;
+    constexpr std::uint32_t kEInvalidArg = 0x80070057u;
+    constexpr std::uint32_t kTypeELibNotRegistered = 0x8002801Du;
+    if (pptlib == 0u) {
+        return kEPointer;
+    }
+    if (thread.process == nullptr ||
+        !thread.process->memory().wr32(pptlib, 0u)) {
+        return kEInvalidArg;
+    }
+    if (szFile == 0u) {
+        return kEInvalidArg;
+    }
+    return kTypeELibNotRegistered;
+}
+
+std::uint32_t LoadRegTypeLib(ThreadCtx& thread, std::uint32_t rguid,
+                             std::uint32_t wVerMajor,
+                             std::uint32_t wVerMinor, std::uint32_t lcid,
+                             std::uint32_t pptlib) {
+    (void)wVerMajor;
+    (void)wVerMinor;
+    (void)lcid;
+    constexpr std::uint32_t kEPointer = 0x80004003u;
+    constexpr std::uint32_t kEInvalidArg = 0x80070057u;
+    constexpr std::uint32_t kTypeELibNotRegistered = 0x8002801Du;
+    if (pptlib == 0u) {
+        return kEPointer;
+    }
+    if (thread.process == nullptr ||
+        !thread.process->memory().wr32(pptlib, 0u)) {
+        return kEInvalidArg;
+    }
+    if (rguid == 0u) {
+        return kEInvalidArg;
+    }
+    return kTypeELibNotRegistered;
+}
+
 }  // namespace oleaut32
 
 namespace shlwapi {

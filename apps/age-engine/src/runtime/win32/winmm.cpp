@@ -711,14 +711,23 @@ std::uint32_t mmioRead(ThreadCtx& thread, std::uint32_t hmmio,
     }
     auto& memory = thread.process->memory();
     if (stream.borrowed_file_handle != 0u) {
-        const std::size_t wanted = static_cast<std::size_t>(cch);
-        if (!guest_range_readable(thread, pch, wanted)) {
+        std::size_t wanted = static_cast<std::size_t>(cch);
+        if (stream.end_read > stream.pos) {
+            wanted = std::min<std::size_t>(wanted,
+                                           stream.end_read - stream.pos);
+        } else if (stream.end_read != 0u) {
+            return 0u;
+        }
+        if (static_cast<std::uint64_t>(pch) + wanted >
+            (std::uint64_t{1} << 32)) {
             return 0u;
         }
         std::vector<std::uint8_t> buf(wanted);
         std::size_t got = 0u;
-        if (!kernel32::read_file_handle(thread, stream.borrowed_file_handle,
-                                        buf.data(), wanted, &got)) {
+        if (!kernel32::read_file_handle_at(
+                thread, stream.borrowed_file_handle,
+                stream.borrowed_base_offset + stream.pos, buf.data(), wanted,
+                &got)) {
             return 0u;
         }
         std::size_t written = 0u;

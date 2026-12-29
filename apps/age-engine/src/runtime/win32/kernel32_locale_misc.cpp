@@ -3066,7 +3066,7 @@ bool decode_multibyte(std::uint32_t code_page, const std::vector<std::uint8_t>& 
             continue;
         }
         const std::uint16_t mapped = single_byte_to_unicode(code_page, byte);
-        if (mapped == 0u) {
+        if (byte != 0u && mapped == 0u) {
             if (strict) {
                 return false;
             }
@@ -3132,18 +3132,20 @@ bool encode_multibyte(std::uint32_t code_page,
         std::uint8_t encoded[2] = {0u, 0u};
         std::size_t encoded_length = 0u;
         bool mapped = false;
-        if (code_point == 0x00A5u) {
-            encoded[0] = 0x5Cu;
-            encoded_length = 1u;
-            mapped = true;
-        } else if (code_point == 0x203Eu) {
-            encoded[0] = 0x7Eu;
-            encoded_length = 1u;
-            mapped = true;
-        } else if (code_point <= 0xFFFFu) {
+        if (code_point <= 0xFFFFu) {
             if (code_page == kCodePage932) {
-                mapped = cp932_from_unicode(code_point, encoded,
-                                            &encoded_length);
+                if (code_point == 0x00A5u) {
+                    encoded[0] = 0x5Cu;
+                    encoded_length = 1u;
+                    mapped = true;
+                } else if (code_point == 0x203Eu) {
+                    encoded[0] = 0x7Eu;
+                    encoded_length = 1u;
+                    mapped = true;
+                } else {
+                    mapped = cp932_from_unicode(code_point, encoded,
+                                                &encoded_length);
+                }
             } else {
                 std::uint8_t byte = 0u;
                 if (single_byte_from_unicode(code_page,
@@ -3432,8 +3434,8 @@ std::uint32_t WideCharToMultiByte(ThreadCtx& thread, std::uint32_t arg0,
     }
 
     std::uint8_t default_byte = '?';
-    const bool use_default = (flags & kWcDefaultChar) != 0u;
-    if (use_default && default_char_ptr != 0u) {
+    const bool use_default = default_char_ptr != 0u;
+    if (use_default) {
         const auto value = thread.process->memory().rd8(default_char_ptr);
         if (value.has_value()) {
             default_byte = *value;

@@ -481,3 +481,58 @@ IDirectDrawSurface3	0x68	ReleaseDC	1	u32	ddraw::com_IDirectDrawSurface3_ReleaseD
 IDirectDrawSurface3	0x74	SetColorKey	2	u32	ddraw::com_IDirectDrawSurface3_SetColorKey	records DDCKEY_SRCBLT/DESTBLT low..high
 IDirectDrawSurface3	0x80	Unlock	1	u32	ddraw::com_IDirectDrawSurface3_Unlock	validates lpSurface against the active lock level; not locked -> DDERR_NOTLOCKED
 ID3DXMesh	0x0C	DrawSubset	1	u32	d3dx9_43::com_ID3DXMesh_DrawSubset	sets FVF/stream/indices then draws each matching D3DXATTRIBUTERANGE via the d3d9 pipeline; absent attribId draws nothing and returns S_OK
+IPin	0x00	QueryInterface	2	u32	dshow::com_IPin_QueryInterface	accepts IID_IUnknown and IID_IPin
+IPin	0x04	AddRef	0	u32	dshow::com_IPin_AddRef	IUnknown AddRef
+IPin	0x08	Release	0	u32	dshow::com_IPin_Release	IUnknown Release
+IPin	0x0C	Connect	2	u32	dshow::com_not_impl_2	not implemented; E_NOTIMPL
+IPin	0x10	ReceiveConnection	2	u32	dshow::com_IPin_ReceiveConnection	host output pin returns VFW_E_ALREADY_CONNECTED
+IPin	0x14	Disconnect	0	u32	dshow::com_not_impl_0	not implemented; E_NOTIMPL
+IPin	0x18	ConnectedTo	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x1C	ConnectionMediaType	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x20	QueryPinInfo	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x24	QueryDirection	1	u32	dshow::com_IPin_QueryDirection	writes PINDIR_OUTPUT (1); S_OK
+IPin	0x28	QueryId	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x2C	QueryAccept	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x30	EnumMediaTypes	1	u32	dshow::com_not_impl_1	not implemented; E_NOTIMPL
+IPin	0x34	QueryInternalConnections	2	u32	dshow::com_not_impl_2	not implemented; E_NOTIMPL
+IPin	0x38	EndOfStream	0	u32	dshow::com_not_impl_0	not implemented; E_NOTIMPL
+IPin	0x3C	BeginFlush	0	u32	dshow::com_not_impl_0	not implemented; E_NOTIMPL
+IPin	0x40	EndFlush	0	u32	dshow::com_not_impl_0	not implemented; E_NOTIMPL
+IPin	0x44	NewSegment	3	u32	dshow::com_not_impl_3	not implemented; E_NOTIMPL
+IMemAllocator	0x00	QueryInterface	2	u32	dshow::com_IMemAllocator_QueryInterface	accepts IID_IUnknown and IID_IMemAllocator
+IMemAllocator	0x04	AddRef	0	u32	dshow::com_IMemAllocator_AddRef	IUnknown AddRef
+IMemAllocator	0x08	Release	0	u32	dshow::com_IMemAllocator_Release	IUnknown Release
+IMemAllocator	0x0C	SetProperties	2	u32	dshow::com_IMemAllocator_SetProperties	records cbBuffer/cbAlign and reports cBuffers=1
+IMemAllocator	0x10	GetProperties	1	u32	dshow::com_IMemAllocator_GetProperties	writes ALLOCATOR_PROPERTIES for single host buffer
+IMemAllocator	0x14	Commit	0	u32	dshow::com_IMemAllocator_Commit	marks allocator committed; S_OK
+IMemAllocator	0x18	Decommit	0	u32	dshow::com_IMemAllocator_Decommit	marks allocator decommitted and clears busy
+IMemAllocator	0x1C	GetBuffer	4	u32	dshow::com_IMemAllocator_GetBuffer	non-blocking single-buffer checkout; busy returns VFW_E_NOT_COMMITTED
+IMemAllocator	0x20	ReleaseBuffer	1	u32	dshow::com_IMemAllocator_ReleaseBuffer	clears busy flag without releasing caller ref
+IMediaSample	0x00	QueryInterface	2	u32	dshow::com_IMediaSample_QueryInterface	accepts IID_IUnknown, IID_IMediaSample, and IID_IMediaSample2
+IMediaSample	0x04	AddRef	0	u32	dshow::com_IMediaSample_AddRef	IUnknown AddRef
+IMediaSample	0x08	Release	0	u32	dshow::com_IMediaSample_Release	IUnknown Release
+IMediaSample	0x0C	GetPointer	1	u32	dshow::com_IMediaSample_GetPointer	writes guest pixel buffer EA
+IMediaSample	0x10	GetSize	0	u32	dshow::com_IMediaSample_GetSize	returns buffer size in bytes
+IMediaSample	0x14	GetTime	2	u32	dshow::com_IMediaSample_GetTime	writes start/end timestamps or S_FALSE
+IMediaSample	0x18	SetTime	2	u32	dshow::com_IMediaSample_SetTime	stores start/end timestamps
+IMediaSample	0x1C	IsSyncPoint	0	u32	dshow::com_IMediaSample_IsSyncPoint	S_OK if sync flag set else S_FALSE
+IMediaSample	0x20	SetSyncPoint	1	u32	dshow::com_IMediaSample_SetSyncPoint	updates sync flag
+IMediaSample	0x24	IsPreroll	0	u32	dshow::com_IMediaSample_IsPreroll	S_OK if preroll flag set else S_FALSE
+IMediaSample	0x28	SetPreroll	1	u32	dshow::com_IMediaSample_SetPreroll	updates preroll flag
+IMediaSample	0x2C	GetActualDataLength	0	u32	dshow::com_IMediaSample_GetActualDataLength	returns actual payload byte count
+IMediaSample	0x30	SetActualDataLength	1	u32	dshow::com_IMediaSample_SetActualDataLength	stores actual payload byte count
+IMediaSample	0x34	GetMediaTime	2	u32	dshow::com_IMediaSample_GetMediaTime	writes media start/end timestamps or S_FALSE
+IMediaSample	0x38	SetMediaTime	2	u32	dshow::com_IMediaSample_SetMediaTime	stores media start/end timestamps
+IMediaSample	0x3C	IsDiscontinuity	0	u32	dshow::com_IMediaSample_IsDiscontinuity	S_OK if discontinuity flag set else S_FALSE
+IMediaSample	0x40	SetDiscontinuity	1	u32	dshow::com_IMediaSample_SetDiscontinuity	updates discontinuity flag
+IMediaSample	0x44	GetMediaType	1	u32	dshow::com_IMediaSample_GetMediaType	returns stored AM_MEDIA_TYPE* or S_FALSE
+IMediaSample	0x48	SetMediaType	1	u32	dshow::com_IMediaSample_SetMediaType	stores AM_MEDIA_TYPE*
+IMediaSample	0x4C	GetProperties	2	u32	dshow::com_IMediaSample_GetProperties	IMediaSample2::GetProperties writes 0x30 bytes with pMediaType=0
+IMediaSample	0x50	SetProperties	2	u32	dshow::com_IMediaSample_SetProperties	IMediaSample2::SetProperties no-op S_OK
+IReferenceClock	0x00	QueryInterface	2	u32	dshow::com_IReferenceClock_QueryInterface	accepts IID_IUnknown and IID_IReferenceClock
+IReferenceClock	0x04	AddRef	0	u32	dshow::com_IReferenceClock_AddRef	IUnknown AddRef
+IReferenceClock	0x08	Release	0	u32	dshow::com_IReferenceClock_Release	IUnknown Release
+IReferenceClock	0x0C	GetTime	1	u32	dshow::com_IReferenceClock_GetTime	writes steady_clock ms * 10000 in 100ns units
+IReferenceClock	0x10	AdviseTime	6	u32	dshow::com_IReferenceClock_AdviseTime	immediate S_OK
+IReferenceClock	0x14	AdvisePeriodic	6	u32	dshow::com_IReferenceClock_AdvisePeriodic	E_NOTIMPL
+IReferenceClock	0x18	Unadvise	1	u32	dshow::com_IReferenceClock_Unadvise	S_OK

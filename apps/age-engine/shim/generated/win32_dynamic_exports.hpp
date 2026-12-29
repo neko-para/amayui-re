@@ -15,6 +15,12 @@
 
 // ---- semantic declarations for dynamic-only exports ----
 
+namespace age::runtime::win32::advapi32 {
+
+std::uint32_t RegCloseKey(ThreadCtx& thread, std::uint32_t arg0);
+
+}  // namespace age::runtime::win32::advapi32
+
 namespace age::runtime::win32::agerc {
 
 std::uint32_t GetInstance(ThreadCtx& thread);
@@ -45,16 +51,34 @@ std::uint32_t FlsSetValue(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
 
 }  // namespace age::runtime::win32::kernel32
 
+namespace age::runtime::win32::oleaut32 {
+
+std::uint32_t LoadRegTypeLib(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t LoadTypeLib(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1);
+
+}  // namespace age::runtime::win32::oleaut32
+
 namespace age::runtime::win32::shell32 {
 
 std::uint32_t SHGetFolderPathA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 
 }  // namespace age::runtime::win32::shell32
 
+namespace age::runtime::win32::user32 {
+
+std::uint32_t GetActiveWindow(ThreadCtx& thread);
+std::uint32_t GetLastActivePopup(ThreadCtx& thread, std::uint32_t arg0);
+std::uint32_t GetProcessWindowStation(ThreadCtx& thread);
+std::uint32_t GetUserObjectInformationW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t MessageBoxW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+
+}  // namespace age::runtime::win32::user32
+
 // ---- flat boundary wrappers (Fn = ret(uint32_t x arity)) ----
 
 namespace age::generated::rt {
 
+std::uint32_t dyn_shim_RegCloseKey(std::uint32_t arg0);
 std::uint32_t dyn_shim__GetInstance_0();
 std::uint32_t dyn_shim__OperateMenu_16(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t dyn_shim__SetNameLenMax_20(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
@@ -68,7 +92,14 @@ std::uint32_t dyn_shim_FlsFree(std::uint32_t arg0);
 std::uint32_t dyn_shim_FlsGetValue(std::uint32_t arg0);
 std::uint32_t dyn_shim_FlsSetValue(std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t dyn_shim_LoadRegTypeLib(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t dyn_shim_LoadTypeLib(std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t dyn_shim_GetActiveWindow();
+std::uint32_t dyn_shim_GetLastActivePopup(std::uint32_t arg0);
+std::uint32_t dyn_shim_GetProcessWindowStation();
+std::uint32_t dyn_shim_GetUserObjectInformationW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+std::uint32_t dyn_shim_MessageBoxW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 
 }  // namespace age::generated::rt
 

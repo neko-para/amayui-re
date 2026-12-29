@@ -985,13 +985,18 @@ std::uint32_t VirtualAlloc(ThreadCtx& thread, std::uint32_t arg0,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    if (address != 0u && (address & 0xFFFu) != 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
     const bool commit = (allocation_type & kMemCommit) != 0u;
     const bool reserve = (allocation_type & kMemReserve) != 0u;
     MemoryArena::AllocMode mode = MemoryArena::AllocMode::ReserveCommit;
     if (commit && reserve) {
         mode = MemoryArena::AllocMode::ReserveCommit;
     } else if (commit) {
-        mode = MemoryArena::AllocMode::Commit;
+        mode = (address == 0u) ? MemoryArena::AllocMode::ReserveCommit
+                               : MemoryArena::AllocMode::Commit;
     } else {
         mode = MemoryArena::AllocMode::Reserve;
     }

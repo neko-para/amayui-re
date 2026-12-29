@@ -3731,6 +3731,132 @@ std::uint32_t com_method_IMediaPosition_put_StopTime(std::uint32_t self, std::ui
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
+std::uint32_t com_method_IMediaSample_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_GetActualDataLength(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetActualDataLength"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetActualDataLength(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_GetMediaTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetMediaTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetMediaTime(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_GetMediaType(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetMediaType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetMediaType(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_GetPointer(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetPointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetPointer(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_GetProperties(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetProperties"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetProperties(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_GetSize(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetSize(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_GetTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!GetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_GetTime(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_IsDiscontinuity(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!IsDiscontinuity"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_IsDiscontinuity(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_IsPreroll(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!IsPreroll"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_IsPreroll(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_IsSyncPoint(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!IsSyncPoint"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_IsSyncPoint(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMediaSample_SetActualDataLength(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetActualDataLength"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetActualDataLength(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_SetDiscontinuity(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetDiscontinuity"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetDiscontinuity(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_SetMediaTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetMediaTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetMediaTime(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_SetMediaType(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetMediaType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetMediaType(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_SetPreroll(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetPreroll"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetPreroll(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_SetProperties(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetProperties"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetProperties(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMediaSample_SetSyncPoint(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetSyncPoint"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetSyncPoint(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMediaSample_SetTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSample!SetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMediaSample_SetTime(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
 std::uint32_t com_method_IMediaSeeking_AddRef(std::uint32_t self) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!AddRef"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
@@ -3851,6 +3977,60 @@ std::uint32_t com_method_IMediaSeeking_SetTimeFormat(std::uint32_t self, std::ui
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
+std::uint32_t com_method_IMemAllocator_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMemAllocator_Commit(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!Commit"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_Commit(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMemAllocator_Decommit(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!Decommit"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_Decommit(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMemAllocator_GetBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!GetBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_GetBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
+}
+
+std::uint32_t com_method_IMemAllocator_GetProperties(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!GetProperties"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_GetProperties(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMemAllocator_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IMemAllocator_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IMemAllocator_ReleaseBuffer(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!ReleaseBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_ReleaseBuffer(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IMemAllocator_SetProperties(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMemAllocator!SetProperties"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IMemAllocator_SetProperties(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
 std::uint32_t com_method_IMultiMediaStream_AddRef(std::uint32_t self) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!AddRef"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
@@ -3921,6 +4101,156 @@ std::uint32_t com_method_IMultiMediaStream_SetState(std::uint32_t self, std::uin
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!SetState"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IPin_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IPin_BeginFlush(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!BeginFlush"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IPin_Connect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!Connect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IPin_ConnectedTo(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!ConnectedTo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_ConnectionMediaType(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!ConnectionMediaType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_Disconnect(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!Disconnect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IPin_EndFlush(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!EndFlush"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IPin_EndOfStream(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!EndOfStream"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_0(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IPin_EnumMediaTypes(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!EnumMediaTypes"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_NewSegment(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!NewSegment"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_IPin_QueryAccept(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryAccept"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_QueryDirection(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryDirection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IPin_QueryDirection(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_QueryId(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryId"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IPin_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IPin_QueryInternalConnections(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryInternalConnections"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_2(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IPin_QueryPinInfo(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!QueryPinInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_not_impl_1(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IPin_ReceiveConnection(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!ReceiveConnection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IPin_ReceiveConnection(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IPin_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IPin!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IPin_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IReferenceClock_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IReferenceClock_AdvisePeriodic(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!AdvisePeriodic"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_AdvisePeriodic(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
+}
+
+std::uint32_t com_method_IReferenceClock_AdviseTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!AdviseTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_AdviseTime(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
+}
+
+std::uint32_t com_method_IReferenceClock_GetTime(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!GetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_GetTime(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_IReferenceClock_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_IReferenceClock_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_IReferenceClock_Unadvise(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IReferenceClock!Unadvise"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
+    return ::age::runtime::win32::dshow::com_IReferenceClock_Unadvise(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IUnknown_AddRef(std::uint32_t self) {
@@ -4811,6 +5141,27 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IMediaPosition", "put_PrerollTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_PrerollTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMediaPosition", "put_Rate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_Rate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMediaPosition", "put_StopTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaPosition_put_StopTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "GetActualDataLength", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetActualDataLength), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "GetMediaTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetMediaTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "GetMediaType", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetMediaType), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "GetPointer", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetPointer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "GetProperties", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetProperties), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "GetSize", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetSize), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "GetTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_GetTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "IsDiscontinuity", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_IsDiscontinuity), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "IsPreroll", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_IsPreroll), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "IsSyncPoint", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_IsSyncPoint), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMediaSample", "SetActualDataLength", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetActualDataLength), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetDiscontinuity", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetDiscontinuity), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetMediaTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetMediaTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetMediaType", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetMediaType), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetPreroll", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetPreroll), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetProperties", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetProperties), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetSyncPoint", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetSyncPoint), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMediaSample", "SetTime", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSample_SetTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMediaSeeking", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IMediaSeeking", "CheckCapabilities", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_CheckCapabilities), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"IMediaSeeking", "ConvertTimeFormat", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_ConvertTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
@@ -4831,6 +5182,15 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IMediaSeeking", "SetPositions", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetPositions), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMediaSeeking", "SetRate", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetRate), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMediaSeeking", "SetTimeFormat", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMediaSeeking_SetTimeFormat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMemAllocator", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMemAllocator", "Commit", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_Commit), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMemAllocator", "Decommit", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_Decommit), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMemAllocator", "GetBuffer", 5u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_GetBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMemAllocator", "GetProperties", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_GetProperties), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMemAllocator", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IMemAllocator", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IMemAllocator", "ReleaseBuffer", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_ReleaseBuffer), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IMemAllocator", "SetProperties", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMemAllocator_SetProperties), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMultiMediaStream", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IMultiMediaStream", "EnumMediaStreams", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_EnumMediaStreams), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMultiMediaStream", "GetDuration", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_GetDuration), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
@@ -4843,6 +5203,31 @@ const DynamicShimEntry kComShimEntries[] = {
     {"IMultiMediaStream", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IMultiMediaStream", "Seek", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_Seek), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IMultiMediaStream", "SetState", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IMultiMediaStream_SetState), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IPin", "BeginFlush", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_BeginFlush), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IPin", "Connect", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_Connect), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IPin", "ConnectedTo", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_ConnectedTo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "ConnectionMediaType", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_ConnectionMediaType), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "Disconnect", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_Disconnect), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IPin", "EndFlush", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_EndFlush), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IPin", "EndOfStream", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_EndOfStream), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IPin", "EnumMediaTypes", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_EnumMediaTypes), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "NewSegment", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_NewSegment), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryAccept", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryAccept), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryDirection", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryDirection), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryId", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryId), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryInternalConnections", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryInternalConnections), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IPin", "QueryPinInfo", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_QueryPinInfo), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IPin", "ReceiveConnection", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_ReceiveConnection), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IPin", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IPin_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IReferenceClock", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IReferenceClock", "AdvisePeriodic", 7u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_AdvisePeriodic), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IReferenceClock", "AdviseTime", 7u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_AdviseTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IReferenceClock", "GetTime", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_GetTime), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"IReferenceClock", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"IReferenceClock", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"IReferenceClock", "Unadvise", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IReferenceClock_Unadvise), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"IUnknown", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
     {"IUnknown", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_IUnknown_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
@@ -5558,97 +5943,164 @@ const ::age::runtime::ComVtableSlot kComVtable_IMediaPosition[] = {
     {0x44u, 0x7E9023A0u},
 };
 
-const ::age::runtime::ComVtableSlot kComVtable_IMediaSeeking[] = {
-    {0x00u, 0x7E902590u},
+const ::age::runtime::ComVtableSlot kComVtable_IMediaSample[] = {
+    {0x00u, 0x7E902560u},
     {0x04u, 0x7E9024B0u},
-    {0x08u, 0x7E9025B0u},
+    {0x08u, 0x7E902570u},
     {0x0Cu, 0x7E9024F0u},
-    {0x10u, 0x7E9024C0u},
-    {0x14u, 0x7E902570u},
-    {0x18u, 0x7E9025A0u},
-    {0x1Cu, 0x7E902560u},
-    {0x20u, 0x7E902580u},
-    {0x24u, 0x7E9025E0u},
-    {0x28u, 0x7E902510u},
-    {0x2Cu, 0x7E902550u},
-    {0x30u, 0x7E902500u},
+    {0x10u, 0x7E902510u},
+    {0x14u, 0x7E902520u},
+    {0x18u, 0x7E9025F0u},
+    {0x1Cu, 0x7E902550u},
+    {0x20u, 0x7E9025E0u},
+    {0x24u, 0x7E902540u},
+    {0x28u, 0x7E9025C0u},
+    {0x2Cu, 0x7E9024C0u},
+    {0x30u, 0x7E902580u},
     {0x34u, 0x7E9024D0u},
-    {0x38u, 0x7E9025C0u},
-    {0x3Cu, 0x7E902520u},
-    {0x40u, 0x7E9024E0u},
-    {0x44u, 0x7E9025D0u},
-    {0x48u, 0x7E902540u},
-    {0x4Cu, 0x7E902530u},
+    {0x38u, 0x7E9025A0u},
+    {0x3Cu, 0x7E902530u},
+    {0x40u, 0x7E902590u},
+    {0x44u, 0x7E9024E0u},
+    {0x48u, 0x7E9025B0u},
+    {0x4Cu, 0x7E902500u},
+    {0x50u, 0x7E9025D0u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMediaSeeking[] = {
+    {0x00u, 0x7E9026E0u},
+    {0x04u, 0x7E902600u},
+    {0x08u, 0x7E902700u},
+    {0x0Cu, 0x7E902640u},
+    {0x10u, 0x7E902610u},
+    {0x14u, 0x7E9026C0u},
+    {0x18u, 0x7E9026F0u},
+    {0x1Cu, 0x7E9026B0u},
+    {0x20u, 0x7E9026D0u},
+    {0x24u, 0x7E902730u},
+    {0x28u, 0x7E902660u},
+    {0x2Cu, 0x7E9026A0u},
+    {0x30u, 0x7E902650u},
+    {0x34u, 0x7E902620u},
+    {0x38u, 0x7E902710u},
+    {0x3Cu, 0x7E902670u},
+    {0x40u, 0x7E902630u},
+    {0x44u, 0x7E902720u},
+    {0x48u, 0x7E902690u},
+    {0x4Cu, 0x7E902680u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IMemAllocator[] = {
+    {0x00u, 0x7E902790u},
+    {0x04u, 0x7E902740u},
+    {0x08u, 0x7E9027A0u},
+    {0x0Cu, 0x7E9027C0u},
+    {0x10u, 0x7E902780u},
+    {0x14u, 0x7E902750u},
+    {0x18u, 0x7E902760u},
+    {0x1Cu, 0x7E902770u},
+    {0x20u, 0x7E9027B0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IMultiMediaStream[] = {
-    {0x00u, 0x7E902670u},
-    {0x04u, 0x7E9025F0u},
-    {0x08u, 0x7E902680u},
-    {0x0Cu, 0x7E902630u},
-    {0x10u, 0x7E902640u},
-    {0x14u, 0x7E902600u},
-    {0x18u, 0x7E902650u},
-    {0x1Cu, 0x7E9026A0u},
-    {0x20u, 0x7E902660u},
-    {0x24u, 0x7E902610u},
-    {0x28u, 0x7E902690u},
-    {0x2Cu, 0x7E902620u},
+    {0x00u, 0x7E902850u},
+    {0x04u, 0x7E9027D0u},
+    {0x08u, 0x7E902860u},
+    {0x0Cu, 0x7E902810u},
+    {0x10u, 0x7E902820u},
+    {0x14u, 0x7E9027E0u},
+    {0x18u, 0x7E902830u},
+    {0x1Cu, 0x7E902880u},
+    {0x20u, 0x7E902840u},
+    {0x24u, 0x7E9027F0u},
+    {0x28u, 0x7E902870u},
+    {0x2Cu, 0x7E902800u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IPin[] = {
+    {0x00u, 0x7E902960u},
+    {0x04u, 0x7E902890u},
+    {0x08u, 0x7E9029A0u},
+    {0x0Cu, 0x7E9028B0u},
+    {0x10u, 0x7E902990u},
+    {0x14u, 0x7E9028E0u},
+    {0x18u, 0x7E9028C0u},
+    {0x1Cu, 0x7E9028D0u},
+    {0x20u, 0x7E902980u},
+    {0x24u, 0x7E902940u},
+    {0x28u, 0x7E902950u},
+    {0x2Cu, 0x7E902930u},
+    {0x30u, 0x7E902910u},
+    {0x34u, 0x7E902970u},
+    {0x38u, 0x7E902900u},
+    {0x3Cu, 0x7E9028A0u},
+    {0x40u, 0x7E9028F0u},
+    {0x44u, 0x7E902920u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_IReferenceClock[] = {
+    {0x00u, 0x7E9029F0u},
+    {0x04u, 0x7E9029B0u},
+    {0x08u, 0x7E902A00u},
+    {0x0Cu, 0x7E9029E0u},
+    {0x10u, 0x7E9029D0u},
+    {0x14u, 0x7E9029C0u},
+    {0x18u, 0x7E902A10u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
-    {0x00u, 0x7E9026C0u},
-    {0x04u, 0x7E9026B0u},
-    {0x08u, 0x7E9026D0u},
+    {0x00u, 0x7E902A30u},
+    {0x04u, 0x7E902A20u},
+    {0x08u, 0x7E902A40u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IVideoWindow[] = {
-    {0x00u, 0x7E9027A0u},
-    {0x04u, 0x7E9026E0u},
-    {0x08u, 0x7E9027B0u},
-    {0x0Cu, 0x7E902740u},
-    {0x10u, 0x7E902730u},
-    {0x14u, 0x7E9026F0u},
-    {0x18u, 0x7E902770u},
-    {0x1Cu, 0x7E902900u},
-    {0x20u, 0x7E902810u},
-    {0x24u, 0x7E9029A0u},
-    {0x28u, 0x7E9028B0u},
-    {0x2Cu, 0x7E9029B0u},
-    {0x30u, 0x7E9028C0u},
-    {0x34u, 0x7E9028D0u},
-    {0x38u, 0x7E9027E0u},
-    {0x3Cu, 0x7E902990u},
-    {0x40u, 0x7E9028A0u},
-    {0x44u, 0x7E9028E0u},
-    {0x48u, 0x7E9027F0u},
-    {0x4Cu, 0x7E902970u},
-    {0x50u, 0x7E902880u},
-    {0x54u, 0x7E902930u},
-    {0x58u, 0x7E902840u},
-    {0x5Cu, 0x7E902980u},
-    {0x60u, 0x7E902890u},
-    {0x64u, 0x7E902960u},
-    {0x68u, 0x7E902870u},
-    {0x6Cu, 0x7E902920u},
-    {0x70u, 0x7E902830u},
-    {0x74u, 0x7E902950u},
-    {0x78u, 0x7E902860u},
-    {0x7Cu, 0x7E902940u},
-    {0x80u, 0x7E902850u},
-    {0x84u, 0x7E902800u},
-    {0x88u, 0x7E9028F0u},
-    {0x8Cu, 0x7E902820u},
-    {0x90u, 0x7E902910u},
-    {0x94u, 0x7E9027C0u},
-    {0x98u, 0x7E902790u},
-    {0x9Cu, 0x7E9027D0u},
-    {0xA0u, 0x7E902750u},
-    {0xA4u, 0x7E902710u},
-    {0xA8u, 0x7E902700u},
-    {0xACu, 0x7E902720u},
-    {0xB0u, 0x7E902760u},
-    {0xB4u, 0x7E902780u},
+    {0x00u, 0x7E902B10u},
+    {0x04u, 0x7E902A50u},
+    {0x08u, 0x7E902B20u},
+    {0x0Cu, 0x7E902AB0u},
+    {0x10u, 0x7E902AA0u},
+    {0x14u, 0x7E902A60u},
+    {0x18u, 0x7E902AE0u},
+    {0x1Cu, 0x7E902C70u},
+    {0x20u, 0x7E902B80u},
+    {0x24u, 0x7E902D10u},
+    {0x28u, 0x7E902C20u},
+    {0x2Cu, 0x7E902D20u},
+    {0x30u, 0x7E902C30u},
+    {0x34u, 0x7E902C40u},
+    {0x38u, 0x7E902B50u},
+    {0x3Cu, 0x7E902D00u},
+    {0x40u, 0x7E902C10u},
+    {0x44u, 0x7E902C50u},
+    {0x48u, 0x7E902B60u},
+    {0x4Cu, 0x7E902CE0u},
+    {0x50u, 0x7E902BF0u},
+    {0x54u, 0x7E902CA0u},
+    {0x58u, 0x7E902BB0u},
+    {0x5Cu, 0x7E902CF0u},
+    {0x60u, 0x7E902C00u},
+    {0x64u, 0x7E902CD0u},
+    {0x68u, 0x7E902BE0u},
+    {0x6Cu, 0x7E902C90u},
+    {0x70u, 0x7E902BA0u},
+    {0x74u, 0x7E902CC0u},
+    {0x78u, 0x7E902BD0u},
+    {0x7Cu, 0x7E902CB0u},
+    {0x80u, 0x7E902BC0u},
+    {0x84u, 0x7E902B70u},
+    {0x88u, 0x7E902C60u},
+    {0x8Cu, 0x7E902B90u},
+    {0x90u, 0x7E902C80u},
+    {0x94u, 0x7E902B30u},
+    {0x98u, 0x7E902B00u},
+    {0x9Cu, 0x7E902B40u},
+    {0xA0u, 0x7E902AC0u},
+    {0xA4u, 0x7E902A80u},
+    {0xA8u, 0x7E902A70u},
+    {0xACu, 0x7E902A90u},
+    {0xB0u, 0x7E902AD0u},
+    {0xB4u, 0x7E902AF0u},
 };
 
 const ::age::runtime::ComVtableSpec kComVtableSpec_IAMMultiMediaStream = {"IAMMultiMediaStream", kComVtable_IAMMultiMediaStream, 19u};
@@ -5675,8 +6127,12 @@ const ::age::runtime::ComVtableSpec kComVtableSpec_IGraphBuilder = {"IGraphBuild
 const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaControl = {"IMediaControl", kComVtable_IMediaControl, 15u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaEvent = {"IMediaEvent", kComVtable_IMediaEvent, 16u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaPosition = {"IMediaPosition", kComVtable_IMediaPosition, 18u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaSample = {"IMediaSample", kComVtable_IMediaSample, 21u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IMediaSeeking = {"IMediaSeeking", kComVtable_IMediaSeeking, 20u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IMemAllocator = {"IMemAllocator", kComVtable_IMemAllocator, 9u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IMultiMediaStream = {"IMultiMediaStream", kComVtable_IMultiMediaStream, 12u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IPin = {"IPin", kComVtable_IPin, 18u};
+const ::age::runtime::ComVtableSpec kComVtableSpec_IReferenceClock = {"IReferenceClock", kComVtable_IReferenceClock, 7u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IUnknown = {"IUnknown", kComVtable_IUnknown, 3u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IVideoWindow = {"IVideoWindow", kComVtable_IVideoWindow, 46u};
 
@@ -5707,8 +6163,12 @@ const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept
         &kComVtableSpec_IMediaControl,
         &kComVtableSpec_IMediaEvent,
         &kComVtableSpec_IMediaPosition,
+        &kComVtableSpec_IMediaSample,
         &kComVtableSpec_IMediaSeeking,
+        &kComVtableSpec_IMemAllocator,
         &kComVtableSpec_IMultiMediaStream,
+        &kComVtableSpec_IPin,
+        &kComVtableSpec_IReferenceClock,
         &kComVtableSpec_IUnknown,
         &kComVtableSpec_IVideoWindow,
     };

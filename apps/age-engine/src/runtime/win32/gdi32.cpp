@@ -1981,11 +1981,11 @@ std::uint32_t AddFontMemResourceEx(ThreadCtx& thread, std::uint32_t arg0,
     if (thread.process == nullptr) {
         return 0u;
     }
-    if (!write_guest_u32(thread, arg3, 0u)) {
-        return 0u;
-    }
     if (arg0 == 0u || arg1 == 0u ||
         !guest_range_readable(thread, arg0, arg1)) {
+        return 0u;
+    }
+    if (!write_guest_u32(thread, arg3, 0u)) {
         return 0u;
     }
     std::vector<std::uint8_t> bytes;

@@ -131,4 +131,10 @@ std::uint32_t RegCreateKeyExA(ThreadCtx& thread, std::uint32_t hKey,
     return kErrorSuccess;
 }
 
+std::uint32_t RegCloseKey(ThreadCtx& thread, std::uint32_t hKey) {
+    (void)thread;
+    (void)hKey;
+    return kErrorSuccess;
+}
+
 }  // namespace age::runtime::win32::advapi32

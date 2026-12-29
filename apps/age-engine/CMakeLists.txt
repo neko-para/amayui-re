@@ -385,6 +385,13 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/misc_dlls.cpp
     src/runtime/win32/ole32.cpp
     src/runtime/win32/quartz_dshow.cpp
+    src/runtime/win32/dshow/media_type.cpp
+    src/runtime/win32/dshow/objects.cpp
+    src/runtime/win32/dshow/decoder_feed.cpp
+    src/runtime/win32/dshow/audio_render.cpp
+    src/runtime/video/mpeg1_layer1.cpp
+    src/runtime/video/movie_decoder.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/third_party/pl_mpeg/pl_mpeg_impl.cpp
     src/runtime/win32/media_foundation.cpp
     src/runtime/win32/winmm.cpp
     src/runtime/win32/ddraw.cpp
@@ -412,6 +419,9 @@ add_library(age_engine_win32_shims STATIC
 target_include_directories(age_engine_win32_shims PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
+)
+target_include_directories(age_engine_win32_shims PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/third_party/pl_mpeg"
 )
 target_link_libraries(age_engine_win32_shims PUBLIC age_engine_runtime)
 target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG ZLIB::ZLIB SDL3::SDL3)

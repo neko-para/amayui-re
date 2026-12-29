@@ -616,7 +616,7 @@ std::uint32_t GetProcAddress(ThreadCtx& thread, std::uint32_t hModule,
                              std::uint32_t lpProcName) {
     const std::string key = module_key_for_handle(thread, hModule);
     if (key.empty()) {
-        thread.last_error = kErrorProcNotFound;
+        thread.last_error = kErrorModNotFound;
         return 0u;
     }
     // AGERC.DLL is only addressable after the guest has loaded it (and not
@@ -668,6 +668,9 @@ std::uint32_t TlsAlloc(ThreadCtx& thread) {
         thread.last_error = kErrorNotEnoughMemory;
         return kTlsOutOfIndexes;
     }
+    if (index < thread.tls_values.size()) {
+        thread.tls_values[index] = 0u;
+    }
     return index;
 }
 
@@ -702,6 +705,9 @@ std::uint32_t TlsFree(ThreadCtx& thread, std::uint32_t dwTlsIndex) {
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    if (dwTlsIndex < thread.tls_values.size()) {
+        thread.tls_values[dwTlsIndex] = 0u;
+    }
     return 1u;
 }
 
@@ -715,6 +721,9 @@ std::uint32_t FlsAlloc(ThreadCtx& thread, std::uint32_t callback) {
     if (index == kTlsOutOfIndexes) {
         thread.last_error = kErrorNotEnoughMemory;
         return kTlsOutOfIndexes;
+    }
+    if (index < thread.fls_values.size()) {
+        thread.fls_values[index] = 0u;
     }
     return index;
 }
@@ -749,6 +758,9 @@ std::uint32_t FlsFree(ThreadCtx& thread, std::uint32_t dwFlsIndex) {
     if (!thread.process->fls_free(dwFlsIndex)) {
         thread.last_error = kErrorInvalidParameter;
         return 0u;
+    }
+    if (dwFlsIndex < thread.fls_values.size()) {
+        thread.fls_values[dwFlsIndex] = 0u;
     }
     return 1u;
 }

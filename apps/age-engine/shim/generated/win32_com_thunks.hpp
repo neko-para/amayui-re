@@ -235,6 +235,57 @@ std::uint32_t com_Release(ThreadCtx& thread, std::uint32_t self);
 
 }  // namespace age::runtime::win32::ddraw
 
+namespace age::runtime::win32::dshow {
+
+std::uint32_t com_IMediaSample_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_GetActualDataLength(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_GetMediaTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_GetMediaType(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_GetPointer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_GetProperties(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_GetSize(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_GetTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_IsDiscontinuity(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_IsPreroll(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_IsSyncPoint(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_Release(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMediaSample_SetActualDataLength(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_SetDiscontinuity(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_SetMediaTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_SetMediaType(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_SetPreroll(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_SetProperties(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaSample_SetSyncPoint(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaSample_SetTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMemAllocator_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMemAllocator_Commit(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMemAllocator_Decommit(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMemAllocator_GetBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
+std::uint32_t com_IMemAllocator_GetProperties(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMemAllocator_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMemAllocator_Release(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IMemAllocator_ReleaseBuffer(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMemAllocator_SetProperties(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IPin_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IPin_QueryDirection(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IPin_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IPin_ReceiveConnection(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IPin_Release(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IReferenceClock_AddRef(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IReferenceClock_AdvisePeriodic(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
+std::uint32_t com_IReferenceClock_AdviseTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5);
+std::uint32_t com_IReferenceClock_GetTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IReferenceClock_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IReferenceClock_Release(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_IReferenceClock_Unadvise(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_not_impl_0(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_not_impl_1(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_not_impl_2(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_not_impl_3(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+
+}  // namespace age::runtime::win32::dshow
+
 namespace age::runtime::win32::dsound {
 
 std::uint32_t com_AddRef(ThreadCtx& thread, std::uint32_t self);
