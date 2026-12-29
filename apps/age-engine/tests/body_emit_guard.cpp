@@ -13380,21 +13380,35 @@ void guard_unified_stack_anchors() {
         remember("unified anchors empty frame indexed LEA", r.definition);
     }
 
-    // Negative: `call [ebp-d]` still vetoes the frame image (the indexed LEA
-    // that would otherwise lower stays ArgAddressTaken) and the indirect call
-    // through a local stays fail-closed.
+    // Negative: `jmp [ebp-d]` and `fs:call [ebp-d]` still veto the frame
+    // image (the indexed LEA that would otherwise lower stays ArgAddressTaken
+    // and no frame_indexed_offset helper is emitted).
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
-                      0x8D, 0xF0, 0xFF, 0x55, 0xFC, 0xC9, 0xC3}),
+                      0x8D, 0xF0, 0xFF, 0x65, 0xFC, 0xC9, 0xC3}),
             facts, abi);
         check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
-              "unified anchors call [ebp-4]: indexed LEA stays ArgAddressTaken");
+              "unified anchors jmp [ebp-4]: indexed LEA stays ArgAddressTaken");
         check(r.status == EmitStatus::EmittedLocalManual &&
                   !r.spots.empty() &&
                   !has(r, "frame_indexed_offset"),
-              "unified anchors call [ebp-4]: no frame image / helper");
-        remember("unified anchors call through local", r.definition);
+              "unified anchors jmp [ebp-4]: no frame image / helper");
+        remember("unified anchors jmp through local", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x44,
+                      0x8D, 0xF0, 0x64, 0xFF, 0x55, 0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 6, Reason::ArgAddressTaken),
+              "unified anchors fs:call [ebp-4]: indexed LEA stays "
+              "ArgAddressTaken");
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  !r.spots.empty() &&
+                  !has(r, "frame_indexed_offset"),
+              "unified anchors fs:call [ebp-4]: no frame image / helper");
+        remember("unified anchors fs:call through local", r.definition);
     }
 
     // Negative (B1): an indirect call has an unknown stack effect, so the
@@ -22849,6 +22863,244 @@ void guard_collapsed_tail_target_second_prologue() {
     remember("collapsed tail target second prologue negative", nr.definition);
 }
 
+// 61) Batch 1 non-Concurrency guards (resolve_flag_merge prefix, same-block
+// Reuse chaining, x87 st(4) not ESP, pop ebp; jmp frameless chunk, GS cookie
+// add esp interlude, and fixed [ebp-d] indirect call in frame_buffer_mode_).
+void guard_flag_merge_fallthrough_prefix() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    // Predecessor A sets ZF via `and eax, 0x8000001F; jns +4` (taken -> L).
+    // Predecessor B sets ZF via `or eax, 0xFFFFFFE0; inc eax` (falls through -> L).
+    // L begins with flag-preserving `mov ecx, edx` (89 D1) before `jnz +0` (75 00).
+    const EmitResult r = emit_bytes(
+        bytes_of({0x25, 0x1F, 0x00, 0x00, 0x80,  // and eax, 0x8000001F
+                  0x79, 0x07,                    // jns +7 -> L (0x0E)
+                  0xFF, 0xC8,                    // dec eax
+                  0x83, 0xC8, 0xE0,              // or eax, 0xFFFFFFE0
+                  0xFF, 0xC0,                    // inc eax
+                  0x89, 0xD1,                    // L: mov ecx, edx (preserves ZF)
+                  0x75, 0x00,                    // jnz +0
+                  0xC3}),                        // ret
+        frameless, abi);
+    require_no_manual(r, "flag merge fallthrough prefix");
+    check(r.definition.find("bool fj_0040100E_1 = false;") !=
+              std::string::npos,
+          "flag merge fallthrough prefix: Phi declared for consumer");
+    remember("flag merge fallthrough prefix", r.definition);
+
+    // Negative: `add ecx, 1` (83 C1 01) in prefix clobbers ZF, so no Phi merge
+    // from block entry may happen; `jnz` consumes `add`'s ZF directly.
+    const EmitResult nr = emit_bytes(
+        bytes_of({0x25, 0x1F, 0x00, 0x00, 0x80,
+                  0x79, 0x07,
+                  0xFF, 0xC8,
+                  0x83, 0xC8, 0xE0,
+                  0xFF, 0xC0,
+                  0x83, 0xC1, 0x01,              // L: add ecx, 1 (clobbers ZF)
+                  0x75, 0x00,
+                  0xC3}),
+        frameless, abi);
+    check(nr.definition.find("bool fj_") == std::string::npos,
+          "flag merge fallthrough prefix negative: clobber blocks Phi");
+    remember("flag merge fallthrough prefix negative", nr.definition);
+}
+
+void guard_same_block_reuse_chain() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution caller = make_abi();
+    BodyAbiResolution cdecl1 = make_abi();
+    cdecl1.cleanup = CleanupOwner::Caller;
+    cdecl1.ret_imm_bytes = 0;
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    cdecl1.stack_params.push_back(a0);
+    cdecl1.stack_offsets.push_back(0);
+    const guest_ea kCdecl1 = 0x00401200u;
+    EmitAbiEntry entries[] = {{kCdecl1, &cdecl1, false}};
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(entries, 1);
+    const auto append_call = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    std::vector<u8> code = bytes_of({
+        0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+        0x6A, 0x01,                    // push 1
+    });
+    append_call(code, kCdecl1);        // call cdecl1 (retires slot as Push)
+    code.insert(code.end(), {0x89, 0x04, 0x24});  // mov [esp], eax (Reuse)
+    append_call(code, kCdecl1);        // call cdecl1 (retires Reuse)
+    code.insert(code.end(), {0x89, 0x04, 0x24});  // mov [esp], eax (chained Reuse)
+    append_call(code, kCdecl1);        // call cdecl1 (consumes chained Reuse)
+    code.insert(code.end(), {0x83, 0xC4, 0x04, 0x5D, 0xC3});  // add esp,4; pop ebp; ret
+    const EmitResult r = emit_bytes(code, standard, caller, &index);
+    require_no_manual(r, "same-block reuse chain");
+    remember("same-block reuse chain", r.definition);
+}
+
+void guard_dyn_esp_ignores_x87_st4() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    // `fstp st(4)` (DD DC) has reg.cls == X87, reg.index == 4.
+    // After dynamic `__alloca_probe_16` (0x004EEB20), it must not poison
+    // `dyn_esp` tracking before `mov edi, esp`.
+    std::vector<u8> code = bytes_of({
+        0x55, 0x89, 0xE5, 0x57,        // push ebp; mov ebp, esp; push edi
+        0xB8, 0x40, 0x00, 0x00, 0x00,  // mov eax, 64
+        0xE8,                          // call 0x004EEB20
+    });
+    const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 4;
+    const u32 rel = static_cast<u32>(0x004EEB20u - next);
+    code.push_back(static_cast<u8>(rel & 0xFFu));
+    code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+    code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+    code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    code.insert(code.end(), {
+        0xD9, 0xEE,                    // fldz (st0)
+        0xD9, 0xEE,                    // fldz (st0..st1)
+        0xD9, 0xEE,                    // fldz (st0..st2)
+        0xD9, 0xEE,                    // fldz (st0..st3)
+        0xD9, 0xEE,                    // fldz (st0..st4)
+        0xDD, 0xDC,                    // fstp st(4) (x87 index 4 != esp!)
+        0xDD, 0xD8,                    // fstp st(0)
+        0xDD, 0xD8,                    // fstp st(0)
+        0xDD, 0xD8,                    // fstp st(0)
+        0xDD, 0xD8,                    // fstp st(0)
+        0x89, 0xE7,                    // mov edi, esp (reads dyn_esp)
+        0x89, 0xF8,                    // mov eax, edi
+        0x5F, 0x5D, 0xC3,              // pop edi; pop ebp; ret
+    });
+    const EmitResult r = emit_bytes(code, standard, abi);
+    check(r.status == EmitStatus::EmittedAuto,
+          "dyn esp ignores x87 st(4): EmittedAuto");
+    check(r.definition.find("frame_scope.alloca_16(") != std::string::npos,
+          "dyn esp ignores x87 st(4): emits frame_scope.alloca_16");
+    check(r.definition.find("dyn_esp") != std::string::npos,
+          "dyn esp ignores x87 st(4): lowers mov edi, esp via dyn_esp");
+    remember("dyn esp ignores x87 st(4)", r.definition);
+}
+
+void guard_pop_ebp_jmp_frameless_chunk() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    // Positive: `pop ebp; jmp chunk` where `chunk` is `mov eax, 1; ret`.
+    // `sub esp, 4` prevents save_search from pairing `pop ebp` with the
+    // prologue `push ebp`, so only the frameless-chunk rule can clear it.
+    const EmitResult r = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+                  0x83, 0xEC, 0x04,              // sub esp, 4
+                  0x85, 0xC0,                    // test eax, eax
+                  0x74, 0x04,                    // jz chunk (+4)
+                  0x5D,                          // pop ebp
+                  0xEB, 0x01,                    // jmp chunk (+1)
+                  0x5D,                          // pop ebp (dead fallthrough)
+                  0xB8, 0x01, 0x00, 0x00, 0x00,  // chunk: mov eax, 1
+                  0xC3}),                        // ret
+        standard, abi);
+    require_no_manual(r, "pop ebp jmp frameless chunk");
+    check(!has_spot(r, Reason::PopWithoutPush),
+          "pop ebp jmp frameless chunk: no pop_without_push");
+    remember("pop ebp jmp frameless chunk", r.definition);
+
+    // Negative: `chunk` reads `[ebp+8]`, so `pop ebp` before `jmp` must NOT
+    // be marked structural.
+    const EmitResult nr = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5,
+                  0x83, 0xEC, 0x04,
+                  0x85, 0xC0,
+                  0x74, 0x04,
+                  0x5D,
+                  0xEB, 0x01,
+                  0x5D,
+                  0x8B, 0x45, 0x08,              // chunk: mov eax, [ebp+8]
+                  0xC3}),
+        standard, abi);
+    check(has_spot(nr, Reason::PopWithoutPush),
+          "pop ebp jmp frameless chunk negative: chunk reading ebp stays "
+          "pop_without_push");
+    remember("pop ebp jmp frameless chunk negative", nr.definition);
+}
+
+void guard_gs_cookie_add_esp_interlude() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const guest_ea helper_ea = 0x00401100u;
+    BodyAbiResolution helper_abi = make_abi();
+    EmitAbiEntry abis[] = {{helper_ea, &helper_abi, false}};
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis, 1);
+    const auto append_call = [&](std::vector<u8>& code) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(helper_ea - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const std::vector<u8> prologue = bytes_of({
+        0x55, 0x89, 0xE5,
+        0x83, 0xEC, 0x0C,
+        0xA1, 0x68, 0x9A, 0x55, 0x00,
+        0x33, 0xC5,
+        0x89, 0x45, 0xFC,
+    });
+    // Positive: `add esp, 8` between cookie `mov ecx, [ebp-4]` and `xor ecx, ebp`.
+    std::vector<u8> pos = prologue;
+    pos.insert(pos.end(), {0x8B, 0x4D, 0xFC,        // mov ecx, [ebp-4]
+                           0x83, 0xC4, 0x08,        // add esp, 8
+                           0x33, 0xCD});            // xor ecx, ebp
+    append_call(pos);
+    pos.insert(pos.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+    const EmitResult r = emit_bytes(pos, standard, abi, &index);
+    require_no_manual(r, "gs cookie add esp interlude");
+    check(r.definition.find("00559a68") == std::string::npos &&
+              r.definition.find("guest_fn_00401100(") == std::string::npos,
+          "gs cookie add esp interlude: paired structurally");
+    remember("gs cookie add esp interlude", r.definition);
+
+    // Negative: `add ecx, 1` between `mov` and `xor` clobbers ecx and must
+    // stay lowered.
+    std::vector<u8> neg = prologue;
+    neg.insert(neg.end(), {0x8B, 0x4D, 0xFC,
+                           0x83, 0xC1, 0x01,        // add ecx, 1 (clobbers ecx)
+                           0x33, 0xCD});
+    append_call(neg);
+    neg.insert(neg.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+    const EmitResult nr = emit_bytes(neg, standard, abi, &index);
+    check(nr.definition.find("guest_fn_00401100(") != std::string::npos,
+          "gs cookie add esp interlude negative: clobber keeps check lowered");
+    remember("gs cookie add esp interlude negative", nr.definition);
+}
+
+void guard_frame_buffer_indirect_ebp_call() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    // StandardEbp with indexed frame access + LEA + plain `call [ebp-0x0C]`.
+    // Zydis attaches implicit SS segment to [ebp-0x0C]; frame_buffer_mode_
+    // must remain enabled so indexed [ebp+eax*4-8] and LEA lower cleanly.
+    const EmitResult r = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5,              // push ebp; mov ebp, esp
+                  0x83, 0xEC, 0x10,              // sub esp, 0x10
+                  0x01, 0x4C, 0x85, 0xF8,        // add [ebp+eax*4-8], ecx
+                  0x8D, 0x44, 0x85, 0xF8,        // lea eax, [ebp+eax*4-8]
+                  0xFF, 0x55, 0xF4,              // call dword ptr [ebp-0x0C]
+                  0x8B, 0xE5, 0x5D, 0xC3}),      // mov esp, ebp; pop ebp; ret
+        standard, abi);
+    require_no_manual(r, "frame buffer indirect ebp call");
+    check(r.definition.find("rt::frame_indexed_offset(") != std::string::npos,
+          "frame buffer indirect ebp call: indexed access uses frame_buf");
+    check(r.definition.find("rt::resolve_fn<") != std::string::npos,
+          "frame buffer indirect ebp call: indirect call lowered");
+    remember("frame buffer indirect ebp call", r.definition);
+}
+
 int main() {
     guard_frameless_ebp_mem_write_save_restore();
     guard_x87_ftst_fxam();
@@ -22995,6 +23247,12 @@ int main() {
     guard_save_search_diamond_memo();
     guard_epilogue_scan_diamond_step();
     guard_collapsed_tail_target_second_prologue();
+    guard_flag_merge_fallthrough_prefix();
+    guard_same_block_reuse_chain();
+    guard_dyn_esp_ignores_x87_st4();
+    guard_pop_ebp_jmp_frameless_chunk();
+    guard_gs_cookie_add_esp_interlude();
+    guard_frame_buffer_indirect_ebp_call();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

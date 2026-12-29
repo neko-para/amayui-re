@@ -3979,7 +3979,16 @@ void Lowerer::plan_frame_usage() {
             }
             if (insn.op == Op::Call || insn.op == Op::Jmp) {
                 clean = false;
-                feasible = false;
+                const bool plain_indirect_call =
+                    insn.op == Op::Call &&
+                    insn.branch == BranchKind::IndirectMem &&
+                    insn.operand_count == 1 && operand.width_bits == 32 &&
+                    (mem.segment == SegOverride::None ||
+                     mem.segment == SegOverride::Ss) &&
+                    insn.seg_override == SegOverride::None;
+                if (!plain_indirect_call) {
+                    feasible = false;
+                }
             }
             const u8 width =
                 operand.width_bits == 0 ? 32u : operand.width_bits;
@@ -5651,7 +5660,10 @@ void Lowerer::structural_analysis() {
                         mov_index = p;
                         break;
                     }
-                    if (!is_gs_interlude(insns_[p])) break;
+                    if (!is_gs_interlude(insns_[p]) &&
+                        !plain_add_esp_cleanup_delta(insns_[p], nullptr)) {
+                        break;
+                    }
                     // The loaded cookie value in ECX must survive from the
                     // mov to the xor.
                     if (!is_epilogue_noop(insns_[p]) &&
@@ -6203,6 +6215,157 @@ void Lowerer::structural_analysis() {
                 current = prev;
                 current_interlude = false;
                 j = prev;
+            }
+        }
+    }
+
+    // StandardEbp/EhEbp epilogue tail to an internal frameless return chunk:
+    // `pop ebp; jmp loc_chunk` where loc_chunk never touches EBP, contains no
+    // indirect jumps or frame-teardown ops, never branches back into the
+    // jmp block or entry, and every exit is Ret / Trap / external direct jmp.
+    if (in_.facts != nullptr &&
+        (in_.facts->frame == abi::BodyFrameKind::StandardEbp ||
+         in_.facts->frame == abi::BodyFrameKind::EhEbp)) {
+        const auto is_plain_pop_ebp = [](const DecodedInsn& insn) {
+            return insn.op == Op::Pop && !insn.lock && insn.rep == 0 &&
+                   insn.seg_override == SegOverride::None &&
+                   insn.operand_count == 1 &&
+                   insn.operands[0].kind == OperandKind::Reg &&
+                   insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                   insn.operands[0].reg.index == 5 &&
+                   insn.operands[0].width_bits == 32;
+        };
+        const auto insn_touches_ebp = [](const DecodedInsn& insn) {
+            if (insn.op == Op::Leave) {
+                return true;
+            }
+            if ((insn.gpr_read_mask & gpr_bit(5)) != 0 ||
+                (insn.gpr_write_mask & gpr_bit(5)) != 0) {
+                return true;
+            }
+            for (u8 k = 0; k < insn.operand_count; ++k) {
+                const Operand& op = insn.operands[k];
+                if (op.kind == OperandKind::Reg &&
+                    (op.reg.cls == RegClass::Gpr32 ||
+                     op.reg.cls == RegClass::Gpr16) &&
+                    op.reg.index == 5) {
+                    return true;
+                }
+                if (op.kind == OperandKind::Mem) {
+                    if (op.mem.has_base &&
+                        (op.mem.base.cls == RegClass::Gpr32 ||
+                         op.mem.base.cls == RegClass::Gpr16) &&
+                        op.mem.base.index == 5) {
+                        return true;
+                    }
+                    if (op.mem.has_index &&
+                        (op.mem.index.cls == RegClass::Gpr32 ||
+                         op.mem.index.cls == RegClass::Gpr16) &&
+                        op.mem.index.index == 5) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        for (std::size_t j = 1; j < insns_.size(); ++j) {
+            const DecodedInsn& jmp = insns_[j];
+            if (jmp.op != Op::Jmp || jmp.branch != BranchKind::Direct ||
+                !jmp.branch_target.has_value() || jmp.lock || jmp.rep != 0 ||
+                jmp.seg_override != SegOverride::None) {
+                continue;
+            }
+            if (states_[j - 1].structural || !is_plain_pop_ebp(insns_[j - 1])) {
+                continue;
+            }
+            const std::size_t jb = block_of_insn(j);
+            if (jb == kNpos || block_of_insn(j - 1) != jb) continue;
+            if (insns_[j - 1].ea + insns_[j - 1].length != jmp.ea) continue;
+            const std::size_t tb = block_for_start(*jmp.branch_target);
+            if (tb == kNpos || tb >= blocks_.size() || !blocks_[tb].reachable ||
+                tb == jb || tb == entry_block_) {
+                continue;
+            }
+            std::set<std::size_t> visited;
+            std::vector<std::size_t> work = {tb};
+            bool ok = true;
+            while (ok && !work.empty()) {
+                const std::size_t u = work.back();
+                work.pop_back();
+                if (!visited.insert(u).second) continue;
+                if (u == jb || u == entry_block_ || u >= blocks_.size() ||
+                    blocks_[u].end <= blocks_[u].begin) {
+                    ok = false;
+                    break;
+                }
+                for (std::size_t idx = blocks_[u].begin;
+                     idx < blocks_[u].end; ++idx) {
+                    const DecodedInsn& ci = insns_[idx];
+                    if (insn_touches_ebp(ci)) {
+                        ok = false;
+                        break;
+                    }
+                    if (ci.op == Op::Call) {
+                        if (ci.branch != BranchKind::Direct ||
+                            !ci.branch_target.has_value() ||
+                            *ci.branch_target == kAllocaProbe16Ea ||
+                            eh_target_for_site(idx) != nullptr) {
+                            ok = false;
+                            break;
+                        }
+                    } else if (ci.op == Op::Jmp &&
+                               ci.branch != BranchKind::Direct) {
+                        ok = false;
+                        break;
+                    } else if (ci.op == Op::Jcc &&
+                               ci.branch != BranchKind::Direct) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) break;
+                const DecodedInsn& last = insns_[blocks_[u].end - 1];
+                if (last.op == Op::Ret || last.flow == FlowClass::Trap) {
+                    continue;
+                }
+                if (last.op == Op::Jmp && last.branch == BranchKind::Direct &&
+                    last.branch_target.has_value()) {
+                    const std::size_t target_b =
+                        block_for_start(*last.branch_target);
+                    if (target_b == kNpos) {
+                        continue;  // external direct tail jump
+                    }
+                    work.push_back(target_b);
+                    continue;
+                }
+                if (last.op == Op::Jcc && last.branch == BranchKind::Direct &&
+                    last.branch_target.has_value()) {
+                    const std::size_t taken_b =
+                        block_for_start(*last.branch_target);
+                    if (taken_b == kNpos) {
+                        ok = false;
+                        break;
+                    }
+                    const std::size_t next_b =
+                        block_for_start(last.ea + last.length);
+                    if (next_b == kNpos) {
+                        ok = false;
+                        break;
+                    }
+                    work.push_back(taken_b);
+                    work.push_back(next_b);
+                    continue;
+                }
+                const std::size_t next_b =
+                    block_for_start(last.ea + last.length);
+                if (next_b == kNpos) {
+                    ok = false;
+                    break;
+                }
+                work.push_back(next_b);
+            }
+            if (ok) {
+                mark(j - 1, true);
             }
         }
     }
@@ -8375,6 +8538,8 @@ void Lowerer::analyze_esp_slot_addrs() {
                 for (u8 k = 0; k < insn.operand_count; ++k) {
                     if (insn.operands[k].kind == OperandKind::Reg &&
                         insn.operands[k].write &&
+                        (insn.operands[k].reg.cls == RegClass::Gpr32 ||
+                         insn.operands[k].reg.cls == RegClass::Gpr16) &&
                         insn.operands[k].reg.index == 4) {
                         writes_esp = true;
                         break;
@@ -14480,10 +14645,20 @@ bool Lowerer::resolve_flag_merge(std::size_t consumer_index, u8 required,
     if (cb == kNpos || cb >= blocks_.size() || !blocks_[cb].reachable) {
         return false;
     }
-    // The merge consumes flags at the block entry, so the consumer must be
-    // the first instruction of its block (a branch target).
-    if (consumer_index != blocks_[cb].begin) return false;
-    if (!is_branch_target_[consumer_index]) return false;
+    // The merge consumes flags defined at block entry; allow a
+    // flag-preserving fallthrough prefix between the block label and the
+    // consumer instruction (never on the entry block itself).
+    if (cb == entry_block_) return false;
+    if (!is_branch_target_[blocks_[cb].begin]) return false;
+    for (std::size_t j = blocks_[cb].begin; j < consumer_index; ++j) {
+        if (j > blocks_[cb].begin && is_branch_target_[j]) return false;
+        if (insns_[j].ea + insns_[j].length != insns_[j + 1].ea) return false;
+        if (insns_[j].op == Op::Jcc || insns_[j].flow == FlowClass::Trap) {
+            return false;
+        }
+        if (flag_effects_[j].non_fallthrough) return false;
+        if ((flag_effects_[j].writes & required) != 0) return false;
+    }
     std::vector<std::size_t> preds;
     for (const std::size_t p : block_preds_[cb]) {
         if (p < blocks_.size() && blocks_[p].reachable) preds.push_back(p);
@@ -14902,8 +15077,13 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
             bool ok = true;
             for (std::size_t q = 0; q < lanes; ++q) {
                 const PendingRef& r = retired[retired.size() - 1 - q];
-                if (r.kind != PendingRef::Kind::Push || r.width_bits != 32 ||
-                    r.push_index == kNpos) {
+                const bool valid_push =
+                    r.kind == PendingRef::Kind::Push && r.push_index != kNpos;
+                const bool valid_reuse =
+                    r.kind == PendingRef::Kind::Reuse &&
+                    r.reuse_index != kNpos && r.reuse_index < insns_.size() &&
+                    !states_[r.reuse_index].manual_pre && !r.is_addr_slot;
+                if ((!valid_push && !valid_reuse) || r.width_bits != 32) {
                     ok = false;
                     break;
                 }
@@ -16301,6 +16481,12 @@ bool Lowerer::direct_caller_cleanup_call(
                 ref.slot >= pending_in_[ref.block].size() ||
                 pending_in_[ref.block][ref.slot].kind !=
                     PendingRef::Kind::Phi) {
+                return false;
+            }
+        } else if (ref.kind == PendingRef::Kind::Reuse) {
+            if (ref.is_addr_slot || ref.width_bits != 32 ||
+                ref.reuse_index == kNpos || ref.reuse_index >= insns_.size() ||
+                states_[ref.reuse_index].manual_pre) {
                 return false;
             }
         } else if (ref.kind == PendingRef::Kind::EspSlot ||
