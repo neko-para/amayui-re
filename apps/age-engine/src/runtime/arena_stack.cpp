@@ -67,6 +67,33 @@ void* posix_thread_main(void* raw) {
     return nullptr;
 }
 
+#if defined(__aarch64__) && defined(__APPLE__)
+extern "C" void age_engine_arm64_stack_call(void* new_sp_top,
+                                            void (*fn)(void*),
+                                            void* arg);
+__asm__(
+    ".text\n"
+    ".align 2\n"
+    ".globl _age_engine_arm64_stack_call\n"
+    "_age_engine_arm64_stack_call:\n"
+    "  stp x29, x30, [sp, #-32]!\n"
+    "  str x19, [sp, #16]\n"
+    "  mov x29, sp\n"
+    "  mov x19, sp\n"
+    "  and x0, x0, #-16\n"
+    "  mov sp, x0\n"
+    "  mov x0, x2\n"
+    "  blr x1\n"
+    "  mov sp, x19\n"
+    "  ldr x19, [sp, #16]\n"
+    "  ldp x29, x30, [sp], #32\n"
+    "  ret\n");
+
+void arm64_stack_entry(void* raw) {
+    (void)posix_thread_main(raw);
+}
+#endif
+
 #else  // _WIN32
 
 // Windows x64 host TEB stack-bound offsets (host OS TEB through NtCurrentTeb,
@@ -290,6 +317,12 @@ void HostStack::run(ThreadCtx& thread, HostStackEntry entry, void* context) {
     start.entry = entry;
     start.context = context;
 
+#if defined(__aarch64__) && defined(__APPLE__)
+    // Switch the calling (main) thread's own SP onto the arena stack so
+    // macOS Cocoa / SDL3 / Metal remain on the main thread.
+    void* const stack_top = arena_->base() + spec_.hi_ea;
+    age_engine_arm64_stack_call(stack_top, &arm64_stack_entry, &start);
+#else
     pthread_attr_t attr;
     int rc = pthread_attr_init(&attr);
     if (rc != 0) {
@@ -316,6 +349,7 @@ void HostStack::run(ThreadCtx& thread, HostStackEntry entry, void* context) {
     if (rc != 0) {
         arena_stack_abort("pthread_join", static_cast<std::uint64_t>(rc));
     }
+#endif
 #endif
 }
 
