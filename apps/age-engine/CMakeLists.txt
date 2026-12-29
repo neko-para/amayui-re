@@ -11,6 +11,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+option(AGE_ENGINE_ENABLE_THIN_LTO "Enable ThinLTO (-flto=thin) for Clang/AppleClang" OFF)
+if(AGE_ENGINE_ENABLE_THIN_LTO)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_compile_options(-flto=thin)
+        add_link_options(-flto=thin)
+        message(STATUS "age-engine: ThinLTO enabled (-flto=thin)")
+    else()
+        message(WARNING "age-engine: AGE_ENGINE_ENABLE_THIN_LTO is only supported on Clang/AppleClang")
+    endif()
+endif()
+
 # Build-time decoder dependency only. Zydis is linked PRIVATE to the analysis
 # library; public headers and the product entry never expose Zydis types.
 find_package(Zydis CONFIG REQUIRED)
