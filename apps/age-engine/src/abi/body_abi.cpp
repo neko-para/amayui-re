@@ -2544,8 +2544,11 @@ BodyRegCompletion complete_unused_registers(
             break;
         }
     }
-    completion.ecx_source = all_same_block ? BodyRegSource::CallerSameBlock
-                                          : BodyRegSource::CallerUpstream;
+    // Only treat ecx as completed from callers when EVERY incoming direct call
+    // writes ecx in the same basic block.  Upstream-block ecx writes are too
+    // often unrelated scratch values (e.g. 0x004E1DB0, 0x004E47B0).
+    completion.ecx_source =
+        all_same_block ? BodyRegSource::CallerSameBlock : BodyRegSource::None;
     return completion;
 }
 

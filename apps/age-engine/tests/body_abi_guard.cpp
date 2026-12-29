@@ -824,8 +824,8 @@ void guard_caller_completion() {
             const BodyRegCompletion c = complete_unused_registers(
                 target.abi,
                 std::span<const BodyCallSiteFact>(incoming.data(), incoming.size()));
-            check(c.ecx_source == BodyRegSource::CallerUpstream,
-                  "caller completion: upstream write fills ECX");
+            check(c.ecx_source == BodyRegSource::None,
+                  "caller completion: upstream write does not fill ECX");
         }
     }
 }
