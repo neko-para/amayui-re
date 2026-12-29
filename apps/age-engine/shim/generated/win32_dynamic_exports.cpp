@@ -6,6 +6,7 @@
 #include "win32_dynamic_exports.hpp"
 #include "win32_shims.hpp"
 #include "runtime/dynamic_dispatch.h"
+#include "runtime/shim_profile.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,58 +14,86 @@
 namespace age::generated::rt {
 
 std::uint32_t dyn_shim__GetInstance_0() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"agerc!GetInstance"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::agerc::GetInstance(::age::runtime::current_thread());
 }
 
 std::uint32_t dyn_shim__OperateMenu_16(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"agerc!OperateMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::agerc::OperateMenu(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t dyn_shim__SetNameLenMax_20(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"agerc!SetNameLenMax"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::agerc::SetNameLenMax(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t dyn_shim__ShowDialog_12(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"agerc!ShowDialog"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::agerc::ShowDialog(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 std::uint32_t dyn_shim_DirectDrawCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ddraw!DirectDrawCreate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::DirectDrawCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 std::uint32_t dyn_shim_DirectSoundCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"dsound!DirectSoundCreate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::DirectSoundCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 std::uint32_t dyn_shim_DecodePointer(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DecodePointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DecodePointer(::age::runtime::current_thread(), arg0);
 }
 
 std::uint32_t dyn_shim_EncodePointer(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!EncodePointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::EncodePointer(::age::runtime::current_thread(), arg0);
 }
 
 std::uint32_t dyn_shim_FlsAlloc(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FlsAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FlsAlloc(::age::runtime::current_thread(), arg0);
 }
 
 std::uint32_t dyn_shim_FlsFree(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FlsFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FlsFree(::age::runtime::current_thread(), arg0);
 }
 
 std::uint32_t dyn_shim_FlsGetValue(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FlsGetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FlsGetValue(::age::runtime::current_thread(), arg0);
 }
 
 std::uint32_t dyn_shim_FlsSetValue(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FlsSetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FlsSetValue(::age::runtime::current_thread(), arg0, arg1);
 }
 
 std::uint32_t dyn_shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetProcAddress"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetProcAddress(::age::runtime::current_thread(), arg0, arg1);
 }
 
 std::uint32_t dyn_shim_SHGetFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"shell32!SHGetFolderPathA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::shell32::SHGetFolderPathA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 

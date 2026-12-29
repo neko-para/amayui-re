@@ -25,6 +25,7 @@
 #include <cstdlib>
 
 #include "../../src/runtime/os_state.h"
+#include "../../src/runtime/shim_profile.h"
 
 namespace age::generated::rt {
 namespace detail {
@@ -1385,1272 +1386,1696 @@ namespace age::generated::rt {
 // slot=0x0051D000 dll=ADVAPI32.dll import=RegQueryValueExA contract=ok disposition=semantic
 // WinAPI: LSTATUS (__stdcall *RegQueryValueExA)(HKEY hKey, LPCSTR lpValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)
 inline std::uint32_t shim_RegQueryValueExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegQueryValueExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::advapi32::RegQueryValueExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 // slot=0x0051D004 dll=ADVAPI32.dll import=RegOpenKeyExA contract=ok disposition=semantic
 // WinAPI: LSTATUS (__stdcall *RegOpenKeyExA)(HKEY hKey, LPCSTR lpSubKey, DWORD ulOptions, REGSAM samDesired, PHKEY phkResult)
 inline std::uint32_t shim_RegOpenKeyExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegOpenKeyExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::advapi32::RegOpenKeyExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D008 dll=ADVAPI32.dll import=RegEnumValueA contract=ok disposition=semantic
 // WinAPI: LSTATUS (__stdcall *RegEnumValueA)(HKEY hKey, DWORD dwIndex, LPSTR lpValueName, LPDWORD lpcchValueName, LPDWORD lpReserved, LPDWORD lpType, LPBYTE lpData, LPDWORD lpcbData)
 inline std::uint32_t shim_RegEnumValueA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegEnumValueA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::advapi32::RegEnumValueA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 // slot=0x0051D00C dll=ADVAPI32.dll import=RegSetValueExA contract=ok disposition=semantic
 // WinAPI: LSTATUS (__stdcall *RegSetValueExA)(HKEY hKey, LPCSTR lpValueName, DWORD Reserved, DWORD dwType, const BYTE *lpData, DWORD cbData)
 inline std::uint32_t shim_RegSetValueExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegSetValueExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::advapi32::RegSetValueExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 // slot=0x0051D010 dll=ADVAPI32.dll import=RegCreateKeyExA contract=ok disposition=semantic
 // WinAPI: LSTATUS (__stdcall *RegCreateKeyExA)(HKEY hKey, LPCSTR lpSubKey, DWORD Reserved, LPSTR lpClass, DWORD dwOptions, REGSAM samDesired, const LPSECURITY_ATTRIBUTES lpSecurityAttributes, PHKEY phkResult, LPDWORD lpdwDisposition)
 inline std::uint32_t shim_RegCreateKeyExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7, std::uint32_t arg8) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"advapi32!RegCreateKeyExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::advapi32::RegCreateKeyExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8);
 }
 
 // slot=0x0051D018 dll=EVR.dll import=MFCreateVideoSampleFromSurface contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateVideoSampleFromSurface)(IUnknown *pUnkSurface, IMFSample **ppSample)
 inline std::uint32_t shim_MFCreateVideoSampleFromSurface(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"evr!MFCreateVideoSampleFromSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::evr::MFCreateVideoSampleFromSurface(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D020 dll=GDI32.dll import=DeleteObject contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DeleteObject)(HGDIOBJ ho)
 inline std::uint32_t shim_DeleteObject(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!DeleteObject"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::DeleteObject(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D024 dll=GDI32.dll import=AddFontMemResourceEx contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *AddFontMemResourceEx)(PVOID pFileView, DWORD cjSize, PVOID pvResrved, DWORD *pNumFonts)
 inline std::uint32_t shim_AddFontMemResourceEx(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!AddFontMemResourceEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::AddFontMemResourceEx(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D028 dll=GDI32.dll import=SelectObject contract=ok disposition=semantic
 // WinAPI: HGDIOBJ (__stdcall *SelectObject)(HDC hdc, HGDIOBJ h)
 inline std::uint32_t shim_SelectObject(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!SelectObject"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::SelectObject(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D02C dll=GDI32.dll import=GetTextExtentPoint32A contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetTextExtentPoint32A)(HDC hdc, LPCSTR lpString, int c, LPSIZE psizl)
 inline std::uint32_t shim_GetTextExtentPoint32A(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetTextExtentPoint32A"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetTextExtentPoint32A(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D030 dll=GDI32.dll import=GetTextMetricsA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetTextMetricsA)(HDC hdc, LPTEXTMETRICA lptm)
 inline std::uint32_t shim_GetTextMetricsA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetTextMetricsA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetTextMetricsA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D034 dll=GDI32.dll import=GetGlyphOutlineA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetGlyphOutlineA)(HDC hdc, UINT uChar, UINT fuFormat, LPGLYPHMETRICS lpgm, DWORD cjBuffer, LPVOID pvBuffer, const MAT2 *lpmat2)
 inline std::uint32_t shim_GetGlyphOutlineA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetGlyphOutlineA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetGlyphOutlineA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D038 dll=GDI32.dll import=CreateFontIndirectA contract=ok disposition=semantic
 // WinAPI: HFONT (__stdcall *CreateFontIndirectA)(const LOGFONTA *lplf)
 inline std::uint32_t shim_CreateFontIndirectA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CreateFontIndirectA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CreateFontIndirectA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D03C dll=GDI32.dll import=PtInRegion contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *PtInRegion)(HRGN hrgn, int x, int y)
 inline std::uint32_t shim_PtInRegion(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!PtInRegion"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::PtInRegion(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D040 dll=GDI32.dll import=RemoveFontMemResourceEx contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *RemoveFontMemResourceEx)(HANDLE h)
 inline std::uint32_t shim_RemoveFontMemResourceEx(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!RemoveFontMemResourceEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::RemoveFontMemResourceEx(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D044 dll=GDI32.dll import=DeleteDC contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DeleteDC)(HDC hdc)
 inline std::uint32_t shim_DeleteDC(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!DeleteDC"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::DeleteDC(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D048 dll=GDI32.dll import=EnumFontFamiliesExA contract=ok disposition=semantic
 // WinAPI: int (__stdcall *EnumFontFamiliesExA)(HDC hdc, LPLOGFONTA lpLogfont, FONTENUMPROCA lpProc, LPARAM lParam, DWORD dwFlags)
 inline std::uint32_t shim_EnumFontFamiliesExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!EnumFontFamiliesExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::EnumFontFamiliesExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D04C dll=GDI32.dll import=CreateICA contract=ok disposition=semantic
 // WinAPI: HDC (__stdcall *CreateICA)(LPCSTR pszDriver, LPCSTR pszDevice, LPCSTR pszPort, const DEVMODEA *pdm)
 inline std::uint32_t shim_CreateICA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CreateICA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CreateICA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D050 dll=GDI32.dll import=GetRegionData contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetRegionData)(HRGN hrgn, DWORD nCount, LPRGNDATA lpRgnData)
 inline std::uint32_t shim_GetRegionData(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetRegionData"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetRegionData(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D054 dll=GDI32.dll import=GetRgnBox contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetRgnBox)(HRGN hrgn, LPRECT lprc)
 inline std::uint32_t shim_GetRgnBox(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetRgnBox"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetRgnBox(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D058 dll=GDI32.dll import=CreateRectRgn contract=ok disposition=semantic
 // WinAPI: HRGN (__stdcall *CreateRectRgn)(int x1, int y1, int x2, int y2)
 inline std::uint32_t shim_CreateRectRgn(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CreateRectRgn"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CreateRectRgn(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D05C dll=GDI32.dll import=GetStockObject contract=ok disposition=semantic
 // WinAPI: HGDIOBJ (__stdcall *GetStockObject)(int i)
 inline std::uint32_t shim_GetStockObject(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetStockObject"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetStockObject(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D060 dll=GDI32.dll import=CreatePolygonRgn contract=ok disposition=semantic
 // WinAPI: HRGN (__stdcall *CreatePolygonRgn)(const POINT *pptl, int cPoint, int iMode)
 inline std::uint32_t shim_CreatePolygonRgn(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CreatePolygonRgn"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CreatePolygonRgn(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D064 dll=GDI32.dll import=CombineRgn contract=ok disposition=semantic
 // WinAPI: int (__stdcall *CombineRgn)(HRGN hrgnDst, HRGN hrgnSrc1, HRGN hrgnSrc2, int iMode)
 inline std::uint32_t shim_CombineRgn(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CombineRgn"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CombineRgn(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D068 dll=GDI32.dll import=CreateEllipticRgnIndirect contract=ok disposition=semantic
 // WinAPI: HRGN (__stdcall *CreateEllipticRgnIndirect)(const RECT *lprect)
 inline std::uint32_t shim_CreateEllipticRgnIndirect(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!CreateEllipticRgnIndirect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::CreateEllipticRgnIndirect(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D06C dll=GDI32.dll import=SetBkMode contract=ok disposition=semantic
 // WinAPI: int (__stdcall *SetBkMode)(HDC hdc, int mode)
 inline std::uint32_t shim_SetBkMode(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!SetBkMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::SetBkMode(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D070 dll=GDI32.dll import=TextOutA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TextOutA)(HDC hdc, int x, int y, LPCSTR lpString, int c)
 inline std::uint32_t shim_TextOutA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!TextOutA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::TextOutA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D074 dll=GDI32.dll import=GetCurrentObject contract=ok disposition=semantic
 // WinAPI: HGDIOBJ (__stdcall *GetCurrentObject)(HDC hdc, UINT type)
 inline std::uint32_t shim_GetCurrentObject(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!GetCurrentObject"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::GetCurrentObject(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D078 dll=GDI32.dll import=SetTextColor contract=ok disposition=semantic
 // WinAPI: COLORREF (__stdcall *SetTextColor)(HDC hdc, COLORREF color)
 inline std::uint32_t shim_SetTextColor(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"gdi32!SetTextColor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::gdi32::SetTextColor(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D080 dll=IMM32.dll import=ImmAssociateContext contract=ok disposition=semantic
 // WinAPI: HIMC (__stdcall *ImmAssociateContext)(HWND, HIMC)
 inline std::uint32_t shim_ImmAssociateContext(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"imm32!ImmAssociateContext"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::imm32::ImmAssociateContext(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D088 dll=KERNEL32.dll import=GetStringTypeW contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetStringTypeW)(DWORD dwInfoType, LPCWCH lpSrcStr, int cchSrc, LPWORD lpCharType)
 inline std::uint32_t shim_GetStringTypeW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetStringTypeW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetStringTypeW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D08C dll=KERNEL32.dll import=IsValidLocale contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsValidLocale)(LCID Locale, DWORD dwFlags)
 inline std::uint32_t shim_IsValidLocale(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!IsValidLocale"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::IsValidLocale(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D090 dll=KERNEL32.dll import=EnumSystemLocalesA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *EnumSystemLocalesA)(LOCALE_ENUMPROCA lpLocaleEnumProc, DWORD dwFlags)
 inline std::uint32_t shim_EnumSystemLocalesA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!EnumSystemLocalesA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::EnumSystemLocalesA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D094 dll=KERNEL32.dll import=GetLocaleInfoA contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetLocaleInfoA)(LCID Locale, LCTYPE LCType, LPSTR lpLCData, int cchData)
 inline std::uint32_t shim_GetLocaleInfoA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetLocaleInfoA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetLocaleInfoA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D098 dll=KERNEL32.dll import=GetLocaleInfoW contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetLocaleInfoW)(LCID Locale, LCTYPE LCType, LPWSTR lpLCData, int cchData)
 inline std::uint32_t shim_GetLocaleInfoW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetLocaleInfoW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetLocaleInfoW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D09C dll=KERNEL32.dll import=HeapSize contract=ok disposition=semantic
 // WinAPI: SIZE_T (__stdcall *HeapSize)(HANDLE hHeap, DWORD dwFlags, LPCVOID lpMem)
 inline std::uint32_t shim_HeapSize(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapSize(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D0A0 dll=KERNEL32.dll import=IsValidCodePage contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsValidCodePage)(UINT CodePage)
 inline std::uint32_t shim_IsValidCodePage(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!IsValidCodePage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::IsValidCodePage(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0A4 dll=KERNEL32.dll import=GetOEMCP contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *GetOEMCP)()
 inline std::uint32_t shim_GetOEMCP() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetOEMCP"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetOEMCP(::age::runtime::current_thread());
 }
 
 // slot=0x0051D0A8 dll=KERNEL32.dll import=GetACP contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *GetACP)()
 inline std::uint32_t shim_GetACP() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetACP"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetACP(::age::runtime::current_thread());
 }
 
 // slot=0x0051D0AC dll=KERNEL32.dll import=GetCPInfo contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetCPInfo)(UINT CodePage, LPCPINFO lpCPInfo)
 inline std::uint32_t shim_GetCPInfo(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCPInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCPInfo(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0B0 dll=KERNEL32.dll import=IsProcessorFeaturePresent contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsProcessorFeaturePresent)(DWORD ProcessorFeature)
 inline std::uint32_t shim_IsProcessorFeaturePresent(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!IsProcessorFeaturePresent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::IsProcessorFeaturePresent(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0B4 dll=KERNEL32.dll import=IsDebuggerPresent contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsDebuggerPresent)()
 inline std::uint32_t shim_IsDebuggerPresent() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!IsDebuggerPresent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::IsDebuggerPresent(::age::runtime::current_thread());
 }
 
 // slot=0x0051D0B8 dll=KERNEL32.dll import=SetUnhandledExceptionFilter contract=ok disposition=semantic
 // WinAPI: LPTOP_LEVEL_EXCEPTION_FILTER (__stdcall *SetUnhandledExceptionFilter)(LPTOP_LEVEL_EXCEPTION_FILTER lpTopLevelExceptionFilter)
 inline std::uint32_t shim_SetUnhandledExceptionFilter(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetUnhandledExceptionFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetUnhandledExceptionFilter(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0BC dll=KERNEL32.dll import=UnhandledExceptionFilter contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *UnhandledExceptionFilter)(struct _EXCEPTION_POINTERS *ExceptionInfo)
 inline std::uint32_t shim_UnhandledExceptionFilter(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!UnhandledExceptionFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::UnhandledExceptionFilter(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0C0 dll=KERNEL32.dll import=TerminateProcess contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TerminateProcess)(HANDLE hProcess, UINT uExitCode)
 inline std::uint32_t shim_TerminateProcess(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!TerminateProcess"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::TerminateProcess(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0C4 dll=KERNEL32.dll import=SetLastError contract=ok disposition=semantic
 // WinAPI: void (__stdcall *SetLastError)(DWORD dwErrCode)
 inline std::uint32_t shim_SetLastError(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetLastError"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetLastError(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0C8 dll=KERNEL32.dll import=TlsFree contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TlsFree)(DWORD dwTlsIndex)
 inline std::uint32_t shim_TlsFree(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!TlsFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::TlsFree(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0CC dll=KERNEL32.dll import=TlsSetValue contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TlsSetValue)(DWORD dwTlsIndex, LPVOID lpTlsValue)
 inline std::uint32_t shim_TlsSetValue(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!TlsSetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::TlsSetValue(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0D0 dll=KERNEL32.dll import=TlsAlloc contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *TlsAlloc)()
 inline std::uint32_t shim_TlsAlloc() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!TlsAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::TlsAlloc(::age::runtime::current_thread());
 }
 
 // slot=0x0051D0D4 dll=KERNEL32.dll import=LCMapStringW contract=ok disposition=semantic
 // WinAPI: int (__stdcall *LCMapStringW)(LCID Locale, DWORD dwMapFlags, LPCWSTR lpSrcStr, int cchSrc, LPWSTR lpDestStr, int cchDest)
 inline std::uint32_t shim_LCMapStringW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LCMapStringW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LCMapStringW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 // slot=0x0051D0D8 dll=KERNEL32.dll import=HeapCreate contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *HeapCreate)(DWORD flOptions, SIZE_T dwInitialSize, SIZE_T dwMaximumSize)
 inline std::uint32_t shim_HeapCreate(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapCreate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapCreate(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D0DC dll=KERNEL32.dll import=CreateFileW contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateFileW)(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
 inline std::uint32_t shim_CreateFileW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateFileW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateFileW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D0E0 dll=KERNEL32.dll import=SleepEx contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *SleepEx)(DWORD dwMilliseconds, BOOL bAlertable)
 inline std::uint32_t shim_SleepEx(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SleepEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SleepEx(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0E4 dll=KERNEL32.dll import=SignalObjectAndWait contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *SignalObjectAndWait)(HANDLE hObjectToSignal, HANDLE hObjectToWaitOn, DWORD dwMilliseconds, BOOL bAlertable)
 inline std::uint32_t shim_SignalObjectAndWait(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SignalObjectAndWait"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SignalObjectAndWait(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D0E8 dll=KERNEL32.dll import=SetStdHandle contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetStdHandle)(DWORD nStdHandle, HANDLE hHandle)
 inline std::uint32_t shim_SetStdHandle(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetStdHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetStdHandle(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0EC dll=KERNEL32.dll import=WriteConsoleW contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *WriteConsoleW)(HANDLE hConsoleOutput, const void *lpBuffer, DWORD nNumberOfCharsToWrite, LPDWORD lpNumberOfCharsWritten, LPVOID lpReserved)
 inline std::uint32_t shim_WriteConsoleW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!WriteConsoleW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::WriteConsoleW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D0F0 dll=KERNEL32.dll import=FlushFileBuffers contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *FlushFileBuffers)(HANDLE hFile)
 inline std::uint32_t shim_FlushFileBuffers(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FlushFileBuffers"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FlushFileBuffers(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D0F4 dll=KERNEL32.dll import=GetConsoleMode contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetConsoleMode)(HANDLE hConsoleHandle, LPDWORD lpMode)
 inline std::uint32_t shim_GetConsoleMode(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetConsoleMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetConsoleMode(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D0F8 dll=KERNEL32.dll import=GetConsoleCP contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *GetConsoleCP)()
 inline std::uint32_t shim_GetConsoleCP() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetConsoleCP"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetConsoleCP(::age::runtime::current_thread());
 }
 
 // slot=0x0051D0FC dll=KERNEL32.dll import=GetCurrentProcessId contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetCurrentProcessId)()
 inline std::uint32_t shim_GetCurrentProcessId() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCurrentProcessId"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCurrentProcessId(::age::runtime::current_thread());
 }
 
 // slot=0x0051D100 dll=KERNEL32.dll import=QueryPerformanceCounter contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *QueryPerformanceCounter)(LARGE_INTEGER *lpPerformanceCount)
 inline std::uint32_t shim_QueryPerformanceCounter(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!QueryPerformanceCounter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::QueryPerformanceCounter(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D104 dll=KERNEL32.dll import=GetFileType contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetFileType)(HANDLE hFile)
 inline std::uint32_t shim_GetFileType(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetFileType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetFileType(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D108 dll=KERNEL32.dll import=SetHandleCount contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *SetHandleCount)(UINT uNumber)
 inline std::uint32_t shim_SetHandleCount(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetHandleCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetHandleCount(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D10C dll=KERNEL32.dll import=GlobalFree contract=ok disposition=semantic
 // WinAPI: HGLOBAL (__stdcall *GlobalFree)(HGLOBAL hMem)
 inline std::uint32_t shim_GlobalFree(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GlobalFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GlobalFree(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D110 dll=KERNEL32.dll import=GetFileSize contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetFileSize)(HANDLE hFile, LPDWORD lpFileSizeHigh)
 inline std::uint32_t shim_GetFileSize(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetFileSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetFileSize(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D114 dll=KERNEL32.dll import=GlobalAlloc contract=ok disposition=semantic
 // WinAPI: HGLOBAL (__stdcall *GlobalAlloc)(UINT uFlags, SIZE_T dwBytes)
 inline std::uint32_t shim_GlobalAlloc(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GlobalAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GlobalAlloc(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D118 dll=KERNEL32.dll import=SetFilePointer contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *SetFilePointer)(HANDLE hFile, LONG lDistanceToMove, PLONG lpDistanceToMoveHigh, DWORD dwMoveMethod)
 inline std::uint32_t shim_SetFilePointer(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetFilePointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetFilePointer(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D11C dll=KERNEL32.dll import=CreateFileA contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateFileA)(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile)
 inline std::uint32_t shim_CreateFileA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateFileA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D120 dll=KERNEL32.dll import=FindClose contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *FindClose)(HANDLE hFindFile)
 inline std::uint32_t shim_FindClose(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FindClose"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FindClose(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D124 dll=KERNEL32.dll import=FindNextFileA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *FindNextFileA)(HANDLE hFindFile, LPWIN32_FIND_DATAA lpFindFileData)
 inline std::uint32_t shim_FindNextFileA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FindNextFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FindNextFileA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D128 dll=KERNEL32.dll import=FindFirstFileA contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *FindFirstFileA)(LPCSTR lpFileName, LPWIN32_FIND_DATAA lpFindFileData)
 inline std::uint32_t shim_FindFirstFileA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FindFirstFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FindFirstFileA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D12C dll=KERNEL32.dll import=GetCurrentDirectoryA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetCurrentDirectoryA)(DWORD nBufferLength, LPSTR lpBuffer)
 inline std::uint32_t shim_GetCurrentDirectoryA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCurrentDirectoryA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCurrentDirectoryA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D130 dll=KERNEL32.dll import=ReadFile contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ReadFile)(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped)
 inline std::uint32_t shim_ReadFile(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ReadFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ReadFile(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D134 dll=KERNEL32.dll import=WriteFile contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *WriteFile)(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped)
 inline std::uint32_t shim_WriteFile(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!WriteFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::WriteFile(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D138 dll=KERNEL32.dll import=LocalAlloc contract=ok disposition=semantic
 // WinAPI: HLOCAL (__stdcall *LocalAlloc)(UINT uFlags, SIZE_T uBytes)
 inline std::uint32_t shim_LocalAlloc(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LocalAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LocalAlloc(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D13C dll=KERNEL32.dll import=InitializeCriticalSection contract=ok disposition=semantic
 // WinAPI: void (__stdcall *InitializeCriticalSection)(LPCRITICAL_SECTION lpCriticalSection)
 inline std::uint32_t shim_InitializeCriticalSection(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InitializeCriticalSection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InitializeCriticalSection(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D140 dll=KERNEL32.dll import=DeleteCriticalSection contract=ok disposition=semantic
 // WinAPI: void (__stdcall *DeleteCriticalSection)(LPCRITICAL_SECTION lpCriticalSection)
 inline std::uint32_t shim_DeleteCriticalSection(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DeleteCriticalSection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DeleteCriticalSection(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D144 dll=KERNEL32.dll import=EnterCriticalSection contract=ok disposition=semantic
 // WinAPI: void (__stdcall *EnterCriticalSection)(LPCRITICAL_SECTION lpCriticalSection)
 inline std::uint32_t shim_EnterCriticalSection(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!EnterCriticalSection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::EnterCriticalSection(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D148 dll=KERNEL32.dll import=LeaveCriticalSection contract=ok disposition=semantic
 // WinAPI: void (__stdcall *LeaveCriticalSection)(LPCRITICAL_SECTION lpCriticalSection)
 inline std::uint32_t shim_LeaveCriticalSection(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LeaveCriticalSection"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LeaveCriticalSection(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D14C dll=KERNEL32.dll import=SetEvent contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetEvent)(HANDLE hEvent)
 inline std::uint32_t shim_SetEvent(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetEvent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetEvent(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D150 dll=KERNEL32.dll import=WaitForSingleObject contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *WaitForSingleObject)(HANDLE hHandle, DWORD dwMilliseconds)
 inline std::uint32_t shim_WaitForSingleObject(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!WaitForSingleObject"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::WaitForSingleObject(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D154 dll=KERNEL32.dll import=ResetEvent contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ResetEvent)(HANDLE hEvent)
 inline std::uint32_t shim_ResetEvent(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ResetEvent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ResetEvent(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D158 dll=KERNEL32.dll import=CloseHandle contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *CloseHandle)(HANDLE hObject)
 inline std::uint32_t shim_CloseHandle(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CloseHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CloseHandle(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D15C dll=KERNEL32.dll import=WaitForMultipleObjects contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *WaitForMultipleObjects)(DWORD nCount, const HANDLE *lpHandles, BOOL bWaitAll, DWORD dwMilliseconds)
 inline std::uint32_t shim_WaitForMultipleObjects(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!WaitForMultipleObjects"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::WaitForMultipleObjects(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D160 dll=KERNEL32.dll import=GetLastError contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetLastError)()
 inline std::uint32_t shim_GetLastError() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetLastError"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetLastError(::age::runtime::current_thread());
 }
 
 // slot=0x0051D164 dll=KERNEL32.dll import=CreateThread contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateThread)(LPSECURITY_ATTRIBUTES lpThreadAttributes, SIZE_T dwStackSize, LPTHREAD_START_ROUTINE lpStartAddress, LPVOID lpParameter, DWORD dwCreationFlags, LPDWORD lpThreadId)
 inline std::uint32_t shim_CreateThread(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateThread(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 // slot=0x0051D168 dll=KERNEL32.dll import=LocalFree contract=ok disposition=semantic
 // WinAPI: HLOCAL (__stdcall *LocalFree)(HLOCAL hMem)
 inline std::uint32_t shim_LocalFree(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LocalFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LocalFree(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D16C dll=KERNEL32.dll import=GetFileAttributesA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetFileAttributesA)(LPCSTR lpFileName)
 inline std::uint32_t shim_GetFileAttributesA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetFileAttributesA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetFileAttributesA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D170 dll=KERNEL32.dll import=GetVolumeInformationA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetVolumeInformationA)(LPCSTR lpRootPathName, LPSTR lpVolumeNameBuffer, DWORD nVolumeNameSize, LPDWORD lpVolumeSerialNumber, LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)
 inline std::uint32_t shim_GetVolumeInformationA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetVolumeInformationA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetVolumeInformationA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 // slot=0x0051D174 dll=KERNEL32.dll import=GetDriveTypeA contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *GetDriveTypeA)(LPCSTR lpRootPathName)
 inline std::uint32_t shim_GetDriveTypeA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetDriveTypeA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetDriveTypeA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D178 dll=KERNEL32.dll import=GetLogicalDrives contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetLogicalDrives)()
 inline std::uint32_t shim_GetLogicalDrives() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetLogicalDrives"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetLogicalDrives(::age::runtime::current_thread());
 }
 
 // slot=0x0051D17C dll=KERNEL32.dll import=InterlockedDecrement contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *InterlockedDecrement)(volatile LONG *lpAddend)
 inline std::uint32_t shim_InterlockedDecrement(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InterlockedDecrement"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InterlockedDecrement(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D180 dll=KERNEL32.dll import=InterlockedIncrement contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *InterlockedIncrement)(volatile LONG *lpAddend)
 inline std::uint32_t shim_InterlockedIncrement(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InterlockedIncrement"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InterlockedIncrement(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D184 dll=KERNEL32.dll import=Sleep contract=ok disposition=semantic
 // WinAPI: void (__stdcall *Sleep)(DWORD dwMilliseconds)
 inline std::uint32_t shim_Sleep(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!Sleep"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::Sleep(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D188 dll=KERNEL32.dll import=GetCurrentThreadId contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetCurrentThreadId)()
 inline std::uint32_t shim_GetCurrentThreadId() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCurrentThreadId"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCurrentThreadId(::age::runtime::current_thread());
 }
 
 // slot=0x0051D18C dll=KERNEL32.dll import=WideCharToMultiByte contract=ok disposition=semantic
 // WinAPI: int (__stdcall *WideCharToMultiByte)(UINT CodePage, DWORD dwFlags, LPCWCH lpWideCharStr, int cchWideChar, LPSTR lpMultiByteStr, int cbMultiByte, LPCCH lpDefaultChar, LPBOOL lpUsedDefaultChar)
 inline std::uint32_t shim_WideCharToMultiByte(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!WideCharToMultiByte"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::WideCharToMultiByte(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 // slot=0x0051D190 dll=KERNEL32.dll import=FreeLibrary contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *FreeLibrary)(HMODULE hLibModule)
 inline std::uint32_t shim_FreeLibrary(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FreeLibrary"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FreeLibrary(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D194 dll=KERNEL32.dll import=LoadLibraryA contract=ok disposition=semantic
 // WinAPI: HMODULE (__stdcall *LoadLibraryA)(LPCSTR lpLibFileName)
 inline std::uint32_t shim_LoadLibraryA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LoadLibraryA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LoadLibraryA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D198 dll=KERNEL32.dll import=GetVersionExA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetVersionExA)(LPOSVERSIONINFOA lpVersionInformation)
 inline std::uint32_t shim_GetVersionExA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetVersionExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetVersionExA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D19C dll=KERNEL32.dll import=MoveFileA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *MoveFileA)(LPCSTR lpExistingFileName, LPCSTR lpNewFileName)
 inline std::uint32_t shim_MoveFileA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!MoveFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::MoveFileA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1A0 dll=KERNEL32.dll import=DeleteFileA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DeleteFileA)(LPCSTR lpFileName)
 inline std::uint32_t shim_DeleteFileA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DeleteFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DeleteFileA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D1A4 dll=KERNEL32.dll import=CopyFileA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *CopyFileA)(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, BOOL bFailIfExists)
 inline std::uint32_t shim_CopyFileA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CopyFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CopyFileA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D1A8 dll=KERNEL32.dll import=VirtualFree contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *VirtualFree)(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
 inline std::uint32_t shim_VirtualFree(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!VirtualFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::VirtualFree(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D1AC dll=KERNEL32.dll import=OutputDebugStringA contract=ok disposition=semantic
 // WinAPI: void (__stdcall *OutputDebugStringA)(LPCSTR lpOutputString)
 inline std::uint32_t shim_OutputDebugStringA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!OutputDebugStringA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::OutputDebugStringA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D1B0 dll=KERNEL32.dll import=VirtualLock contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *VirtualLock)(LPVOID lpAddress, SIZE_T dwSize)
 inline std::uint32_t shim_VirtualLock(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!VirtualLock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::VirtualLock(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1B4 dll=KERNEL32.dll import=VirtualAlloc contract=ok disposition=semantic
 // WinAPI: LPVOID (__stdcall *VirtualAlloc)(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect)
 inline std::uint32_t shim_VirtualAlloc(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!VirtualAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::VirtualAlloc(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D1B8 dll=KERNEL32.dll import=GetLocalTime contract=ok disposition=semantic
 // WinAPI: void (__stdcall *GetLocalTime)(LPSYSTEMTIME lpSystemTime)
 inline std::uint32_t shim_GetLocalTime(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetLocalTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetLocalTime(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D1BC dll=KERNEL32.dll import=GetUserDefaultLCID contract=ok disposition=semantic
 // WinAPI: LCID (__stdcall *GetUserDefaultLCID)()
 inline std::uint32_t shim_GetUserDefaultLCID() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetUserDefaultLCID"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetUserDefaultLCID(::age::runtime::current_thread());
 }
 
 // slot=0x0051D1C0 dll=KERNEL32.dll import=GetSystemDefaultLCID contract=ok disposition=semantic
 // WinAPI: LCID (__stdcall *GetSystemDefaultLCID)()
 inline std::uint32_t shim_GetSystemDefaultLCID() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetSystemDefaultLCID"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetSystemDefaultLCID(::age::runtime::current_thread());
 }
 
 // slot=0x0051D1C4 dll=KERNEL32.dll import=CreateDirectoryA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *CreateDirectoryA)(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecurityAttributes)
 inline std::uint32_t shim_CreateDirectoryA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateDirectoryA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateDirectoryA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1C8 dll=KERNEL32.dll import=CreateProcessA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *CreateProcessA)(LPCSTR lpApplicationName, LPSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes, LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment, LPCSTR lpCurrentDirectory, LPSTARTUPINFOA lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation)
 inline std::uint32_t shim_CreateProcessA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7, std::uint32_t arg8, std::uint32_t arg9) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateProcessA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateProcessA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9);
 }
 
 // slot=0x0051D1CC dll=KERNEL32.dll import=lstrlenA contract=ok disposition=semantic
 // WinAPI: int (__stdcall *lstrlenA)(LPCSTR lpString)
 inline std::uint32_t shim_lstrlenA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!lstrlenA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::lstrlenA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D1D0 dll=KERNEL32.dll import=SetFilePointerEx contract=wide_or_aggregate disposition=fixed_stdcall
 // WinAPI: BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, DWORD dist_lo, DWORD dist_hi, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
 inline std::uint32_t shim_SetFilePointerEx(std::uint32_t hFile, std::uint32_t dist_lo, std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, std::uint32_t dwMoveMethod) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetFilePointerEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetFilePointerEx(::age::runtime::current_thread(), hFile, dist_lo, dist_hi, lpNewFilePointer, dwMoveMethod);
 }
 
 // slot=0x0051D1D4 dll=KERNEL32.dll import=CreateEventA contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateEventA)(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCSTR lpName)
 inline std::uint32_t shim_CreateEventA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateEventA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateEventA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D1D8 dll=KERNEL32.dll import=InitializeCriticalSectionAndSpinCount contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *InitializeCriticalSectionAndSpinCount)(LPCRITICAL_SECTION lpCriticalSection, DWORD dwSpinCount)
 inline std::uint32_t shim_InitializeCriticalSectionAndSpinCount(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InitializeCriticalSectionAndSpinCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InitializeCriticalSectionAndSpinCount(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1DC dll=KERNEL32.dll import=RaiseException contract=ok disposition=semantic
 // WinAPI: void (__stdcall *RaiseException)(DWORD dwExceptionCode, DWORD dwExceptionFlags, DWORD nNumberOfArguments, const ULONG_PTR *lpArguments)
 inline std::uint32_t shim_RaiseException(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!RaiseException"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::RaiseException(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D1E0 dll=KERNEL32.dll import=MultiByteToWideChar contract=ok disposition=semantic
 // WinAPI: int (__stdcall *MultiByteToWideChar)(UINT CodePage, DWORD dwFlags, LPCCH lpMultiByteStr, int cbMultiByte, LPWSTR lpWideCharStr, int cchWideChar)
 inline std::uint32_t shim_MultiByteToWideChar(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!MultiByteToWideChar"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::MultiByteToWideChar(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 // slot=0x0051D1E4 dll=KERNEL32.dll import=GetComputerNameA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetComputerNameA)(LPSTR lpBuffer, LPDWORD nSize)
 inline std::uint32_t shim_GetComputerNameA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetComputerNameA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetComputerNameA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1E8 dll=KERNEL32.dll import=SetFileAttributesA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetFileAttributesA)(LPCSTR lpFileName, DWORD dwFileAttributes)
 inline std::uint32_t shim_SetFileAttributesA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetFileAttributesA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetFileAttributesA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1EC dll=KERNEL32.dll import=SetFileTime contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetFileTime)(HANDLE hFile, const FILETIME *lpCreationTime, const FILETIME *lpLastAccessTime, const FILETIME *lpLastWriteTime)
 inline std::uint32_t shim_SetFileTime(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetFileTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetFileTime(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D1F0 dll=KERNEL32.dll import=GetFileTime contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetFileTime)(HANDLE hFile, LPFILETIME lpCreationTime, LPFILETIME lpLastAccessTime, LPFILETIME lpLastWriteTime)
 inline std::uint32_t shim_GetFileTime(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetFileTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetFileTime(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D1F4 dll=KERNEL32.dll import=GetModuleFileNameA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetModuleFileNameA)(HMODULE hModule, LPSTR lpFilename, DWORD nSize)
 inline std::uint32_t shim_GetModuleFileNameA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetModuleFileNameA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetModuleFileNameA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D1F8 dll=KERNEL32.dll import=SetThreadPriority contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetThreadPriority)(HANDLE hThread, int nPriority)
 inline std::uint32_t shim_SetThreadPriority(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetThreadPriority"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetThreadPriority(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D1FC dll=KERNEL32.dll import=ResumeThread contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *ResumeThread)(HANDLE hThread)
 inline std::uint32_t shim_ResumeThread(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ResumeThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ResumeThread(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D200 dll=KERNEL32.dll import=GetTempFileNameA contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *GetTempFileNameA)(LPCSTR lpPathName, LPCSTR lpPrefixString, UINT uUnique, LPSTR lpTempFileName)
 inline std::uint32_t shim_GetTempFileNameA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetTempFileNameA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetTempFileNameA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D204 dll=KERNEL32.dll import=GetTempPathA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetTempPathA)(DWORD nBufferLength, LPSTR lpBuffer)
 inline std::uint32_t shim_GetTempPathA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetTempPathA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetTempPathA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D208 dll=KERNEL32.dll import=GetStartupInfoA contract=ok disposition=semantic
 // WinAPI: void (__stdcall *GetStartupInfoA)(LPSTARTUPINFOA lpStartupInfo)
 inline std::uint32_t shim_GetStartupInfoA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetStartupInfoA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetStartupInfoA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D20C dll=KERNEL32.dll import=SetCurrentDirectoryA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetCurrentDirectoryA)(LPCSTR lpPathName)
 inline std::uint32_t shim_SetCurrentDirectoryA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetCurrentDirectoryA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetCurrentDirectoryA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D210 dll=KERNEL32.dll import=CreateSemaphoreA contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateSemaphoreA)(LPSECURITY_ATTRIBUTES lpSemaphoreAttributes, LONG lInitialCount, LONG lMaximumCount, LPCSTR lpName)
 inline std::uint32_t shim_CreateSemaphoreA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateSemaphoreA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateSemaphoreA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D214 dll=KERNEL32.dll import=CreateTimerQueueTimer contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *CreateTimerQueueTimer)(PHANDLE phNewTimer, HANDLE TimerQueue, WAITORTIMERCALLBACK Callback, PVOID Parameter, DWORD DueTime, DWORD Period, ULONG Flags)
 inline std::uint32_t shim_CreateTimerQueueTimer(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateTimerQueueTimer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateTimerQueueTimer(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D218 dll=KERNEL32.dll import=DeleteTimerQueueTimer contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DeleteTimerQueueTimer)(HANDLE TimerQueue, HANDLE Timer, HANDLE CompletionEvent)
 inline std::uint32_t shim_DeleteTimerQueueTimer(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DeleteTimerQueueTimer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DeleteTimerQueueTimer(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D21C dll=KERNEL32.dll import=CreateTimerQueue contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateTimerQueue)()
 inline std::uint32_t shim_CreateTimerQueue() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateTimerQueue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateTimerQueue(::age::runtime::current_thread());
 }
 
 // slot=0x0051D220 dll=KERNEL32.dll import=HeapReAlloc contract=ok disposition=semantic
 // WinAPI: LPVOID (__stdcall *HeapReAlloc)(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem, SIZE_T dwBytes)
 inline std::uint32_t shim_HeapReAlloc(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapReAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapReAlloc(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D224 dll=KERNEL32.dll import=ExitProcess contract=ok disposition=semantic
 // WinAPI: void (__stdcall __noreturn *ExitProcess)(UINT uExitCode)
 inline std::uint32_t shim_ExitProcess(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ExitProcess"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ExitProcess(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D228 dll=KERNEL32.dll import=GetModuleHandleW contract=ok disposition=semantic
 // WinAPI: HMODULE (__stdcall *GetModuleHandleW)(LPCWSTR lpModuleName)
 inline std::uint32_t shim_GetModuleHandleW(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetModuleHandleW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetModuleHandleW(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D22C dll=KERNEL32.dll import=GetSystemTimeAsFileTime contract=ok disposition=semantic
 // WinAPI: void (__stdcall *GetSystemTimeAsFileTime)(LPFILETIME lpSystemTimeAsFileTime)
 inline std::uint32_t shim_GetSystemTimeAsFileTime(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetSystemTimeAsFileTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetSystemTimeAsFileTime(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D230 dll=KERNEL32.dll import=GetStartupInfoW contract=ok disposition=semantic
 // WinAPI: void (__stdcall *GetStartupInfoW)(LPSTARTUPINFOW lpStartupInfo)
 inline std::uint32_t shim_GetStartupInfoW(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetStartupInfoW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetStartupInfoW(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D234 dll=KERNEL32.dll import=HeapSetInformation contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *HeapSetInformation)(HANDLE HeapHandle, HEAP_INFORMATION_CLASS HeapInformationClass, PVOID HeapInformation, SIZE_T HeapInformationLength)
 inline std::uint32_t shim_HeapSetInformation(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapSetInformation"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapSetInformation(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D238 dll=KERNEL32.dll import=GetCommandLineA contract=ok disposition=semantic
 // WinAPI: LPSTR (__stdcall *GetCommandLineA)()
 inline std::uint32_t shim_GetCommandLineA() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCommandLineA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCommandLineA(::age::runtime::current_thread());
 }
 
 // slot=0x0051D23C dll=KERNEL32.dll import=GetThreadTimes contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetThreadTimes)(HANDLE hThread, LPFILETIME lpCreationTime, LPFILETIME lpExitTime, LPFILETIME lpKernelTime, LPFILETIME lpUserTime)
 inline std::uint32_t shim_GetThreadTimes(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetThreadTimes"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetThreadTimes(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D240 dll=KERNEL32.dll import=FreeLibraryAndExitThread contract=ok disposition=semantic
 // WinAPI: void (__stdcall __noreturn *FreeLibraryAndExitThread)(HMODULE hLibModule, DWORD dwExitCode)
 inline std::uint32_t shim_FreeLibraryAndExitThread(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FreeLibraryAndExitThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FreeLibraryAndExitThread(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D244 dll=KERNEL32.dll import=GetModuleFileNameW contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetModuleFileNameW)(HMODULE hModule, LPWSTR lpFilename, DWORD nSize)
 inline std::uint32_t shim_GetModuleFileNameW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetModuleFileNameW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetModuleFileNameW(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D248 dll=KERNEL32.dll import=LoadLibraryW contract=ok disposition=semantic
 // WinAPI: HMODULE (__stdcall *LoadLibraryW)(LPCWSTR lpLibFileName)
 inline std::uint32_t shim_LoadLibraryW(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!LoadLibraryW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::LoadLibraryW(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D24C dll=KERNEL32.dll import=SwitchToThread contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SwitchToThread)()
 inline std::uint32_t shim_SwitchToThread() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SwitchToThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SwitchToThread(::age::runtime::current_thread());
 }
 
 // slot=0x0051D250 dll=KERNEL32.dll import=TlsGetValue contract=ok disposition=semantic
 // WinAPI: LPVOID (__stdcall *TlsGetValue)(DWORD dwTlsIndex)
 inline std::uint32_t shim_TlsGetValue(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!TlsGetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::TlsGetValue(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D254 dll=KERNEL32.dll import=HeapAlloc contract=ok disposition=semantic
 // WinAPI: LPVOID (__stdcall *HeapAlloc)(HANDLE hHeap, DWORD dwFlags, SIZE_T dwBytes)
 inline std::uint32_t shim_HeapAlloc(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapAlloc(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D258 dll=KERNEL32.dll import=HeapFree contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *HeapFree)(HANDLE hHeap, DWORD dwFlags, LPVOID lpMem)
 inline std::uint32_t shim_HeapFree(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!HeapFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::HeapFree(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D25C dll=KERNEL32.dll import=ExitThread contract=ok disposition=semantic
 // WinAPI: void (__stdcall __noreturn *ExitThread)(DWORD dwExitCode)
 inline std::uint32_t shim_ExitThread(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ExitThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ExitThread(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D260 dll=KERNEL32.dll import=DecodePointer contract=ok disposition=semantic
 // WinAPI: PVOID (__stdcall *DecodePointer)(PVOID Ptr)
 inline std::uint32_t shim_DecodePointer(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DecodePointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DecodePointer(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D264 dll=KERNEL32.dll import=EncodePointer contract=ok disposition=semantic
 // WinAPI: PVOID (__stdcall *EncodePointer)(PVOID Ptr)
 inline std::uint32_t shim_EncodePointer(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!EncodePointer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::EncodePointer(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D268 dll=KERNEL32.dll import=RtlUnwind contract=ok disposition=semantic
 // WinAPI: void (__stdcall *RtlUnwind)(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD ExceptionRecord, PVOID ReturnValue)
 inline std::uint32_t shim_RtlUnwind(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!RtlUnwind"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::RtlUnwind(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D26C dll=KERNEL32.dll import=MulDiv contract=ok disposition=semantic
 // WinAPI: int (__stdcall *MulDiv)(int nNumber, int nNumerator, int nDenominator)
 inline std::uint32_t shim_MulDiv(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!MulDiv"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::MulDiv(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D270 dll=KERNEL32.dll import=GetCurrentProcess contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *GetCurrentProcess)()
 inline std::uint32_t shim_GetCurrentProcess() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCurrentProcess"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCurrentProcess(::age::runtime::current_thread());
 }
 
 // slot=0x0051D274 dll=KERNEL32.dll import=DuplicateHandle contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DuplicateHandle)(HANDLE hSourceProcessHandle, HANDLE hSourceHandle, HANDLE hTargetProcessHandle, LPHANDLE lpTargetHandle, DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwOptions)
 inline std::uint32_t shim_DuplicateHandle(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!DuplicateHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::DuplicateHandle(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D278 dll=KERNEL32.dll import=GetSystemInfo contract=ok disposition=semantic
 // WinAPI: void (__stdcall *GetSystemInfo)(LPSYSTEM_INFO lpSystemInfo)
 inline std::uint32_t shim_GetSystemInfo(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetSystemInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetSystemInfo(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D27C dll=KERNEL32.dll import=ReleaseSemaphore contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ReleaseSemaphore)(HANDLE hSemaphore, LONG lReleaseCount, LPLONG lpPreviousCount)
 inline std::uint32_t shim_ReleaseSemaphore(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!ReleaseSemaphore"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::ReleaseSemaphore(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D280 dll=KERNEL32.dll import=GetTickCount contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetTickCount)()
 inline std::uint32_t shim_GetTickCount() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetTickCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetTickCount(::age::runtime::current_thread());
 }
 
 // slot=0x0051D284 dll=KERNEL32.dll import=GetCurrentThread contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *GetCurrentThread)()
 inline std::uint32_t shim_GetCurrentThread() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetCurrentThread"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetCurrentThread(::age::runtime::current_thread());
 }
 
 // slot=0x0051D288 dll=KERNEL32.dll import=GetThreadPriority contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetThreadPriority)(HANDLE hThread)
 inline std::uint32_t shim_GetThreadPriority(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetThreadPriority"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetThreadPriority(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D28C dll=KERNEL32.dll import=GetEnvironmentStringsW contract=ok disposition=semantic
 // WinAPI: LPWCH (__stdcall *GetEnvironmentStringsW)()
 inline std::uint32_t shim_GetEnvironmentStringsW() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetEnvironmentStringsW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetEnvironmentStringsW(::age::runtime::current_thread());
 }
 
 // slot=0x0051D290 dll=KERNEL32.dll import=GetModuleHandleA contract=ok disposition=semantic
 // WinAPI: HMODULE (__stdcall *GetModuleHandleA)(LPCSTR lpModuleName)
 inline std::uint32_t shim_GetModuleHandleA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetModuleHandleA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetModuleHandleA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D294 dll=KERNEL32.dll import=FreeEnvironmentStringsW contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *FreeEnvironmentStringsW)(LPWCH penv)
 inline std::uint32_t shim_FreeEnvironmentStringsW(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!FreeEnvironmentStringsW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::FreeEnvironmentStringsW(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D298 dll=KERNEL32.dll import=SetThreadAffinityMask contract=ok disposition=semantic
 // WinAPI: DWORD_PTR (__stdcall *SetThreadAffinityMask)(HANDLE hThread, DWORD_PTR dwThreadAffinityMask)
 inline std::uint32_t shim_SetThreadAffinityMask(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!SetThreadAffinityMask"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::SetThreadAffinityMask(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D29C dll=KERNEL32.dll import=VirtualProtect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *VirtualProtect)(LPVOID lpAddress, SIZE_T dwSize, DWORD flNewProtect, PDWORD lpflOldProtect)
 inline std::uint32_t shim_VirtualProtect(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!VirtualProtect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::VirtualProtect(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D2A0 dll=KERNEL32.dll import=GetProcessAffinityMask contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetProcessAffinityMask)(HANDLE hProcess, PDWORD_PTR lpProcessAffinityMask, PDWORD_PTR lpSystemAffinityMask)
 inline std::uint32_t shim_GetProcessAffinityMask(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetProcessAffinityMask"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetProcessAffinityMask(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D2A4 dll=KERNEL32.dll import=GetVersionExW contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetVersionExW)(LPOSVERSIONINFOW lpVersionInformation)
 inline std::uint32_t shim_GetVersionExW(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetVersionExW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetVersionExW(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2A8 dll=KERNEL32.dll import=GetStdHandle contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *GetStdHandle)(DWORD nStdHandle)
 inline std::uint32_t shim_GetStdHandle(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetStdHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetStdHandle(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2AC dll=KERNEL32.dll import=InitializeSListHead contract=ok disposition=semantic
 // WinAPI: void (__stdcall *InitializeSListHead)(PSLIST_HEADER ListHead)
 inline std::uint32_t shim_InitializeSListHead(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InitializeSListHead"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InitializeSListHead(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2B0 dll=KERNEL32.dll import=InterlockedPushEntrySList contract=ok disposition=semantic
 // WinAPI: PSLIST_ENTRY (__stdcall *InterlockedPushEntrySList)(PSLIST_HEADER ListHead, PSLIST_ENTRY ListEntry)
 inline std::uint32_t shim_InterlockedPushEntrySList(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InterlockedPushEntrySList"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InterlockedPushEntrySList(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2B4 dll=KERNEL32.dll import=QueryDepthSList contract=ok disposition=semantic
 // WinAPI: USHORT (__stdcall *QueryDepthSList)(PSLIST_HEADER ListHead)
 inline std::uint32_t shim_QueryDepthSList(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!QueryDepthSList"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::QueryDepthSList(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2B8 dll=KERNEL32.dll import=CreateSemaphoreW contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateSemaphoreW)(LPSECURITY_ATTRIBUTES lpSemaphoreAttributes, LONG lInitialCount, LONG lMaximumCount, LPCWSTR lpName)
 inline std::uint32_t shim_CreateSemaphoreW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateSemaphoreW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateSemaphoreW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D2BC dll=KERNEL32.dll import=InterlockedPopEntrySList contract=ok disposition=semantic
 // WinAPI: PSLIST_ENTRY (__stdcall *InterlockedPopEntrySList)(PSLIST_HEADER ListHead)
 inline std::uint32_t shim_InterlockedPopEntrySList(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InterlockedPopEntrySList"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InterlockedPopEntrySList(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2C0 dll=KERNEL32.dll import=InterlockedFlushSList contract=ok disposition=semantic
 // WinAPI: PSLIST_ENTRY (__stdcall *InterlockedFlushSList)(PSLIST_HEADER ListHead)
 inline std::uint32_t shim_InterlockedFlushSList(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!InterlockedFlushSList"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::InterlockedFlushSList(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2C4 dll=KERNEL32.dll import=CreateEventW contract=ok disposition=semantic
 // WinAPI: HANDLE (__stdcall *CreateEventW)(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCWSTR lpName)
 inline std::uint32_t shim_CreateEventW(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!CreateEventW"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::CreateEventW(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D2C8 dll=KERNEL32.dll import=GetProcAddress contract=ok disposition=semantic
 // WinAPI: FARPROC (__stdcall *GetProcAddress)(HMODULE hModule, LPCSTR lpProcName)
 inline std::uint32_t shim_GetProcAddress(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"kernel32!GetProcAddress"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::kernel32::GetProcAddress(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2D0 dll=MF.dll import=MFCreateTopologyNode contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateTopologyNode)(MF_TOPOLOGY_TYPE NodeType, IMFTopologyNode **ppNode)
 inline std::uint32_t shim_MFCreateTopologyNode(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateTopologyNode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateTopologyNode(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2D4 dll=MF.dll import=MFGetService contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFGetService)(IUnknown *punkObject, const GUID *const guidService, const IID *const riid, LPVOID *ppvObject)
 inline std::uint32_t shim_MFGetService(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFGetService"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFGetService(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D2D8 dll=MF.dll import=MFCreateVideoRendererActivate contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateVideoRendererActivate)(HWND hwndVideo, IMFActivate **ppActivate)
 inline std::uint32_t shim_MFCreateVideoRendererActivate(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateVideoRendererActivate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateVideoRendererActivate(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2DC dll=MF.dll import=MFCreateAudioRendererActivate contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateAudioRendererActivate)(IMFActivate **ppActivate)
 inline std::uint32_t shim_MFCreateAudioRendererActivate(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateAudioRendererActivate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateAudioRendererActivate(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2E0 dll=MF.dll import=MFCreateTopology contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateTopology)(IMFTopology **ppTopo)
 inline std::uint32_t shim_MFCreateTopology(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateTopology"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateTopology(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2E4 dll=MF.dll import=MFCreateMediaSession contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateMediaSession)(IMFAttributes *pConfiguration, IMFMediaSession **ppMediaSession)
 inline std::uint32_t shim_MFCreateMediaSession(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateMediaSession"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateMediaSession(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2E8 dll=MF.dll import=MFCreateSourceResolver contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateSourceResolver)(IMFSourceResolver **ppISourceResolver)
 inline std::uint32_t shim_MFCreateSourceResolver(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mf!MFCreateSourceResolver"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mf::MFCreateSourceResolver(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2F0 dll=MFPlat.DLL import=MFInvokeCallback contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFInvokeCallback)(IMFAsyncResult *pAsyncResult)
 inline std::uint32_t shim_MFInvokeCallback(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFInvokeCallback"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFInvokeCallback(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D2F4 dll=MFPlat.DLL import=MFCreateAsyncResult contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateAsyncResult)(IUnknown *punkObject, IMFAsyncCallback *pCallback, IUnknown *punkState, IMFAsyncResult **ppAsyncResult)
 inline std::uint32_t shim_MFCreateAsyncResult(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFCreateAsyncResult"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFCreateAsyncResult(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D2F8 dll=MFPlat.DLL import=MFCreateAttributes contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateAttributes)(IMFAttributes **ppMFAttributes, UINT32 cInitialSize)
 inline std::uint32_t shim_MFCreateAttributes(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFCreateAttributes"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFCreateAttributes(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D2FC dll=MFPlat.DLL import=MFShutdown contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFShutdown)()
 inline std::uint32_t shim_MFShutdown() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFShutdown"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFShutdown(::age::runtime::current_thread());
 }
 
 // slot=0x0051D300 dll=MFPlat.DLL import=MFStartup contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFStartup)(ULONG Version, DWORD dwFlags)
 inline std::uint32_t shim_MFStartup(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFStartup"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFStartup(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D304 dll=MFPlat.DLL import=MFCreateMediaType contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *MFCreateMediaType)(IMFMediaType **ppMFType)
 inline std::uint32_t shim_MFCreateMediaType(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"mfplat!MFCreateMediaType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::mfplat::MFCreateMediaType(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D30C dll=OLEAUT32.dll import=#8 contract=ok disposition=semantic
 // WinAPI: void (__stdcall *VariantInit)(VARIANTARG *pvarg)
 inline std::uint32_t shim_ordinal_0008(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"oleaut32!ordinal_0008"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::oleaut32::ordinal_0008(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D310 dll=OLEAUT32.dll import=#7 contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *SysStringLen)(BSTR pbstr)
 inline std::uint32_t shim_ordinal_0007(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"oleaut32!ordinal_0007"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::oleaut32::ordinal_0007(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D314 dll=OLEAUT32.dll import=#9 contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *VariantClear)(VARIANTARG *pvarg)
 inline std::uint32_t shim_ordinal_0009(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"oleaut32!ordinal_0009"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::oleaut32::ordinal_0009(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D31C dll=SHELL32.dll import=SHGetSpecialFolderPathA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SHGetSpecialFolderPathA)(HWND hwnd, LPSTR pszPath, int csidl, BOOL fCreate)
 inline std::uint32_t shim_SHGetSpecialFolderPathA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"shell32!SHGetSpecialFolderPathA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::shell32::SHGetSpecialFolderPathA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D324 dll=SHLWAPI.dll import=PathRemoveFileSpecA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *PathRemoveFileSpecA)(LPSTR pszPath)
 inline std::uint32_t shim_PathRemoveFileSpecA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"shlwapi!PathRemoveFileSpecA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::shlwapi::PathRemoveFileSpecA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D32C dll=USER32.dll import=UpdateWindow contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *UpdateWindow)(HWND hWnd)
 inline std::uint32_t shim_UpdateWindow(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!UpdateWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::UpdateWindow(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D330 dll=USER32.dll import=PostMessageA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *PostMessageA)(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 inline std::uint32_t shim_PostMessageA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!PostMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::PostMessageA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D334 dll=USER32.dll import=InvalidateRect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *InvalidateRect)(HWND hWnd, const RECT *lpRect, BOOL bErase)
 inline std::uint32_t shim_InvalidateRect(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!InvalidateRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::InvalidateRect(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D338 dll=USER32.dll import=ValidateRect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ValidateRect)(HWND hWnd, const RECT *lpRect)
 inline std::uint32_t shim_ValidateRect(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ValidateRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ValidateRect(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D33C dll=USER32.dll import=GetWindowLongA contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *GetWindowLongA)(HWND hWnd, int nIndex)
 inline std::uint32_t shim_GetWindowLongA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetWindowLongA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetWindowLongA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D340 dll=USER32.dll import=DefWindowProcA contract=ok disposition=semantic
 // WinAPI: LRESULT (__stdcall *DefWindowProcA)(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 inline std::uint32_t shim_DefWindowProcA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!DefWindowProcA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::DefWindowProcA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D344 dll=USER32.dll import=IsIconic contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsIconic)(HWND hWnd)
 inline std::uint32_t shim_IsIconic(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!IsIconic"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::IsIconic(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D348 dll=USER32.dll import=DestroyWindow contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DestroyWindow)(HWND hWnd)
 inline std::uint32_t shim_DestroyWindow(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!DestroyWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::DestroyWindow(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D34C dll=USER32.dll import=ShowWindow contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ShowWindow)(HWND hWnd, int nCmdShow)
 inline std::uint32_t shim_ShowWindow(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ShowWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ShowWindow(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D350 dll=USER32.dll import=PostQuitMessage contract=ok disposition=semantic
 // WinAPI: void (__stdcall *PostQuitMessage)(int nExitCode)
 inline std::uint32_t shim_PostQuitMessage(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!PostQuitMessage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::PostQuitMessage(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D354 dll=USER32.dll import=GetSystemMenu contract=ok disposition=semantic
 // WinAPI: HMENU (__stdcall *GetSystemMenu)(HWND hWnd, BOOL bRevert)
 inline std::uint32_t shim_GetSystemMenu(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetSystemMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetSystemMenu(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D358 dll=USER32.dll import=RemoveMenu contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *RemoveMenu)(HMENU hMenu, UINT uPosition, UINT uFlags)
 inline std::uint32_t shim_RemoveMenu(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!RemoveMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::RemoveMenu(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D35C dll=USER32.dll import=CreateWindowExA contract=ok disposition=semantic
 // WinAPI: HWND (__stdcall *CreateWindowExA)(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, DWORD dwStyle, int X, int Y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
 inline std::uint32_t shim_CreateWindowExA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7, std::uint32_t arg8, std::uint32_t arg9, std::uint32_t arg10, std::uint32_t arg11) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!CreateWindowExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::CreateWindowExA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11);
 }
 
 // slot=0x0051D360 dll=USER32.dll import=SetTimer contract=ok disposition=semantic
 // WinAPI: UINT_PTR (__stdcall *SetTimer)(HWND hWnd, UINT_PTR nIDEvent, UINT uElapse, TIMERPROC lpTimerFunc)
 inline std::uint32_t shim_SetTimer(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetTimer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetTimer(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D364 dll=USER32.dll import=GetMenu contract=ok disposition=semantic
 // WinAPI: HMENU (__stdcall *GetMenu)(HWND hWnd)
 inline std::uint32_t shim_GetMenu(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetMenu(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D368 dll=USER32.dll import=RegisterClassExA contract=ok disposition=semantic
 // WinAPI: ATOM (__stdcall *RegisterClassExA)(const WNDCLASSEXA *)
 inline std::uint32_t shim_RegisterClassExA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!RegisterClassExA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::RegisterClassExA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D36C dll=USER32.dll import=GetQueueStatus contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetQueueStatus)(UINT flags)
 inline std::uint32_t shim_GetQueueStatus(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetQueueStatus"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetQueueStatus(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D370 dll=USER32.dll import=RegisterWindowMessageA contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *RegisterWindowMessageA)(LPCSTR lpString)
 inline std::uint32_t shim_RegisterWindowMessageA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!RegisterWindowMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::RegisterWindowMessageA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D374 dll=USER32.dll import=MsgWaitForMultipleObjects contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *MsgWaitForMultipleObjects)(DWORD nCount, const HANDLE *pHandles, BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)
 inline std::uint32_t shim_MsgWaitForMultipleObjects(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!MsgWaitForMultipleObjects"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::MsgWaitForMultipleObjects(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
@@ -2658,588 +3083,784 @@ inline std::uint32_t shim_MsgWaitForMultipleObjects(std::uint32_t arg0, std::uin
 // WinAPI: int (__cdecl *wsprintfA)(_DWORD lpOut, const char *lpFmt, ...)
 template <typename... Args>
 inline std::uint32_t shim_wsprintfA(std::uint32_t lpOut, std::uint32_t lpFmt, Args... args) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!wsprintfA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::wsprintfA(::age::runtime::current_thread(), lpOut, lpFmt, args...);
 }
 
 // slot=0x0051D37C dll=USER32.dll import=SetRectEmpty contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetRectEmpty)(LPRECT lprc)
 inline std::uint32_t shim_SetRectEmpty(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetRectEmpty"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetRectEmpty(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D380 dll=USER32.dll import=ScreenToClient contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ScreenToClient)(HWND hWnd, LPPOINT lpPoint)
 inline std::uint32_t shim_ScreenToClient(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ScreenToClient"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ScreenToClient(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D384 dll=USER32.dll import=GetCursorPos contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetCursorPos)(LPPOINT lpPoint)
 inline std::uint32_t shim_GetCursorPos(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetCursorPos"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetCursorPos(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D388 dll=USER32.dll import=GetSubMenu contract=ok disposition=semantic
 // WinAPI: HMENU (__stdcall *GetSubMenu)(HMENU hMenu, int nPos)
 inline std::uint32_t shim_GetSubMenu(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetSubMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetSubMenu(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D38C dll=USER32.dll import=TrackPopupMenu contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TrackPopupMenu)(HMENU hMenu, UINT uFlags, int x, int y, int nReserved, HWND hWnd, const RECT *prcRect)
 inline std::uint32_t shim_TrackPopupMenu(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!TrackPopupMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::TrackPopupMenu(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D390 dll=USER32.dll import=DestroyMenu contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DestroyMenu)(HMENU hMenu)
 inline std::uint32_t shim_DestroyMenu(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!DestroyMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::DestroyMenu(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D394 dll=USER32.dll import=ShowCursor contract=ok disposition=semantic
 // WinAPI: int (__stdcall *ShowCursor)(BOOL bShow)
 inline std::uint32_t shim_ShowCursor(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ShowCursor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ShowCursor(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D398 dll=USER32.dll import=KillTimer contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *KillTimer)(HWND hWnd, UINT_PTR uIDEvent)
 inline std::uint32_t shim_KillTimer(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!KillTimer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::KillTimer(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D39C dll=USER32.dll import=LoadIconA contract=ok disposition=semantic
 // WinAPI: HICON (__stdcall *LoadIconA)(HINSTANCE hInstance, LPCSTR lpIconName)
 inline std::uint32_t shim_LoadIconA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!LoadIconA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::LoadIconA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3A0 dll=USER32.dll import=GetForegroundWindow contract=ok disposition=semantic
 // WinAPI: HWND (__stdcall *GetForegroundWindow)()
 inline std::uint32_t shim_GetForegroundWindow() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetForegroundWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetForegroundWindow(::age::runtime::current_thread());
 }
 
 // slot=0x0051D3A4 dll=USER32.dll import=MessageBoxA contract=ok disposition=semantic
 // WinAPI: int (__stdcall *MessageBoxA)(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType)
 inline std::uint32_t shim_MessageBoxA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!MessageBoxA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::MessageBoxA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D3A8 dll=USER32.dll import=GetClientRect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetClientRect)(HWND hWnd, LPRECT lpRect)
 inline std::uint32_t shim_GetClientRect(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetClientRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetClientRect(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3AC dll=USER32.dll import=GetWindowPlacement contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetWindowPlacement)(HWND hWnd, WINDOWPLACEMENT *lpwndpl)
 inline std::uint32_t shim_GetWindowPlacement(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetWindowPlacement"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetWindowPlacement(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3B0 dll=USER32.dll import=SendMessageA contract=ok disposition=semantic
 // WinAPI: LRESULT (__stdcall *SendMessageA)(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 inline std::uint32_t shim_SendMessageA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SendMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SendMessageA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D3B4 dll=USER32.dll import=SetWindowPos contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetWindowPos)(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy, UINT uFlags)
 inline std::uint32_t shim_SetWindowPos(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetWindowPos"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetWindowPos(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 // slot=0x0051D3B8 dll=USER32.dll import=GetUpdateRgn contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetUpdateRgn)(HWND hWnd, HRGN hRgn, BOOL bErase)
 inline std::uint32_t shim_GetUpdateRgn(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetUpdateRgn"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetUpdateRgn(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D3BC dll=USER32.dll import=ValidateRgn contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ValidateRgn)(HWND hWnd, HRGN hRgn)
 inline std::uint32_t shim_ValidateRgn(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ValidateRgn"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ValidateRgn(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3C0 dll=USER32.dll import=LoadCursorA contract=ok disposition=semantic
 // WinAPI: HCURSOR (__stdcall *LoadCursorA)(HINSTANCE hInstance, LPCSTR lpCursorName)
 inline std::uint32_t shim_LoadCursorA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!LoadCursorA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::LoadCursorA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3C4 dll=USER32.dll import=SetCursor contract=ok disposition=semantic
 // WinAPI: HCURSOR (__stdcall *SetCursor)(HCURSOR hCursor)
 inline std::uint32_t shim_SetCursor(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetCursor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetCursor(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D3C8 dll=USER32.dll import=PostThreadMessageA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *PostThreadMessageA)(DWORD idThread, UINT Msg, WPARAM wParam, LPARAM lParam)
 inline std::uint32_t shim_PostThreadMessageA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!PostThreadMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::PostThreadMessageA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D3CC dll=USER32.dll import=GetAsyncKeyState contract=ok disposition=semantic
 // WinAPI: SHORT (__stdcall *GetAsyncKeyState)(int vKey)
 inline std::uint32_t shim_GetAsyncKeyState(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetAsyncKeyState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetAsyncKeyState(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D3D0 dll=USER32.dll import=GetParent contract=ok disposition=semantic
 // WinAPI: HWND (__stdcall *GetParent)(HWND hWnd)
 inline std::uint32_t shim_GetParent(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetParent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetParent(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D3D4 dll=USER32.dll import=UnhookWindowsHookEx contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *UnhookWindowsHookEx)(HHOOK hhk)
 inline std::uint32_t shim_UnhookWindowsHookEx(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!UnhookWindowsHookEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::UnhookWindowsHookEx(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D3D8 dll=USER32.dll import=SetRect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetRect)(LPRECT lprc, int xLeft, int yTop, int xRight, int yBottom)
 inline std::uint32_t shim_SetRect(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetRect(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D3DC dll=USER32.dll import=ClientToScreen contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *ClientToScreen)(HWND hWnd, LPPOINT lpPoint)
 inline std::uint32_t shim_ClientToScreen(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!ClientToScreen"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::ClientToScreen(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3E0 dll=USER32.dll import=MonitorFromWindow contract=ok disposition=semantic
 // WinAPI: HMONITOR (__stdcall *MonitorFromWindow)(HWND hwnd, DWORD dwFlags)
 inline std::uint32_t shim_MonitorFromWindow(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!MonitorFromWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::MonitorFromWindow(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3E4 dll=USER32.dll import=GetMonitorInfoA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetMonitorInfoA)(HMONITOR hMonitor, LPMONITORINFO lpmi)
 inline std::uint32_t shim_GetMonitorInfoA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetMonitorInfoA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetMonitorInfoA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3E8 dll=USER32.dll import=SetWindowLongA contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *SetWindowLongA)(HWND hWnd, int nIndex, LONG dwNewLong)
 inline std::uint32_t shim_SetWindowLongA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetWindowLongA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetWindowLongA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D3EC dll=USER32.dll import=SetMenu contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetMenu)(HWND hWnd, HMENU hMenu)
 inline std::uint32_t shim_SetMenu(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetMenu"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetMenu(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3F0 dll=USER32.dll import=LoadMenuA contract=ok disposition=semantic
 // WinAPI: HMENU (__stdcall *LoadMenuA)(HINSTANCE hInstance, LPCSTR lpMenuName)
 inline std::uint32_t shim_LoadMenuA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!LoadMenuA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::LoadMenuA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D3F4 dll=USER32.dll import=DrawMenuBar contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *DrawMenuBar)(HWND hWnd)
 inline std::uint32_t shim_DrawMenuBar(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!DrawMenuBar"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::DrawMenuBar(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D3F8 dll=USER32.dll import=PeekMessageA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *PeekMessageA)(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax, UINT wRemoveMsg)
 inline std::uint32_t shim_PeekMessageA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!PeekMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::PeekMessageA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D3FC dll=USER32.dll import=GetMessageA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetMessageA)(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax)
 inline std::uint32_t shim_GetMessageA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetMessageA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D400 dll=USER32.dll import=TranslateMessage contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *TranslateMessage)(const MSG *lpMsg)
 inline std::uint32_t shim_TranslateMessage(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!TranslateMessage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::TranslateMessage(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D404 dll=USER32.dll import=DispatchMessageA contract=ok disposition=semantic
 // WinAPI: LRESULT (__stdcall *DispatchMessageA)(const MSG *lpMsg)
 inline std::uint32_t shim_DispatchMessageA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!DispatchMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::DispatchMessageA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D408 dll=USER32.dll import=WaitMessage contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *WaitMessage)()
 inline std::uint32_t shim_WaitMessage() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!WaitMessage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::WaitMessage(::age::runtime::current_thread());
 }
 
 // slot=0x0051D40C dll=USER32.dll import=IsDialogMessageA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *IsDialogMessageA)(HWND hDlg, LPMSG lpMsg)
 inline std::uint32_t shim_IsDialogMessageA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!IsDialogMessageA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::IsDialogMessageA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D410 dll=USER32.dll import=SystemParametersInfoA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SystemParametersInfoA)(UINT uiAction, UINT uiParam, PVOID pvParam, UINT fWinIni)
 inline std::uint32_t shim_SystemParametersInfoA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SystemParametersInfoA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SystemParametersInfoA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D414 dll=USER32.dll import=GetWindowRect contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetWindowRect)(HWND hWnd, LPRECT lpRect)
 inline std::uint32_t shim_GetWindowRect(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetWindowRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetWindowRect(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D418 dll=USER32.dll import=SetCursorPos contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *SetCursorPos)(int X, int Y)
 inline std::uint32_t shim_SetCursorPos(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!SetCursorPos"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::SetCursorPos(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D41C dll=USER32.dll import=GetSystemMetrics contract=ok disposition=semantic
 // WinAPI: int (__stdcall *GetSystemMetrics)(int nIndex)
 inline std::uint32_t shim_GetSystemMetrics(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!GetSystemMetrics"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::GetSystemMetrics(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D420 dll=USER32.dll import=LoadCursorFromFileA contract=ok disposition=semantic
 // WinAPI: HCURSOR (__stdcall *LoadCursorFromFileA)(LPCSTR lpFileName)
 inline std::uint32_t shim_LoadCursorFromFileA(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"user32!LoadCursorFromFileA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::user32::LoadCursorFromFileA(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D428 dll=VERSION.dll import=VerQueryValueA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *VerQueryValueA)(LPCVOID pBlock, LPCSTR lpSubBlock, LPVOID *lplpBuffer, PUINT puLen)
 inline std::uint32_t shim_VerQueryValueA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"version!VerQueryValueA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::version::VerQueryValueA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D42C dll=VERSION.dll import=GetFileVersionInfoA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *GetFileVersionInfoA)(LPCSTR lptstrFilename, DWORD dwHandle, DWORD dwLen, LPVOID lpData)
 inline std::uint32_t shim_GetFileVersionInfoA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"version!GetFileVersionInfoA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::version::GetFileVersionInfoA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D430 dll=VERSION.dll import=GetFileVersionInfoSizeA contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *GetFileVersionInfoSizeA)(LPCSTR lptstrFilename, LPDWORD lpdwHandle)
 inline std::uint32_t shim_GetFileVersionInfoSizeA(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"version!GetFileVersionInfoSizeA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::version::GetFileVersionInfoSizeA(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D438 dll=WINMM.dll import=timeSetEvent contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *timeSetEvent)(UINT uDelay, UINT uResolution, LPTIMECALLBACK fptc, DWORD_PTR dwUser, UINT fuEvent)
 inline std::uint32_t shim_timeSetEvent(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeSetEvent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeSetEvent(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D43C dll=WINMM.dll import=mciGetErrorStringA contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *mciGetErrorStringA)(MCIERROR mcierr, LPSTR pszText, UINT cchText)
 inline std::uint32_t shim_mciGetErrorStringA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mciGetErrorStringA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mciGetErrorStringA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D440 dll=WINMM.dll import=mciSendCommandA contract=ok disposition=semantic
 // WinAPI: MCIERROR (__stdcall *mciSendCommandA)(MCIDEVICEID mciId, UINT uMsg, DWORD_PTR dwParam1, DWORD_PTR dwParam2)
 inline std::uint32_t shim_mciSendCommandA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mciSendCommandA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mciSendCommandA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D444 dll=WINMM.dll import=mixerClose contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mixerClose)(HMIXER hmx)
 inline std::uint32_t shim_mixerClose(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mixerClose"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mixerClose(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D448 dll=WINMM.dll import=mixerSetControlDetails contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mixerSetControlDetails)(HMIXEROBJ hmxobj, LPMIXERCONTROLDETAILS pmxcd, DWORD fdwDetails)
 inline std::uint32_t shim_mixerSetControlDetails(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mixerSetControlDetails"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mixerSetControlDetails(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D44C dll=WINMM.dll import=mixerOpen contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mixerOpen)(LPHMIXER phmx, UINT uMxId, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
 inline std::uint32_t shim_mixerOpen(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mixerOpen"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mixerOpen(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D450 dll=WINMM.dll import=timeGetTime contract=ok disposition=semantic
 // WinAPI: DWORD (__stdcall *timeGetTime)()
 inline std::uint32_t shim_timeGetTime() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeGetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeGetTime(::age::runtime::current_thread());
 }
 
 // slot=0x0051D454 dll=WINMM.dll import=timeBeginPeriod contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *timeBeginPeriod)(UINT uPeriod)
 inline std::uint32_t shim_timeBeginPeriod(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeBeginPeriod"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeBeginPeriod(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D458 dll=WINMM.dll import=timeGetDevCaps contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *timeGetDevCaps)(LPTIMECAPS ptc, UINT cbtc)
 inline std::uint32_t shim_timeGetDevCaps(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeGetDevCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeGetDevCaps(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D45C dll=WINMM.dll import=joyGetPosEx contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *joyGetPosEx)(UINT uJoyID, LPJOYINFOEX pji)
 inline std::uint32_t shim_joyGetPosEx(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!joyGetPosEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::joyGetPosEx(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D460 dll=WINMM.dll import=joyGetDevCapsA contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *joyGetDevCapsA)(UINT_PTR uJoyID, LPJOYCAPSA pjc, UINT cbjc)
 inline std::uint32_t shim_joyGetDevCapsA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!joyGetDevCapsA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::joyGetDevCapsA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D464 dll=WINMM.dll import=joyGetNumDevs contract=ok disposition=semantic
 // WinAPI: UINT (__stdcall *joyGetNumDevs)()
 inline std::uint32_t shim_joyGetNumDevs() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!joyGetNumDevs"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::joyGetNumDevs(::age::runtime::current_thread());
 }
 
 // slot=0x0051D468 dll=WINMM.dll import=mciSendStringA contract=ok disposition=semantic
 // WinAPI: MCIERROR (__stdcall *mciSendStringA)(LPCSTR lpstrCommand, LPSTR lpstrReturnString, UINT uReturnLength, HWND hwndCallback)
 inline std::uint32_t shim_mciSendStringA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mciSendStringA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mciSendStringA(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D46C dll=WINMM.dll import=mmioClose contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mmioClose)(HMMIO hmmio, UINT fuClose)
 inline std::uint32_t shim_mmioClose(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mmioClose"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mmioClose(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D470 dll=WINMM.dll import=mmioAscend contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mmioAscend)(HMMIO hmmio, LPMMCKINFO pmmcki, UINT fuAscend)
 inline std::uint32_t shim_mmioAscend(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mmioAscend"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mmioAscend(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D474 dll=WINMM.dll import=mmioRead contract=ok disposition=semantic
 // WinAPI: LONG (__stdcall *mmioRead)(HMMIO hmmio, HPSTR pch, LONG cch)
 inline std::uint32_t shim_mmioRead(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mmioRead"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mmioRead(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D478 dll=WINMM.dll import=mmioDescend contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *mmioDescend)(HMMIO hmmio, LPMMCKINFO pmmcki, const MMCKINFO *pmmckiParent, UINT fuDescend)
 inline std::uint32_t shim_mmioDescend(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mmioDescend"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mmioDescend(::age::runtime::current_thread(), arg0, arg1, arg2, arg3);
 }
 
 // slot=0x0051D47C dll=WINMM.dll import=mmioOpenA contract=ok disposition=semantic
 // WinAPI: HMMIO (__stdcall *mmioOpenA)(LPSTR pszFileName, LPMMIOINFO pmmioinfo, DWORD fdwOpen)
 inline std::uint32_t shim_mmioOpenA(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!mmioOpenA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::mmioOpenA(::age::runtime::current_thread(), arg0, arg1, arg2);
 }
 
 // slot=0x0051D480 dll=WINMM.dll import=timeKillEvent contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *timeKillEvent)(UINT uTimerID)
 inline std::uint32_t shim_timeKillEvent(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeKillEvent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeKillEvent(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D484 dll=WINMM.dll import=timeEndPeriod contract=ok disposition=semantic
 // WinAPI: MMRESULT (__stdcall *timeEndPeriod)(UINT uPeriod)
 inline std::uint32_t shim_timeEndPeriod(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"winmm!timeEndPeriod"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::winmm::timeEndPeriod(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D48C dll=d3d9.dll import=Direct3DCreate9 contract=ok disposition=semantic
 // WinAPI: IDirect3D9 *(__stdcall *Direct3DCreate9)(UINT SDKVersion)
 inline std::uint32_t shim_Direct3DCreate9(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3d9!Direct3DCreate9"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::Direct3DCreate9(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D490 dll=d3d9.dll import=Direct3DCreate9Ex contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *Direct3DCreate9Ex)(UINT SDKVersion, IDirect3D9Ex **ppD3D)
 inline std::uint32_t shim_Direct3DCreate9Ex(std::uint32_t SDKVersion, std::uint32_t ppD3D) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3d9!Direct3DCreate9Ex"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::Direct3DCreate9Ex(::age::runtime::current_thread(), SDKVersion, ppD3D);
 }
 
 // slot=0x0051D498 dll=d3dx9_43.dll import=D3DXCreateEffectFromResourceA contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXCreateEffectFromResourceA)(LPDIRECT3DDEVICE9 pDevice, HMODULE hSrcModule, LPCSTR pSrcResource, const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags, LPD3DXEFFECTPOOL pPool, LPD3DXEFFECT *ppEffect, LPD3DXBUFFER *ppCompilationErrors)
 inline std::uint32_t shim_D3DXCreateEffectFromResourceA(std::uint32_t pDevice, std::uint32_t hSrcModule, std::uint32_t pSrcResource, std::uint32_t pDefines, std::uint32_t pInclude, std::uint32_t Flags, std::uint32_t pPool, std::uint32_t ppEffect, std::uint32_t ppCompilationErrors) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXCreateEffectFromResourceA"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXCreateEffectFromResourceA(::age::runtime::current_thread(), pDevice, hSrcModule, pSrcResource, pDefines, pInclude, Flags, pPool, ppEffect, ppCompilationErrors);
 }
 
 // slot=0x0051D49C dll=d3dx9_43.dll import=D3DXCreateTextureFromFileInMemory contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXCreateTextureFromFileInMemory)(LPDIRECT3DDEVICE9 pDevice, LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)
 inline std::uint32_t shim_D3DXCreateTextureFromFileInMemory(std::uint32_t pDevice, std::uint32_t pSrcData, std::uint32_t SrcDataSize, std::uint32_t ppTexture) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXCreateTextureFromFileInMemory"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(::age::runtime::current_thread(), pDevice, pSrcData, SrcDataSize, ppTexture);
 }
 
 // slot=0x0051D4A0 dll=d3dx9_43.dll import=D3DXMatrixTranslation contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixTranslation)(D3DXMATRIX *pOut, FLOAT x, FLOAT y, FLOAT z)
 inline std::uint32_t shim_D3DXMatrixTranslation(std::uint32_t pOut, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixTranslation"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixTranslation(::age::runtime::current_thread(), pOut, x, y, z);
 }
 
 // slot=0x0051D4A4 dll=d3dx9_43.dll import=D3DXMatrixRotationYawPitchRoll contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationYawPitchRoll)(D3DXMATRIX *pOut, FLOAT fYaw, FLOAT fPitch, FLOAT fRoll)
 inline std::uint32_t shim_D3DXMatrixRotationYawPitchRoll(std::uint32_t pOut, std::uint32_t fYaw, std::uint32_t fPitch, std::uint32_t fRoll) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixRotationYawPitchRoll"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixRotationYawPitchRoll(::age::runtime::current_thread(), pOut, fYaw, fPitch, fRoll);
 }
 
 // slot=0x0051D4A8 dll=d3dx9_43.dll import=D3DXMatrixScaling contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixScaling)(D3DXMATRIX *pOut, FLOAT sx, FLOAT sy, FLOAT sz)
 inline std::uint32_t shim_D3DXMatrixScaling(std::uint32_t pOut, std::uint32_t sx, std::uint32_t sy, std::uint32_t sz) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixScaling"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixScaling(::age::runtime::current_thread(), pOut, sx, sy, sz);
 }
 
 // slot=0x0051D4AC dll=d3dx9_43.dll import=D3DXFrameFind contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXFRAME *(__stdcall *D3DXFrameFind)(D3DXFRAME *pFrameRoot, LPCSTR pName)
 inline std::uint32_t shim_D3DXFrameFind(std::uint32_t pFrameRoot, std::uint32_t pName) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXFrameFind"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXFrameFind(::age::runtime::current_thread(), pFrameRoot, pName);
 }
 
 // slot=0x0051D4B0 dll=d3dx9_43.dll import=D3DXLoadMeshHierarchyFromXInMemory contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXLoadMeshHierarchyFromXInMemory)(const void *pData, DWORD SizeOfData, DWORD MeshOptions, IDirect3DDevice9 *pD3DDevice, ID3DXAllocateHierarchy *pAllocateHierarchy, ID3DXLoadUserData *pLoadUserData, D3DXFRAME **ppFrameHierarchy, ID3DXAnimationController **ppAnimController)
 inline std::uint32_t shim_D3DXLoadMeshHierarchyFromXInMemory(std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXLoadMeshHierarchyFromXInMemory"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXLoadMeshHierarchyFromXInMemory(::age::runtime::current_thread(), pData, SizeOfData, MeshOptions, pD3DDevice, pAllocateHierarchy, pLoadUserData, ppFrameHierarchy, ppAnimController);
 }
 
 // slot=0x0051D4B4 dll=d3dx9_43.dll import=D3DXComputeNormals contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXComputeNormals)(ID3DXMesh *pMesh, const DWORD *pAdjacency)
 inline std::uint32_t shim_D3DXComputeNormals(std::uint32_t pMesh, std::uint32_t pAdjacency) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXComputeNormals"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXComputeNormals(::age::runtime::current_thread(), pMesh, pAdjacency);
 }
 
 // slot=0x0051D4B8 dll=d3dx9_43.dll import=D3DXLoadSurfaceFromSurface contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXLoadSurfaceFromSurface)(IDirect3DSurface9 *pDestSurface, const PALETTEENTRY *pDestPalette, const RECT *pDestRect, IDirect3DSurface9 *pSrcSurface, const PALETTEENTRY *pSrcPalette, const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey)
 inline std::uint32_t shim_D3DXLoadSurfaceFromSurface(std::uint32_t pDestSurface, std::uint32_t pDestPalette, std::uint32_t pDestRect, std::uint32_t pSrcSurface, std::uint32_t pSrcPalette, std::uint32_t pSrcRect, std::uint32_t Filter, std::uint32_t ColorKey) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXLoadSurfaceFromSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXLoadSurfaceFromSurface(::age::runtime::current_thread(), pDestSurface, pDestPalette, pDestRect, pSrcSurface, pSrcPalette, pSrcRect, Filter, ColorKey);
 }
 
 // slot=0x0051D4BC dll=d3dx9_43.dll import=D3DXCreateTexture contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXCreateTexture)(LPDIRECT3DDEVICE9 pDevice, UINT Width, UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, LPDIRECT3DTEXTURE9 *ppTexture)
 inline std::uint32_t shim_D3DXCreateTexture(std::uint32_t pDevice, std::uint32_t Width, std::uint32_t Height, std::uint32_t MipLevels, std::uint32_t Usage, std::uint32_t Format, std::uint32_t Pool, std::uint32_t ppTexture) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXCreateTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXCreateTexture(::age::runtime::current_thread(), pDevice, Width, Height, MipLevels, Usage, Format, Pool, ppTexture);
 }
 
 // slot=0x0051D4C0 dll=d3dx9_43.dll import=D3DXMatrixLookAtLH contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixLookAtLH)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pEye, const D3DXVECTOR3 *pAt, const D3DXVECTOR3 *pUp)
 inline std::uint32_t shim_D3DXMatrixLookAtLH(std::uint32_t pOut, std::uint32_t pEye, std::uint32_t pAt, std::uint32_t pUp) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixLookAtLH"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixLookAtLH(::age::runtime::current_thread(), pOut, pEye, pAt, pUp);
 }
 
 // slot=0x0051D4C4 dll=d3dx9_43.dll import=D3DXVec3Normalize contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXVECTOR3 *(__stdcall *D3DXVec3Normalize)(D3DXVECTOR3 *pOut, const D3DXVECTOR3 *pV)
 inline std::uint32_t shim_D3DXVec3Normalize(std::uint32_t pOut, std::uint32_t pV) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXVec3Normalize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXVec3Normalize(::age::runtime::current_thread(), pOut, pV);
 }
 
 // slot=0x0051D4C8 dll=d3dx9_43.dll import=D3DXMatrixPerspectiveFovLH contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixPerspectiveFovLH)(D3DXMATRIX *pOut, FLOAT fovY, FLOAT Aspect, FLOAT zn, FLOAT zf)
 inline std::uint32_t shim_D3DXMatrixPerspectiveFovLH(std::uint32_t pOut, std::uint32_t fovY, std::uint32_t Aspect, std::uint32_t zn, std::uint32_t zf) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixPerspectiveFovLH"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixPerspectiveFovLH(::age::runtime::current_thread(), pOut, fovY, Aspect, zn, zf);
 }
 
 // slot=0x0051D4CC dll=d3dx9_43.dll import=D3DXMatrixRotationAxis contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationAxis)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pV, FLOAT Angle)
 inline std::uint32_t shim_D3DXMatrixRotationAxis(std::uint32_t pOut, std::uint32_t pV, std::uint32_t Angle) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixRotationAxis"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixRotationAxis(::age::runtime::current_thread(), pOut, pV, Angle);
 }
 
 // slot=0x0051D4D0 dll=d3dx9_43.dll import=D3DXMatrixDecompose contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXMatrixDecompose)(D3DXVECTOR3 *pOutScale, D3DXQUATERNION *pOutRotation, D3DXVECTOR3 *pOutTranslation, const D3DXMATRIX *pM)
 inline std::uint32_t shim_D3DXMatrixDecompose(std::uint32_t pOutScale, std::uint32_t pOutRotation, std::uint32_t pOutTranslation, std::uint32_t pM) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixDecompose"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixDecompose(::age::runtime::current_thread(), pOutScale, pOutRotation, pOutTranslation, pM);
 }
 
 // slot=0x0051D4D4 dll=d3dx9_43.dll import=D3DXCreateSprite contract=no_prototype disposition=fixed_stdcall
 // WinAPI: HRESULT (__stdcall *D3DXCreateSprite)(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)
 inline std::uint32_t shim_D3DXCreateSprite(std::uint32_t pDevice, std::uint32_t ppSprite) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXCreateSprite"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXCreateSprite(::age::runtime::current_thread(), pDevice, ppSprite);
 }
 
 // slot=0x0051D4D8 dll=d3dx9_43.dll import=D3DXMatrixOrthoLH contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixOrthoLH)(D3DXMATRIX *pOut, FLOAT w, FLOAT h, FLOAT zn, FLOAT zf)
 inline std::uint32_t shim_D3DXMatrixOrthoLH(std::uint32_t pOut, std::uint32_t w, std::uint32_t h, std::uint32_t zn, std::uint32_t zf) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixOrthoLH"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixOrthoLH(::age::runtime::current_thread(), pOut, w, h, zn, zf);
 }
 
 // slot=0x0051D4DC dll=d3dx9_43.dll import=D3DXVec4Transform contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXVECTOR4 *(__stdcall *D3DXVec4Transform)(D3DXVECTOR4 *pOut, const D3DXVECTOR4 *pV, const D3DXMATRIX *pM)
 inline std::uint32_t shim_D3DXVec4Transform(std::uint32_t pOut, std::uint32_t pV, std::uint32_t pM) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXVec4Transform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXVec4Transform(::age::runtime::current_thread(), pOut, pV, pM);
 }
 
 // slot=0x0051D4E0 dll=d3dx9_43.dll import=D3DXMatrixMultiply contract=no_prototype disposition=fixed_stdcall
 // WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixMultiply)(D3DXMATRIX *pOut, const D3DXMATRIX *pM1, const D3DXMATRIX *pM2)
 inline std::uint32_t shim_D3DXMatrixMultiply(std::uint32_t pOut, std::uint32_t pM1, std::uint32_t pM2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"d3dx9_43!D3DXMatrixMultiply"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::D3DXMatrixMultiply(::age::runtime::current_thread(), pOut, pM1, pM2);
 }
 
 // slot=0x0051D4E8 dll=dxva2.dll import=DXVA2CreateDirect3DDeviceManager9 contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *DXVA2CreateDirect3DDeviceManager9)(UINT *pResetToken, IDirect3DDeviceManager9 **ppDeviceManager)
 inline std::uint32_t shim_DXVA2CreateDirect3DDeviceManager9(std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"dxva2!DXVA2CreateDirect3DDeviceManager9"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dxva2::DXVA2CreateDirect3DDeviceManager9(::age::runtime::current_thread(), arg0, arg1);
 }
 
 // slot=0x0051D4F0 dll=imagehlp.dll import=MakeSureDirectoryPathExists contract=ok disposition=semantic
 // WinAPI: BOOL (__stdcall *MakeSureDirectoryPathExists)(PCSTR DirPath)
 inline std::uint32_t shim_MakeSureDirectoryPathExists(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"imagehlp!MakeSureDirectoryPathExists"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::imagehlp::MakeSureDirectoryPathExists(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D4F8 dll=ole32.dll import=CoAddRefServerProcess contract=ok disposition=semantic
 // WinAPI: ULONG (__stdcall *CoAddRefServerProcess)()
 inline std::uint32_t shim_CoAddRefServerProcess() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoAddRefServerProcess"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoAddRefServerProcess(::age::runtime::current_thread());
 }
 
 // slot=0x0051D4FC dll=ole32.dll import=CoReleaseServerProcess contract=ok disposition=semantic
 // WinAPI: ULONG (__stdcall *CoReleaseServerProcess)()
 inline std::uint32_t shim_CoReleaseServerProcess() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoReleaseServerProcess"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoReleaseServerProcess(::age::runtime::current_thread());
 }
 
 // slot=0x0051D500 dll=ole32.dll import=CoInitialize contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *CoInitialize)(LPVOID pvReserved)
 inline std::uint32_t shim_CoInitialize(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoInitialize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoInitialize(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D504 dll=ole32.dll import=PropVariantClear contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *PropVariantClear)(PROPVARIANT *pvar)
 inline std::uint32_t shim_PropVariantClear(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!PropVariantClear"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::PropVariantClear(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D508 dll=ole32.dll import=CoUninitialize contract=ok disposition=semantic
 // WinAPI: void (__stdcall *CoUninitialize)()
 inline std::uint32_t shim_CoUninitialize() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoUninitialize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoUninitialize(::age::runtime::current_thread());
 }
 
 // slot=0x0051D50C dll=ole32.dll import=CoCreateInstance contract=ok disposition=semantic
 // WinAPI: HRESULT (__stdcall *CoCreateInstance)(const IID *const rclsid, LPUNKNOWN pUnkOuter, DWORD dwClsContext, const IID *const riid, LPVOID *ppv)
 inline std::uint32_t shim_CoCreateInstance(std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoCreateInstance"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoCreateInstance(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
 // slot=0x0051D510 dll=ole32.dll import=CoTaskMemAlloc contract=ok disposition=semantic
 // WinAPI: LPVOID (__stdcall *CoTaskMemAlloc)(SIZE_T cb)
 inline std::uint32_t shim_CoTaskMemAlloc(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoTaskMemAlloc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoTaskMemAlloc(::age::runtime::current_thread(), arg0);
 }
 
 // slot=0x0051D514 dll=ole32.dll import=CoFreeUnusedLibraries contract=ok disposition=semantic
 // WinAPI: void (__stdcall *CoFreeUnusedLibraries)()
 inline std::uint32_t shim_CoFreeUnusedLibraries() {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoFreeUnusedLibraries"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoFreeUnusedLibraries(::age::runtime::current_thread());
 }
 
 // slot=0x0051D518 dll=ole32.dll import=CoTaskMemFree contract=ok disposition=semantic
 // WinAPI: void (__stdcall *CoTaskMemFree)(LPVOID pv)
 inline std::uint32_t shim_CoTaskMemFree(std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ole32!CoTaskMemFree"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ole32::CoTaskMemFree(::age::runtime::current_thread(), arg0);
 }
 

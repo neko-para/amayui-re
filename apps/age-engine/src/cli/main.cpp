@@ -28,6 +28,7 @@
 #include "runtime/boot_loader.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "runtime/shim_profile.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -184,6 +185,7 @@ struct BootContext {
 void boot_entry(void* raw) {
     auto* context = static_cast<BootContext*>(raw);
     try {
+        age::runtime::GuestProfScope guest_root;
         context->result = age::generated::guest_fn_004EDBDE();
         context->returned = true;
     } catch (const std::exception& e) {
@@ -492,7 +494,12 @@ int main(int argc, char** argv) {
     SetUnhandledExceptionFilter(&cli_unhandled_filter);
 #endif
     BootContext context;
+    const char* env_prof = std::getenv("AGE_SHIM_PROF");
+    if (env_prof != nullptr && env_prof[0] != '\0' && env_prof[0] != '0') {
+        age::runtime::init_shim_profile(true);
+    }
     stack->run(*thread, &boot_entry, &context);
+    age::runtime::finish_and_print_shim_profile();
     process.audio().end();
     if (process.audio().audioRequested()) {
         process.audio().dumpSummary(stderr);

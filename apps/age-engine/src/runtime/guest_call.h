@@ -23,6 +23,7 @@
 #include <type_traits>
 
 #include "dynamic_dispatch.h"
+#include "shim_profile.h"
 #include "os_state.h"
 
 namespace age::runtime {
@@ -73,7 +74,9 @@ Fn* resolve_guest_callback(ThreadCtx& thread, std::uint32_t ea) {
 template <class Fn, class... Args>
 decltype(auto) call_guest_callback(ThreadCtx& thread, std::uint32_t ea,
                                    Args... args) {
-    return resolve_guest_callback<Fn>(thread, ea)(args...);
+    Fn* fn = resolve_guest_callback<Fn>(thread, ea);
+    GuestProfScope prof_scope;
+    return fn(args...);
 }
 
 }  // namespace age::runtime

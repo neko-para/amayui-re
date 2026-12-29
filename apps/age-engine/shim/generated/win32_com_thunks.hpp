@@ -13,6 +13,7 @@
 #include <cstdint>
 
 #include "../../src/runtime/os_state.h"
+#include "../../src/runtime/shim_profile.h"
 #include "../../src/runtime/com.h"
 
 // ---- COM semantic method declarations ----

@@ -1120,6 +1120,7 @@ def render_header(entries: list[ShimEntry]) -> str:
         "#include <cstdlib>",
         "",
         '#include "../../src/runtime/os_state.h"',
+        '#include "../../src/runtime/shim_profile.h"',
         "",
         "namespace age::generated::rt {",
         "namespace detail {",
@@ -1218,6 +1219,11 @@ def render_header(entries: list[ShimEntry]) -> str:
             lines.append("template <typename... Args>")
             lines.append("inline std::uint32_t shim_%s(%s) {" % (entry.cpp_name, signature))
             lines.append(
+                '    static constinit ::age::runtime::ShimProfSite _prof_site{"%s!%s"};'
+                % (entry.dll_ns, entry.cpp_name)
+            )
+            lines.append("    ::age::runtime::ShimProfScope _prof_scope(_prof_site);")
+            lines.append(
                 "    return ::age::runtime::win32::%s::%s(%s);"
                 % (
                     entry.dll_ns,
@@ -1231,6 +1237,11 @@ def render_header(entries: list[ShimEntry]) -> str:
                 "std::uint32_t %s" % name for name in entry.arg_names
             )
             lines.append("inline std::uint32_t shim_%s(%s) {" % (entry.cpp_name, params))
+            lines.append(
+                '    static constinit ::age::runtime::ShimProfSite _prof_site{"%s!%s"};'
+                % (entry.dll_ns, entry.cpp_name)
+            )
+            lines.append("    ::age::runtime::ShimProfScope _prof_scope(_prof_site);")
             call_args = ["::age::runtime::current_thread()"]
             call_args.extend(entry.arg_names)
             lines.append(
@@ -1492,6 +1503,7 @@ def render_dynamic_cpp(dynamic_rows: list[DynamicExportRow]) -> str:
         '#include "win32_dynamic_exports.hpp"',
         '#include "win32_shims.hpp"',
         '#include "runtime/dynamic_dispatch.h"',
+        '#include "runtime/shim_profile.h"',
         "",
         "#include <cstddef>",
         "#include <cstdint>",
@@ -1511,6 +1523,11 @@ def render_dynamic_cpp(dynamic_rows: list[DynamicExportRow]) -> str:
             ", ".join(call_args),
         )
         lines.append("%s %s(%s) {" % (ret, wrapper, _dynamic_params(row, True)))
+        lines.append(
+            '    static constinit ::age::runtime::ShimProfSite _prof_site{"%s!%s"};'
+            % (ns, symbol)
+        )
+        lines.append("    ::age::runtime::ShimProfScope _prof_scope(_prof_site);")
         if row.ret == "void":
             lines.append("    %s;" % call)
         else:
@@ -1679,6 +1696,7 @@ def render_com_header(
         "#include <cstdint>",
         "",
         '#include "../../src/runtime/os_state.h"',
+        '#include "../../src/runtime/shim_profile.h"',
         '#include "../../src/runtime/com.h"',
         "",
         "// ---- COM semantic method declarations ----",
@@ -1723,6 +1741,7 @@ def render_com_cpp(slots: list[ComSlot]) -> str:
         "// by COM thunk tokens, and the per-interface vtable specs.",
         '#include "win32_com_thunks.hpp"',
         '#include "runtime/dynamic_dispatch.h"',
+        '#include "runtime/shim_profile.h"',
         "",
         "#include <cstddef>",
         "#include <cstdint>",
@@ -1756,6 +1775,11 @@ def render_com_cpp(slots: list[ComSlot]) -> str:
                 "%s %s(%s) {"
                 % (ret_type, slot.wrapper, _com_params(slot.argc, True))
             )
+            lines.append(
+                '    static constinit ::age::runtime::ShimProfSite _prof_site{"%s!%s"};'
+                % (slot.interface, slot.export_name)
+            )
+            lines.append("    ::age::runtime::ShimProfScope _prof_scope(_prof_site);")
             call_args = ["::age::runtime::current_thread()"]
             call_args.append("self")
             call_args.extend("arg%d" % index for index in range(slot.argc))

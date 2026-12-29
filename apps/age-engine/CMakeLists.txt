@@ -325,6 +325,7 @@ add_library(age_engine_runtime STATIC
     src/runtime/vfs.cpp
     src/runtime/frame_scope.cpp
     src/runtime/arena_stack.cpp
+    src/runtime/shim_profile.cpp
     src/runtime/com.cpp
     src/runtime/pe_resource.cpp
     src/runtime/sdl_host.cpp

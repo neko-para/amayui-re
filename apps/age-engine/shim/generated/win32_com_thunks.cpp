@@ -5,6 +5,7 @@
 // by COM thunk tokens, and the per-interface vtable specs.
 #include "win32_com_thunks.hpp"
 #include "runtime/dynamic_dispatch.h"
+#include "runtime/shim_profile.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,394 +17,590 @@ namespace age::generated::com {
 namespace {
 
 std::uint32_t com_method_IAMMultiMediaStream_AddMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!AddMediaStream"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IAMMultiMediaStream_AddMediaStream(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_EnumMediaStreams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!EnumMediaStreams"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_stream_EnumMediaStreams(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetDuration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetEndOfStreamEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetEndOfStreamEventHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetFilter(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetFilterGraph"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_get_filter_graph(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetInformation(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetInformation"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetMediaStream"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IAMMultiMediaStream_GetMediaStream(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_GetTime(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!GetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_Initialize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!Initialize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_OpenFile(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!OpenFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_OpenMoniker(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!OpenMoniker"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_stream_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_Render(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!Render"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_Seek(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!Seek"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IAMMultiMediaStream_SetState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IAMMultiMediaStream!SetState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicAudio_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicAudio_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IBasicAudio_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IBasicAudio_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicAudio_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IBasicAudio_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IBasicAudio_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicAudio_get_Balance(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!get_Balance"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicAudio_get_Volume(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!get_Volume"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicAudio_put_Balance(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!put_Balance"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicAudio_put_Volume(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!put_Volume"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_GetCurrentImage(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetCurrentImage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IBasicVideo_GetDestinationPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetDestinationPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IBasicVideo_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IBasicVideo_GetSourcePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetSourcePosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IBasicVideo_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IBasicVideo_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_GetVideoPaletteEntries(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetVideoPaletteEntries"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IBasicVideo_GetVideoSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!GetVideoSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IBasicVideo_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IBasicVideo_IsUsingDefaultDestination(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!IsUsingDefaultDestination"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_IsUsingDefaultSource(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!IsUsingDefaultSource"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IBasicVideo_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_SetDefaultDestinationPosition(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!SetDefaultDestinationPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_SetDefaultSourcePosition(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!SetDefaultSourcePosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IBasicVideo_SetDestinationPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!SetDestinationPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IBasicVideo_SetSourcePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!SetSourcePosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IBasicVideo_get_AvgTimePerFrame(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_AvgTimePerFrame"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_BitErrorRate(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_BitErrorRate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_BitRate(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_BitRate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_DestinationHeight(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_DestinationHeight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_DestinationLeft(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_DestinationLeft"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_DestinationTop(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_DestinationTop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_DestinationWidth(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_DestinationWidth"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_Height(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_Height"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_SourceHeight(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_SourceHeight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_SourceLeft(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_SourceLeft"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_SourceTop(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_SourceTop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_SourceWidth(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_SourceWidth"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_VideoHeight(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_VideoHeight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_VideoWidth(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_VideoWidth"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_get_Width(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!get_Width"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_DestinationHeight(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_DestinationHeight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_DestinationLeft(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_DestinationLeft"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_DestinationTop(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_DestinationTop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_DestinationWidth(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_DestinationWidth"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_Height(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_Height"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_SourceHeight(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_SourceHeight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_SourceLeft(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_SourceLeft"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_SourceTop(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_SourceTop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_SourceWidth(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_SourceWidth"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_put_Width(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicVideo!put_Width"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_Begin(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!Begin"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_Begin(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_BeginPass(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!BeginPass"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_BeginPass(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_CommitChanges(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!CommitChanges"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_CommitChanges(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_End(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!End"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_End(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_EndPass(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!EndPass"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_EndPass(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetCurrentTechnique(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetCurrentTechnique"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetCurrentTechnique(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetDesc(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetDesc(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetParameterByName(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetParameterByName"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetParameterByName(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetTechniqueByName(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetTechniqueByName"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetTechniqueByName(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_GetValue(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!GetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetValue(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_ID3DXEffect_OnLostDevice(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!OnLostDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_OnLostDevice(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_OnResetDevice(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!OnResetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_OnResetDevice(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetBool(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetBool"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetBool(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetFloat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetFloat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetFloat(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetInt(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetInt"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetInt(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetMatrix(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetMatrix"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetMatrix(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetTechnique(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetTechnique"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetTechnique(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetTexture(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetValue(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetValue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetValue(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_ID3DXEffect_SetVector(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!SetVector"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetVector(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXEffect_ValidateTechnique(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXEffect!ValidateTechnique"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_ValidateTechnique(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -786,90 +983,134 @@ std::uint32_t com_method_ID3DXEffect_ValidateTechnique(std::uint32_t self, std::
 }
 
 std::uint32_t com_method_ID3DXMesh_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_CloneMeshFVF(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!CloneMeshFVF"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_CloneMeshFVF(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_ID3DXMesh_DrawSubset(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!DrawSubset"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_DrawSubset(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetAttributeTable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetAttributeTable"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetAttributeTable(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetDeclaration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetDeclaration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetDeclaration(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetFVF(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetFVF"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetFVF(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetIndexBuffer(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetIndexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetIndexBuffer(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetNumBytesPerVertex(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetNumBytesPerVertex"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetNumBytesPerVertex(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetNumFaces(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetNumFaces"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetNumFaces(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetNumVertices(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetNumVertices"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetNumVertices(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetOptions(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetOptions"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetOptions(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_GetVertexBuffer(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!GetVertexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_GetVertexBuffer(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXMesh_LockAttributeBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!LockAttributeBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_LockAttributeBuffer(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_LockIndexBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!LockIndexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_LockIndexBuffer(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_LockVertexBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!LockVertexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_LockVertexBuffer(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_SetAttributeTable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!SetAttributeTable"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_SetAttributeTable(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXMesh_UnlockAttributeBuffer(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!UnlockAttributeBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_UnlockAttributeBuffer(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_UnlockIndexBuffer(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!UnlockIndexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_UnlockIndexBuffer(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXMesh_UnlockVertexBuffer(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXMesh!UnlockVertexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXMesh_UnlockVertexBuffer(::age::runtime::current_thread(), self);
 }
 
@@ -923,50 +1164,74 @@ std::uint32_t com_method_ID3DXMesh_UnlockVertexBuffer(std::uint32_t self) {
 }
 
 std::uint32_t com_method_ID3DXSprite_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_Begin(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!Begin"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_Begin(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXSprite_Draw(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!Draw"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_Draw(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_ID3DXSprite_End(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!End"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_End(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_Flush(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!Flush"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_Flush(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXSprite_GetTransform(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!GetTransform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_GetTransform(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_ID3DXSprite_OnLostDevice(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!OnLostDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_OnLostDevice(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_OnResetDevice(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!OnResetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_OnResetDevice(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_ID3DXSprite_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_ID3DXSprite_SetTransform(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"ID3DXSprite!SetTransform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3dx9_43::com_ID3DXSprite_SetTransform(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -985,66 +1250,98 @@ std::uint32_t com_method_ID3DXSprite_SetTransform(std::uint32_t self, std::uint3
 }
 
 std::uint32_t com_method_IDirect3D9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3D9_CheckDepthStencilMatch(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CheckDepthStencilMatch"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CheckDepthStencilMatch(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirect3D9_CheckDeviceFormat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CheckDeviceFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CheckDeviceFormat(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3D9_CheckDeviceFormatConversion(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CheckDeviceFormatConversion"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CheckDeviceFormatConversion(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3D9_CheckDeviceMultiSampleType(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CheckDeviceMultiSampleType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CheckDeviceMultiSampleType(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3D9_CheckDeviceType(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CheckDeviceType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CheckDeviceType(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirect3D9_CreateDevice(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!CreateDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_CreateDevice(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3D9_EnumAdapterModes(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!EnumAdapterModes"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_EnumAdapterModes(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3D9_GetAdapterCount(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetAdapterCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetAdapterCount(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3D9_GetAdapterDisplayMode(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetAdapterDisplayMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetAdapterDisplayMode(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3D9_GetAdapterIdentifier(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetAdapterIdentifier"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetAdapterIdentifier(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3D9_GetAdapterModeCount(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetAdapterModeCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetAdapterModeCount(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3D9_GetAdapterMonitor(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetAdapterMonitor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetAdapterMonitor(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3D9_GetDeviceCaps(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!GetDeviceCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_GetDeviceCaps(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3D9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3D9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3D9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3D9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
@@ -1056,282 +1353,422 @@ std::uint32_t com_method_IDirect3D9_Release(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DDevice9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_BeginScene(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!BeginScene"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_BeginScene(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_Clear(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!Clear"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_Clear(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_ColorFill(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!ColorFill"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_ColorFill(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateDepthStencilSurface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateDepthStencilSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateDepthStencilSurface(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateIndexBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateIndexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateIndexBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateOffscreenPlainSurface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateOffscreenPlainSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateOffscreenPlainSurface(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateRenderTarget(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateRenderTarget"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateRenderTarget(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateStateBlock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateStateBlock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateStateBlock(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateTexture(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateVertexBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateVertexBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateVertexBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_CreateVertexDeclaration(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!CreateVertexDeclaration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_CreateVertexDeclaration(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_DrawIndexedPrimitive(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!DrawIndexedPrimitive"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_DrawIndexedPrimitive(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_DrawIndexedPrimitiveUP(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!DrawIndexedPrimitiveUP"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_DrawIndexedPrimitiveUP(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_DrawPrimitive(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!DrawPrimitive"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_DrawPrimitive(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_DrawPrimitiveUP(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!DrawPrimitiveUP"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_DrawPrimitiveUP(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_EndScene(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!EndScene"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_EndScene(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetAvailableTextureMem(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetAvailableTextureMem"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetAvailableTextureMem(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetBackBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetBackBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetBackBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetCreationParameters(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetCreationParameters"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetCreationParameters(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetDepthStencilSurface(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetDepthStencilSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetDepthStencilSurface(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetDeviceCaps(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetDeviceCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetDeviceCaps(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetDirect3D(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetDirect3D"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetDirect3D(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetDisplayMode(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetDisplayMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetDisplayMode(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetFVF(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetFVF"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetFVF(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetIndices(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetIndices"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetIndices(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetLight(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetLight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetLight(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetLightEnable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetLightEnable"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetLightEnable(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetMaterial(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetMaterial"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetMaterial(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetRenderState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetRenderState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetRenderState(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetRenderTarget(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetRenderTarget"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetRenderTarget(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetRenderTargetData(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetRenderTargetData"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetRenderTargetData(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetSamplerState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetSamplerState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetSamplerState(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetScissorRect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetScissorRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetScissorRect(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetSoftwareVertexProcessing(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetSoftwareVertexProcessing"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetSoftwareVertexProcessing(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetStreamSource(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetStreamSource"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetStreamSource(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetSwapChain(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetSwapChain"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetSwapChain(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetTexture(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetTextureStageState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetTextureStageState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetTextureStageState(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetTransform(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetTransform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetTransform(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetVertexDeclaration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetVertexDeclaration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetVertexDeclaration(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_GetViewport(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!GetViewport"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_GetViewport(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_LightEnable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!LightEnable"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_LightEnable(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_MultiplyTransform(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!MultiplyTransform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_MultiplyTransform(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_Present(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!Present"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_Present(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_Reset(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!Reset"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_Reset(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetDepthStencilSurface(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetDepthStencilSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetDepthStencilSurface(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetDialogBoxMode(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetDialogBoxMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetDialogBoxMode(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetFVF(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetFVF"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetFVF(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetIndices(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetIndices"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetIndices(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetLight(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetLight"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetLight(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetMaterial(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetMaterial"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetMaterial(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetRenderState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetRenderState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetRenderState(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetRenderTarget(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetRenderTarget"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetRenderTarget(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetSamplerState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetSamplerState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetSamplerState(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetScissorRect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetScissorRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetScissorRect(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetSoftwareVertexProcessing(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetSoftwareVertexProcessing"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetSoftwareVertexProcessing(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetStreamSource(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetStreamSource"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetStreamSource(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetTexture(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetTextureStageState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetTextureStageState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetTextureStageState(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetTransform(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetTransform"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetTransform(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetVertexDeclaration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetVertexDeclaration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetVertexDeclaration(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_SetViewport(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!SetViewport"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_SetViewport(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_StretchRect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!StretchRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_StretchRect(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_TestCooperativeLevel(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!TestCooperativeLevel"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_TestCooperativeLevel(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_UpdateSurface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!UpdateSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_UpdateSurface(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_UpdateTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!UpdateTexture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_UpdateTexture(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DDevice9_ValidateDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DDevice9!ValidateDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DDevice9_ValidateDevice(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -1679,34 +2116,50 @@ std::uint32_t com_method_IDirect3DDevice9_ValidateDevice(std::uint32_t self, std
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_GetDesc(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!GetDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_GetDesc(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_GetType(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!GetType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_GetType(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!Lock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DIndexBuffer9_Unlock(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DIndexBuffer9!Unlock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DIndexBuffer9_Unlock(::age::runtime::current_thread(), self);
 }
 
@@ -1753,26 +2206,38 @@ std::uint32_t com_method_IDirect3DIndexBuffer9_Unlock(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_Apply(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!Apply"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DStateBlock9_Apply(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_Capture(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!Capture"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DStateBlock9_Capture(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DStateBlock9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DStateBlock9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DStateBlock9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DStateBlock9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
@@ -1784,34 +2249,50 @@ std::uint32_t com_method_IDirect3DStateBlock9_Release(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DSurface9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_GetDesc(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!GetDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_GetDesc(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_GetType(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!GetType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_GetType(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_LockRect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!LockRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_LockRect(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DSurface9_UnlockRect(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSurface9!UnlockRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSurface9_UnlockRect(::age::runtime::current_thread(), self);
 }
 
@@ -1879,34 +2360,50 @@ std::uint32_t com_method_IDirect3DSurface9_UnlockRect(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_GetBackBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!GetBackBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_GetBackBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_GetDisplayMode(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!GetDisplayMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_GetDisplayMode(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_GetPresentParameters(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!GetPresentParameters"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_GetPresentParameters(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_Present(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!Present"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_Present(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DSwapChain9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DSwapChain9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DSwapChain9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
@@ -1925,46 +2422,68 @@ std::uint32_t com_method_IDirect3DSwapChain9_Release(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DTexture9_AddDirtyRect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!AddDirtyRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_AddDirtyRect(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_GetLevelCount(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!GetLevelCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_GetLevelCount(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_GetLevelDesc(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!GetLevelDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_GetLevelDesc(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_GetSurfaceLevel(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!GetSurfaceLevel"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_GetSurfaceLevel(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_GetType(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!GetType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_GetType(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_LockRect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!LockRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_LockRect(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DTexture9_UnlockRect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DTexture9!UnlockRect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DTexture9_UnlockRect(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -2046,34 +2565,50 @@ std::uint32_t com_method_IDirect3DTexture9_UnlockRect(std::uint32_t self, std::u
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_GetDesc(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!GetDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_GetDesc(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_GetType(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!GetType"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_GetType(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!Lock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DVertexBuffer9_Unlock(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexBuffer9!Unlock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexBuffer9_Unlock(::age::runtime::current_thread(), self);
 }
 
@@ -2120,58 +2655,86 @@ std::uint32_t com_method_IDirect3DVertexBuffer9_Unlock(std::uint32_t self) {
 }
 
 std::uint32_t com_method_IDirect3DVertexDeclaration9_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexDeclaration9!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirect3DVertexDeclaration9_GetDeclaration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexDeclaration9!GetDeclaration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexDeclaration9_GetDeclaration(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DVertexDeclaration9_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexDeclaration9!GetDevice"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexDeclaration9_GetDevice(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirect3DVertexDeclaration9_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexDeclaration9!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::d3d9::com_IDirect3DVertexDeclaration9_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirect3DVertexDeclaration9_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirect3DVertexDeclaration9!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectDraw2_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectDraw2_CreateSurface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!CreateSurface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_CreateSurface(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirectDraw2_EnumDisplayModes(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!EnumDisplayModes"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_EnumDisplayModes(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirectDraw2_GetAvailableVidMem(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!GetAvailableVidMem"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_GetAvailableVidMem(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirectDraw2_GetDisplayMode(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!GetDisplayMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_GetDisplayMode(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectDraw2_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectDraw2_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectDraw2_SetCooperativeLevel(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!SetCooperativeLevel"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_SetCooperativeLevel(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectDraw2_SetDisplayMode(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDraw2!SetDisplayMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDraw2_SetDisplayMode(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
@@ -2281,54 +2844,80 @@ std::uint32_t com_method_IDirectDraw2_SetDisplayMode(std::uint32_t self, std::ui
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_Blt(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!Blt"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Blt(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_BltFast(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!BltFast"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_BltFast(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_Flip(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!Flip"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Flip(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!GetCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetCaps(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_GetDC(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!GetDC"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetDC(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_GetSurfaceDesc(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!GetSurfaceDesc"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_GetSurfaceDesc(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!Lock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_ReleaseDC(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!ReleaseDC"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_ReleaseDC(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_SetColorKey(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!SetColorKey"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_SetColorKey(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectDrawSurface3_Unlock(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectDrawSurface3!Unlock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::ddraw::com_IDirectDrawSurface3_Unlock(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -2501,38 +3090,56 @@ std::uint32_t com_method_IDirectDrawSurface3_Unlock(std::uint32_t self, std::uin
 }
 
 std::uint32_t com_method_IDirectSound8_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSound8_CreateSoundBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!CreateSoundBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_CreateSoundBuffer(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirectSound8_DuplicateSoundBuffer(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!DuplicateSoundBuffer"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_DuplicateSoundBuffer(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSound8_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!GetCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_GetCaps(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSound8_GetSpeakerConfig(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!GetSpeakerConfig"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_GetSpeakerConfig(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSound8_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSound8_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSound8_SetCooperativeLevel(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!SetCooperativeLevel"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_SetCooperativeLevel(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSound8_SetSpeakerConfig(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSound8!SetSpeakerConfig"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSound8_SetSpeakerConfig(::age::runtime::current_thread(), self, arg0);
 }
 
@@ -2551,82 +3158,122 @@ std::uint32_t com_method_IDirectSound8_SetSpeakerConfig(std::uint32_t self, std:
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetCaps(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetCaps"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetCaps(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetCurrentPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetCurrentPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetCurrentPosition(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetFormat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetFormat(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetFrequency(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetFrequency"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetFrequency(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetPan(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetPan"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetPan(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetStatus(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetStatus"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetStatus(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_GetVolume(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!GetVolume"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_GetVolume(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Lock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Lock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Lock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Play(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Play"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Play(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Restore(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Restore"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Restore(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_SetCurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!SetCurrentPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetCurrentPosition(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_SetFormat(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!SetFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetFormat(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_SetFrequency(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!SetFrequency"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetFrequency(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_SetPan(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!SetPan"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetPan(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_SetVolume(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!SetVolume"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_SetVolume(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Stop(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Stop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Stop(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundBuffer8_Unlock(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundBuffer8!Unlock"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundBuffer8_Unlock(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
@@ -2659,610 +3306,914 @@ std::uint32_t com_method_IDirectSoundBuffer8_Unlock(std::uint32_t self, std::uin
 }
 
 std::uint32_t com_method_IDirectSoundNotify_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundNotify!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundNotify_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundNotify!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IDirectSoundNotify_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundNotify!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IDirectSoundNotify_SetNotificationPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IDirectSoundNotify!SetNotificationPositions"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::dsound::com_IDirectSoundNotify_SetNotificationPositions(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_Abort(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Abort"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IGraphBuilder_AddFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!AddFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_AddFilter(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IGraphBuilder_AddSourceFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!AddSourceFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_AddSourceFilter(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IGraphBuilder_Connect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Connect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_ConnectDirect(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!ConnectDirect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IGraphBuilder_Disconnect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Disconnect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_EnumFilters(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!EnumFilters"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_EnumFilters(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_FindFilterByName(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!FindFilterByName"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_FindFilterByName(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_Reconnect(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Reconnect"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IGraphBuilder_RemoveFilter(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!RemoveFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_Render(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!Render"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_Render(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_RenderFile(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!RenderFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IGraphBuilder_RenderFile(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IGraphBuilder_SetDefaultSyncSource(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!SetDefaultSyncSource"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IGraphBuilder_SetLogFile(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!SetLogFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IGraphBuilder_ShouldOperationContinue(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IGraphBuilder!ShouldOperationContinue"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_0(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaControl_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaControl_AddSourceFilter(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!AddSourceFilter"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaControl_AddSourceFilter(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaControl_GetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!GetFilterGraph"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_get_filter_graph(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaControl_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IMediaControl_GetState(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!GetState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaControl_GetState(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaControl_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IMediaControl_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaControl_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IMediaControl_Pause(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!Pause"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaControl_Pause(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaControl_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaControl_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaControl_RenderFile(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!RenderFile"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaControl_Run(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!Run"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaControl_Run(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaControl_SetFilterGraph(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!SetFilterGraph"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaControl_Stop(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaControl!Stop"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaControl_Stop(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaEvent_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaEvent_CancelDefaultHandling(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!CancelDefaultHandling"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_FreeEventParams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!FreeEventParams"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IMediaEvent_GetEvent(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetEvent"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaEvent_GetEvent(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IMediaEvent_GetEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetEventHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IMediaEvent_GetNotifyFlags(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetNotifyFlags"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IMediaEvent_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IMediaEvent_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaEvent_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaEvent_RestoreDefaultHandling(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!RestoreDefaultHandling"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_SetNotifyFlags(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!SetNotifyFlags"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaEvent_SetNotifyWindow(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!SetNotifyWindow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_3(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IMediaEvent_WaitForCompletion(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaEvent!WaitForCompletion"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaEvent_WaitForCompletion(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaPosition_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaPosition_CanSeekBackward(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!CanSeekBackward"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_CanSeekForward(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!CanSeekForward"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IMediaPosition_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IMediaPosition_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IMediaPosition_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaPosition_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaPosition_get_CurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_CurrentPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_Duration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_Duration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_PrerollTime(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_PrerollTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_Rate(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_Rate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_double_one_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_StopTime(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_StopTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_put_CurrentPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!put_CurrentPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaPosition_put_PrerollTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!put_PrerollTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaPosition_put_Rate(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!put_Rate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaPosition_put_StopTime(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!put_StopTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaSeeking_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaSeeking_CheckCapabilities(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!CheckCapabilities"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_ConvertTimeFormat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!ConvertTimeFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMediaSeeking_ConvertTimeFormat(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetAvailable(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetAvailable"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetCapabilities(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetCapabilities"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetCurrentPosition(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetCurrentPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetDuration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetPositions"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetPreroll(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetPreroll"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetRate(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetRate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_double_one_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetStopPosition(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetStopPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_GetTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!GetTimeFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_IsFormatSupported(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!IsFormatSupported"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_IsUsingTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!IsUsingTimeFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaSeeking_QueryPreferredFormat(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!QueryPreferredFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_guid1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaSeeking_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMediaSeeking_SetPositions(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!SetPositions"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IMediaSeeking_SetRate(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!SetRate"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMediaSeeking_SetTimeFormat(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaSeeking!SetTimeFormat"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMultiMediaStream_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMultiMediaStream_EnumMediaStreams(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!EnumMediaStreams"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_stream_EnumMediaStreams(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetDuration(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetDuration"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetEndOfStreamEventHandle(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetEndOfStreamEventHandle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetInformation(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetInformation"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetMediaStream(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetMediaStream"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IMultiMediaStream_GetMediaStream(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMultiMediaStream_GetTime(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!GetTime"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMultiMediaStream_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_stream_child_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMultiMediaStream_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IMultiMediaStream_Seek(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!Seek"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_2(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IMultiMediaStream_SetState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IMultiMediaStream!SetState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IUnknown_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IUnknown!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IUnknown_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IUnknown!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IUnknown_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IUnknown!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IVideoWindow_AddRef(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!AddRef"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_AddRef(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IVideoWindow_GetIDsOfNames(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetIDsOfNames"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetIDsOfNames(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4);
 }
 
 std::uint32_t com_method_IVideoWindow_GetMaxIdealImageSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetMaxIdealImageSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IVideoWindow_GetMinIdealImageSize(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetMinIdealImageSize"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out2_ok(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IVideoWindow_GetRestorePosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetRestorePosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IVideoWindow_GetTypeInfo(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetTypeInfo"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfo(::age::runtime::current_thread(), self, arg0, arg1, arg2);
 }
 
 std::uint32_t com_method_IVideoWindow_GetTypeInfoCount(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetTypeInfoCount"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_GetTypeInfoCount(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_GetWindowPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!GetWindowPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out4_ok(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IVideoWindow_HideCursor(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!HideCursor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_Invoke(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!Invoke"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_IDispatch_Invoke(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3, arg4, arg5, arg6, arg7);
 }
 
 std::uint32_t com_method_IVideoWindow_IsCursorHidden(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!IsCursorHidden"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_NotifyOwnerMessage(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!NotifyOwnerMessage"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IVideoWindow_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!QueryInterface"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
 }
 
 std::uint32_t com_method_IVideoWindow_Release(std::uint32_t self) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!Release"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_Release(::age::runtime::current_thread(), self);
 }
 
 std::uint32_t com_method_IVideoWindow_SetWindowForeground(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!SetWindowForeground"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_SetWindowPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!SetWindowPosition"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_4(::age::runtime::current_thread(), self, arg0, arg1, arg2, arg3);
 }
 
 std::uint32_t com_method_IVideoWindow_get_AutoShow(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_AutoShow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_BackgroundPalette(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_BackgroundPalette"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_BorderColor(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_BorderColor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Caption(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Caption"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_FullScreenMode(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_FullScreenMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Height(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Height"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Left(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Left"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_MessageDrain(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_MessageDrain"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Owner(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Owner"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Top(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Top"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Visible(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Visible"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_Width(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_Width"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_WindowState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_WindowState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_WindowStyle(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_WindowStyle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_get_WindowStyleEx(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!get_WindowStyleEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_zero_out1_ok(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_AutoShow(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_AutoShow"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_BackgroundPalette(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_BackgroundPalette"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_BorderColor(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_BorderColor"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Caption(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Caption"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_FullScreenMode(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_FullScreenMode"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Height(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Height"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Left(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Left"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_MessageDrain(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_MessageDrain"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Owner(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Owner"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Top(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Top"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Visible(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Visible"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_Width(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_Width"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_WindowState(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_WindowState"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_WindowStyle(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_WindowStyle"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IVideoWindow_put_WindowStyleEx(std::uint32_t self, std::uint32_t arg0) {
+    static constinit ::age::runtime::ShimProfSite _prof_site{"IVideoWindow!put_WindowStyleEx"};
+    ::age::runtime::ShimProfScope _prof_scope(_prof_site);
     return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
 }
 
