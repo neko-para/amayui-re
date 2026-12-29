@@ -834,6 +834,36 @@ struct Entry {
     std::string deny_reason;
 };
 
+// True when the entry basic block overwrites `reg` (explicit write without
+// reading it first) before any control-flow boundary. Used when inheriting a
+// tail-jump target's ABI so a forwarder that sets ECX/EDX itself (e.g. an
+// atexit destructor thunk `mov ecx, imm; jmp dtor`) does not inherit a bogus
+// incoming register parameter from the target.
+bool entry_block_overwrites_reg_before_use(const Prepared& p, Gpr32 reg) {
+    if (!p.scan_ok || p.scan_hull.empty() ||
+        p.input.ea < p.scan_hull_base) {
+        return false;
+    }
+    const u8 bit = static_cast<u8>(1u << static_cast<unsigned>(reg));
+    guest_ea ea = p.input.ea;
+    const guest_ea hull_end =
+        p.scan_hull_base + static_cast<guest_ea>(p.scan_hull.size());
+    for (int step = 0; step < 16 && ea < hull_end; ++step) {
+        const std::size_t off = static_cast<std::size_t>(ea - p.scan_hull_base);
+        const DecodeResult dr = decode_instruction(
+            std::span<const u8>(p.scan_hull.data() + off,
+                                p.scan_hull.size() - off),
+            ea);
+        if (!dr.ok() || dr.insn->length == 0) return false;
+        const DecodedInsn& insn = *dr.insn;
+        if ((insn.gpr_read_mask & bit) != 0) return false;
+        if ((insn.visible_gpr_write_mask & bit) != 0) return true;
+        if (insn.flow != FlowClass::None) return false;
+        ea += insn.length;
+    }
+    return false;
+}
+
 struct ManualRow {
     guest_ea func_ea = 0;
     std::string symbol;
@@ -1749,6 +1779,14 @@ int main(int argc, char** argv) {
                 continue;
             }
             BodyAbiResolution result = target_entry.resolution;
+            if (result.ecx &&
+                entry_block_overwrites_reg_before_use(p, Gpr32::Ecx)) {
+                result.ecx = false;
+            }
+            if (result.edx &&
+                entry_block_overwrites_reg_before_use(p, Gpr32::Edx)) {
+                result.edx = false;
+            }
             result.generated = true;
             result.manual = false;
             result.manual_group.clear();
