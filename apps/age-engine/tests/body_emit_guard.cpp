@@ -19787,8 +19787,47 @@ void guard_esp_alias_and_save_search_esp_delta() {
         const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
         check(res.status == EmitStatus::EmittedAuto &&
                   (!res.whole_reason.has_value() ||
-                   *res.whole_reason != Reason::FrameRegisterRead),
-              "esp alias normalization: sub esp, 8; mov eax, esp; ...; call emits auto without frame_register_read");
+                   *res.whole_reason != Reason::FrameRegisterRead) &&
+                  res.definition.find("pr_00401000_0 = ecx;") != std::string::npos &&
+                  res.definition.find("pr_00401000_1 = edx;") != std::string::npos &&
+                  res.definition.find("rt::wr32(eax") == std::string::npos,
+              "esp alias normalization: sub esp, 8; mov eax, esp; ...; call rewrites alias writes to pr slots");
+    }
+
+    // 1b) sub esp, 0Ch; mov eax, esp; mov [eax], edx; push 1; mov [eax+4], ecx; mov [eax+8], edx; call
+    {
+        BodyAbiResolution caller_abi = make_abi();
+        caller_abi.ecx = true;
+        caller_abi.edx = true;
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.ecx = true;
+        callee_abi.cleanup = abi::CleanupOwner::Caller;
+        callee_abi.stack_offsets = {0, 4, 8, 12};
+
+        // sub esp, 0x0C; mov eax, esp; mov [eax], edx; push 1; mov [eax+4], ecx; mov [eax+8], edx; call; add esp, 0x10; ret
+        std::vector<u8> bytes = bytes_of({
+            0x83, 0xEC, 0x0C,
+            0x8B, 0xC4,
+            0x89, 0x10,
+            0x6A, 0x01,
+            0x89, 0x48, 0x04,
+            0x89, 0x50, 0x08,
+        });
+        push_call_rel32(bytes, 0x00401000, callee_ea);
+        bytes.insert(bytes.end(), {0x83, 0xC4, 0x10, 0xC3});
+
+        const std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee_abi, false},
+        };
+        EmitIndex idx;
+        idx.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        const EmitResult res = emit_bytes(bytes, frameless, caller_abi, &idx);
+        check(res.status == EmitStatus::EmittedAuto &&
+                  res.definition.find("pr_00401000_0 = edx;") != std::string::npos &&
+                  res.definition.find("pr_00401000_1 = ecx;") != std::string::npos &&
+                  res.definition.find("pr_00401000_2 = edx;") != std::string::npos &&
+                  res.definition.find("rt::wr32(eax") == std::string::npos,
+              "esp alias normalization with interleaved push: [eax+off] writes target pr slots");
     }
 
     // 2) sub esp, 8; mov ecx, esp; mov [ecx], eax; call thiscall (fail-closed)

@@ -2270,6 +2270,7 @@ struct InsnState {
     std::size_t reserve_owner = kNpos;
     std::int64_t reserve_push_bytes = 0;
     bool has_reserve_alias = false;
+    bool reserve_alias_mov = false;
     u8 reserve_alias_reg = 0;
     std::int64_t reserve_alias_push_bytes = 0;
     bool save_push = false;
@@ -2789,6 +2790,7 @@ private:
                                   std::size_t slot) const;
     std::string reuse_slot_name(guest_ea write_ea, std::size_t lane) const;
     void materialize_reserve_slots(std::size_t sub_index, std::string& code);
+    void invalidate_reserve_owner(std::size_t sub_index);
     std::string pending_phi_name(guest_ea block_start, std::size_t slot) const;
     u8 pending_width(const PendingRef& ref) const;
     bool pending_is_save_like(const PendingRef& ref) const;
@@ -6460,6 +6462,8 @@ void Lowerer::structural_analysis() {
                 alias_push_bytes = push_bytes;
                 mark(j, false);
                 states_[j].structural_noop = true;
+                states_[j].reserve_owner = i;
+                states_[j].reserve_alias_mov = true;
                 continue;
             }
             states_[j].reserve_owner = i;
@@ -10660,7 +10664,9 @@ bool Lowerer::reserve_pending_slot_info(const DecodedInsn& insn,
     const std::size_t q = static_cast<std::size_t>(relative / 4);
     if (width == 64 && q + 1 >= slots) return false;
     *owner = sub_owner;
-    *push_bytes = adj;
+    // `adj` tracks the base register's offset from `sub esp`; indexing into
+    // `pending_` must skip every push emitted after `sub esp` up to `index`.
+    *push_bytes = states_[index].reserve_push_bytes;
     *low_slot = q;
     *lanes = width == 64 ? 2 : 1;
     *width_bits = width;
@@ -10884,50 +10890,52 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         plan.segment = mem_fsgs ? mem.segment : insn.seg_override;
         return plan;
     }
-    if (base_esp || index_esp) {
-        if (base_esp && !mem.has_index) {
-            u32 stack_off = 0;
-            u8 byte_offset = 0;
-            if (classify_esp_stack_arg(insn, mem, operand.width_bits,
-                                       &stack_off, &byte_offset)) {
-                plan.kind = MemPlan::Kind::StackParam;
-                plan.stack_off = stack_off;
-                plan.byte_offset = byte_offset;
+    if (base_esp && !mem.has_index) {
+        u32 stack_off = 0;
+        u8 byte_offset = 0;
+        if (classify_esp_stack_arg(insn, mem, operand.width_bits,
+                                   &stack_off, &byte_offset)) {
+            plan.kind = MemPlan::Kind::StackParam;
+            plan.stack_off = stack_off;
+            plan.byte_offset = byte_offset;
+            return plan;
+        }
+    }
+    {
+        std::size_t owner = kNpos;
+        std::int64_t push_bytes = 0;
+        std::size_t low_slot = 0;
+        u8 reserve_lanes = 0;
+        u8 reserve_width = 0;
+        if (reserve_pending_slot_info(
+                insn, operand, &owner, &push_bytes, &low_slot,
+                &reserve_lanes, &reserve_width) &&
+            reserve_width == 32 && reserve_lanes == 1) {
+            if (!emit_active_) {
+                plan.kind = MemPlan::Kind::PendingSlot;
                 return plan;
             }
-            {
-                std::size_t owner = kNpos;
-                std::int64_t push_bytes = 0;
-                std::size_t low_slot = 0;
-                u8 reserve_lanes = 0;
-                u8 reserve_width = 0;
-                if (reserve_pending_slot_info(
-                        insn, operand, &owner, &push_bytes, &low_slot,
-                        &reserve_lanes, &reserve_width) &&
-                    reserve_width == 32 && reserve_lanes == 1) {
-                    if (!emit_active_) {
-                        plan.kind = MemPlan::Kind::PendingSlot;
-                        return plan;
-                    }
-                    const std::size_t after =
-                        static_cast<std::size_t>(push_bytes / 4);
-                    if (pending_.size() >= after + low_slot + 1) {
-                        const std::size_t low_index =
-                            pending_.size() - 1 - after - low_slot;
-                        const PendingEntry& entry = pending_[low_index];
-                        if (entry.width_bits == 32 && !entry.value.empty() &&
-                            entry.mnemonic == "reserve" &&
-                            !entry.origins.empty() &&
-                            entry.origins.front() == owner) {
-                            plan.kind = MemPlan::Kind::PendingSlot;
-                            plan.pending_slot_index = low_index;
-                            return plan;
-                        }
-                    }
-                    return fail(Reason::EspRelative,
-                                "pending reserve slot mismatch");
+            const std::size_t after =
+                static_cast<std::size_t>(push_bytes / 4);
+            if (pending_.size() >= after + low_slot + 1) {
+                const std::size_t low_index =
+                    pending_.size() - 1 - after - low_slot;
+                const PendingEntry& entry = pending_[low_index];
+                if (entry.width_bits == 32 && !entry.value.empty() &&
+                    entry.mnemonic == "reserve" &&
+                    !entry.origins.empty() &&
+                    entry.origins.front() == owner) {
+                    plan.kind = MemPlan::Kind::PendingSlot;
+                    plan.pending_slot_index = low_index;
+                    return plan;
                 }
             }
+            return fail(Reason::EspRelative,
+                        "pending reserve slot mismatch");
+        }
+    }
+    if (base_esp || index_esp) {
+        if (base_esp && !mem.has_index) {
             std::int64_t low_depth = 0;
             u8 lanes = 0;
             u8 alias_width = 0;
@@ -11243,72 +11251,74 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     const bool index_esp = mem.has_index && mem.index.index == 4;
     const bool index_ebx =
         fuzzy_sp_aligned() && mem.has_index && mem.index.index == 3;
-    if (base_esp || index_esp) {
-        const u8 access_bits =
-            operand.width_bits == 0 ? 32 : operand.width_bits;
-        if (base_esp && !mem.has_index && access_bits <= 64) {
-            u32 arg_off = 0;
-            u8 arg_width = 32;
-            u8 shift_bits = 0;
-            if (classify_esp_x87_stack_arg(insn, mem, access_bits, &arg_off,
-                                           &arg_width, &shift_bits)) {
-                plan.kind = X87MemPlan::Kind::StackParam;
-                plan.stack_arg_off = arg_off;
-                plan.arg_width = arg_width;
-                plan.shift_bits = shift_bits;
+    const u8 access_bits =
+        operand.width_bits == 0 ? 32 : operand.width_bits;
+    if (base_esp && !mem.has_index && access_bits <= 64) {
+        u32 arg_off = 0;
+        u8 arg_width = 32;
+        u8 shift_bits = 0;
+        if (classify_esp_x87_stack_arg(insn, mem, access_bits, &arg_off,
+                                       &arg_width, &shift_bits)) {
+            plan.kind = X87MemPlan::Kind::StackParam;
+            plan.stack_arg_off = arg_off;
+            plan.arg_width = arg_width;
+            plan.shift_bits = shift_bits;
+            return plan;
+        }
+    }
+    {
+        std::size_t owner = kNpos;
+        std::int64_t push_bytes = 0;
+        std::size_t low_slot = 0;
+        u8 reserve_lanes = 0;
+        u8 reserve_width = 0;
+        if (reserve_pending_slot_info(
+                insn, operand, &owner, &push_bytes, &low_slot,
+                &reserve_lanes, &reserve_width) &&
+            reserve_width == access_bits) {
+            if (!emit_active_) {
+                plan.kind = X87MemPlan::Kind::PendingSlot;
+                plan.arg_width = access_bits;
                 return plan;
             }
-            {
-                std::size_t owner = kNpos;
-                std::int64_t push_bytes = 0;
-                std::size_t low_slot = 0;
-                u8 reserve_lanes = 0;
-                u8 reserve_width = 0;
-                if (reserve_pending_slot_info(
-                        insn, operand, &owner, &push_bytes, &low_slot,
-                        &reserve_lanes, &reserve_width) &&
-                    reserve_width == access_bits) {
-                    if (!emit_active_) {
+            const std::size_t after =
+                static_cast<std::size_t>(push_bytes / 4);
+            const std::size_t needed =
+                after + low_slot + (reserve_lanes == 2 ? 2u : 1u);
+            if (pending_.size() >= needed) {
+                const std::size_t low_index =
+                    pending_.size() - 1 - after - low_slot;
+                const PendingEntry& low = pending_[low_index];
+                const auto is_owner_slot = [&](const PendingEntry& e) {
+                    return e.width_bits == 32 && !e.value.empty() &&
+                           e.mnemonic == "reserve" &&
+                           !e.origins.empty() &&
+                           e.origins.front() == owner;
+                };
+                if (is_owner_slot(low)) {
+                    if (reserve_lanes == 1) {
                         plan.kind = X87MemPlan::Kind::PendingSlot;
+                        plan.pending_slot_index = low_index;
                         plan.arg_width = access_bits;
                         return plan;
                     }
-                    const std::size_t after =
-                        static_cast<std::size_t>(push_bytes / 4);
-                    const std::size_t needed =
-                        after + low_slot + (reserve_lanes == 2 ? 2u : 1u);
-                    if (pending_.size() >= needed) {
-                        const std::size_t low_index =
-                            pending_.size() - 1 - after - low_slot;
-                        const PendingEntry& low = pending_[low_index];
-                        const auto is_owner_slot = [&](const PendingEntry& e) {
-                            return e.width_bits == 32 && !e.value.empty() &&
-                                   e.mnemonic == "reserve" &&
-                                   !e.origins.empty() &&
-                                   e.origins.front() == owner;
-                        };
-                        if (is_owner_slot(low)) {
-                            if (reserve_lanes == 1) {
-                                plan.kind = X87MemPlan::Kind::PendingSlot;
-                                plan.pending_slot_index = low_index;
-                                plan.arg_width = access_bits;
-                                return plan;
-                            }
-                            if (low_index > 0 &&
-                                is_owner_slot(pending_[low_index - 1])) {
-                                plan.kind = X87MemPlan::Kind::PendingSlot;
-                                plan.pending_slot_index = low_index;
-                                plan.pending_slot_high_index =
-                                    low_index - 1;
-                                plan.arg_width = access_bits;
-                                return plan;
-                            }
-                        }
+                    if (low_index > 0 &&
+                        is_owner_slot(pending_[low_index - 1])) {
+                        plan.kind = X87MemPlan::Kind::PendingSlot;
+                        plan.pending_slot_index = low_index;
+                        plan.pending_slot_high_index =
+                            low_index - 1;
+                        plan.arg_width = access_bits;
+                        return plan;
                     }
-                    return fail(Reason::EspRelative,
-                                "pending reserve slot mismatch");
                 }
             }
+            return fail(Reason::EspRelative,
+                        "pending reserve slot mismatch");
+        }
+    }
+    if (base_esp || index_esp) {
+        if (base_esp && !mem.has_index && access_bits <= 64) {
             if (access_bits == 32 || access_bits == 64) {
                 std::int64_t low_depth = 0;
                 u8 lanes = 0;
@@ -15240,6 +15250,30 @@ std::vector<PendingRef> Lowerer::simulate_pending_range(
     return pending;
 }
 
+// Drops a tentative `sub esp, N` reserve owner and restores any `mov r32, esp`
+// alias instruction that had been folded as a structural no-op.
+void Lowerer::invalidate_reserve_owner(std::size_t sub_index) {
+    states_[sub_index].reserve_slots = 0;
+    states_[sub_index].clears_pending = true;
+    const std::size_t owner_block = block_of_insn(sub_index);
+    for (std::size_t j = sub_index + 1;
+         owner_block != kNpos && owner_block < blocks_.size() &&
+         j < blocks_[owner_block].end;
+         ++j) {
+        if (insns_[j].op == Op::Call) break;
+        if (states_[j].reserve_owner == sub_index) {
+            states_[j].reserve_owner = kNpos;
+            states_[j].has_reserve_alias = false;
+            if (states_[j].reserve_alias_mov) {
+                states_[j].reserve_alias_mov = false;
+                states_[j].structural = false;
+                states_[j].structural_noop = false;
+                check_instruction(j);
+            }
+        }
+    }
+}
+
 void Lowerer::invalidate_reserve_candidates() {
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].reserve_slots == 0) continue;
@@ -15273,18 +15307,7 @@ void Lowerer::invalidate_reserve_candidates() {
             ok = false;
         }
         if (!ok) {
-            states_[i].reserve_slots = 0;
-            states_[i].clears_pending = true;
-            const std::size_t owner_block = block_of_insn(i);
-            for (std::size_t j = i + 1;
-                 owner_block != kNpos && owner_block < blocks_.size() &&
-                 j < blocks_[owner_block].end;
-                 ++j) {
-                if (insns_[j].op == Op::Call) break;
-                if (states_[j].reserve_owner == i) {
-                    states_[j].reserve_owner = kNpos;
-                }
-            }
+            invalidate_reserve_owner(i);
         }
     }
 }
@@ -25022,18 +25045,7 @@ EmitResult Lowerer::run() {
         }
         if (invalid.empty()) break;
         for (const std::size_t i : invalid) {
-            states_[i].reserve_slots = 0;
-            states_[i].clears_pending = true;
-            const std::size_t owner_block = block_of_insn(i);
-            for (std::size_t j = i + 1;
-                 owner_block != kNpos && owner_block < blocks_.size() &&
-                 j < blocks_[owner_block].end;
-                 ++j) {
-                if (insns_[j].op == Op::Call) break;
-                if (states_[j].reserve_owner == i) {
-                    states_[j].reserve_owner = kNpos;
-                }
-            }
+            invalidate_reserve_owner(i);
         }
         result_ = reserve_saved_result;
         compute_pending_flow();
