@@ -193,7 +193,7 @@ std::uint32_t com_method_IBasicAudio_put_Balance(std::uint32_t self, std::uint32
 std::uint32_t com_method_IBasicAudio_put_Volume(std::uint32_t self, std::uint32_t arg0) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IBasicAudio!put_Volume"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
-    return ::age::runtime::win32::quartz::com_shape_ok_1(::age::runtime::current_thread(), self, arg0);
+    return ::age::runtime::win32::quartz::com_IBasicAudio_put_Volume(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IBasicVideo_AddRef(std::uint32_t self) {
@@ -3680,19 +3680,19 @@ std::uint32_t com_method_IMediaPosition_Release(std::uint32_t self) {
 std::uint32_t com_method_IMediaPosition_get_CurrentPosition(std::uint32_t self, std::uint32_t arg0) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_CurrentPosition"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
-    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+    return ::age::runtime::win32::quartz::com_IMediaPosition_get_CurrentPosition(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_Duration(std::uint32_t self, std::uint32_t arg0) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_Duration"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
-    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+    return ::age::runtime::win32::quartz::com_IMediaPosition_get_Duration(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_PrerollTime(std::uint32_t self, std::uint32_t arg0) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_PrerollTime"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
-    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+    return ::age::runtime::win32::quartz::com_IMediaPosition_get_PrerollTime(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_get_Rate(std::uint32_t self, std::uint32_t arg0) {
@@ -3704,7 +3704,7 @@ std::uint32_t com_method_IMediaPosition_get_Rate(std::uint32_t self, std::uint32
 std::uint32_t com_method_IMediaPosition_get_StopTime(std::uint32_t self, std::uint32_t arg0) {
     static constinit ::age::runtime::ShimProfSite _prof_site{"IMediaPosition!get_StopTime"};
     ::age::runtime::ShimProfScope _prof_scope(_prof_site);
-    return ::age::runtime::win32::quartz::com_zero_u64_1_ok(::age::runtime::current_thread(), self, arg0);
+    return ::age::runtime::win32::quartz::com_IMediaPosition_get_StopTime(::age::runtime::current_thread(), self, arg0);
 }
 
 std::uint32_t com_method_IMediaPosition_put_CurrentPosition(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {

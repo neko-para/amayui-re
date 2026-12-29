@@ -52,10 +52,23 @@ struct DynamicShimEntry {
     SignatureTag signature;    // make_signature_tag(ret, {U32 x arity})
 };
 
+// Register-argument role bitmask for distinguishing signatures that have the
+// same flat C++ parameter types but different x86 register/stack roles
+// (e.g. __thiscall void(ecx) vs __stdcall void(stack0)).
+inline constexpr std::uint8_t kAbiRegNone = 0u;
+inline constexpr std::uint8_t kAbiRegEcx = 1u << 0;
+inline constexpr std::uint8_t kAbiRegEdx = 1u << 1;
+inline constexpr std::uint8_t kAbiRegEax = 1u << 2;
+inline constexpr std::uint8_t kAbiRegEbx = 1u << 3;
+inline constexpr std::uint8_t kAbiRegEsi = 1u << 4;
+inline constexpr std::uint8_t kAbiRegEdi = 1u << 5;
+inline constexpr std::uint8_t kAbiRegUnchecked = 0xFFu;
+
 struct GuestFnEntry {
     std::uint32_t ea;
     std::uintptr_t fn_addr;  // &guest_fn_XXXXXXXX (prototype matches Fn)
     SignatureTag signature;
+    std::uint8_t reg_mask = 0u;
 };
 
 constexpr std::uint32_t kNoDynamicExport = 0xFFFFFFFFu;
@@ -157,6 +170,13 @@ std::uint32_t find_dynamic_export(const char* module_key,
                                            SignatureTag got,
                                            const char* module_key,
                                            const char* export_name);
+[[noreturn]] void abort_abi_mismatch(std::uint32_t target,
+                                     SignatureTag expected,
+                                     SignatureTag got,
+                                     std::uint8_t expected_reg_mask,
+                                     std::uint8_t got_reg_mask,
+                                     const char* module_key,
+                                     const char* export_name);
 
 }  // namespace age::runtime::dynamic_dispatch
 
@@ -179,7 +199,7 @@ bool resolve_guest_call(std::uint32_t ea,
 
 namespace age::runtime::dynamic_dispatch {
 
-template <class Fn>
+template <class Fn, std::uint8_t RegMask = kAbiRegUnchecked>
 Fn* resolve_fn(std::uint32_t target) {
     static_assert(std::is_function_v<Fn>,
                   "resolve_fn<Fn> requires a function type");
@@ -232,6 +252,13 @@ Fn* resolve_fn(std::uint32_t target) {
         if (entry->signature != expected) {
             abort_signature_mismatch(target, expected, entry->signature,
                                      "guest_fn", "");
+        }
+        if constexpr (RegMask != kAbiRegUnchecked) {
+            if (entry->reg_mask != RegMask) {
+                abort_abi_mismatch(target, expected, entry->signature,
+                                   RegMask, entry->reg_mask,
+                                   "guest_fn", "");
+            }
         }
         return reinterpret_cast<Fn*>(entry->fn_addr);
     }

@@ -323,6 +323,7 @@ namespace age::runtime::win32::quartz {
 std::uint32_t com_AddRef(ThreadCtx& thread, std::uint32_t self);
 std::uint32_t com_IAMMultiMediaStream_AddMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t com_IAMMultiMediaStream_GetMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IBasicAudio_put_Volume(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IDispatch_GetIDsOfNames(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 std::uint32_t com_IDispatch_GetTypeInfo(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
 std::uint32_t com_IDispatch_GetTypeInfoCount(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
@@ -340,6 +341,10 @@ std::uint32_t com_IMediaControl_Run(ThreadCtx& thread, std::uint32_t self);
 std::uint32_t com_IMediaControl_Stop(ThreadCtx& thread, std::uint32_t self);
 std::uint32_t com_IMediaEvent_GetEvent(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3);
 std::uint32_t com_IMediaEvent_WaitForCompletion(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_IMediaPosition_get_CurrentPosition(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaPosition_get_Duration(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaPosition_get_PrerollTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_IMediaPosition_get_StopTime(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_IMediaSeeking_ConvertTimeFormat(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 std::uint32_t com_IMultiMediaStream_GetMediaStream(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
 std::uint32_t com_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);

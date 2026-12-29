@@ -28,7 +28,7 @@
 | **DSOUND.DLL** | 动态导出 | `DirectSoundCreate`、`IDirectSound8`、`IDirectSoundBuffer8`、`IDirectSoundNotify` + `AudioEngine` + feeder 接管 | 与 `lift` 一致 |
 | **WINMM.dll** | 20 / 20 | `time*` (6)、`joy*` (3)、`mixer*` (3)、`mci*` (3)、`mmio*` (5) | 计时与摇杆一致；本轮修复 `mmioRead` 借用句柄偏移与夹紧；`mixer*`/`mci*` 返回码口径与 `lift` 相反（`age` 返回错误码 6/274，`lift` 为成功 no-op） |
 | **MFPlat / MF / EVR / dxva2** | 15 / 15 | — | 与 `lift` 一致（Init 返回 `S_OK`，Create/GetService/DXVA2 清出参返回 `E_FAIL`） |
-| **quartz / DirectShow** | `CoCreateInstance` + 14 COM | 已同步 `IPin` / `IMemAllocator` / `IMediaSample`(+2) / `IReferenceClock` 契约、`HostObjects`、`AM_MEDIA_TYPE`/`VIDEOINFOHEADER`、`MovieDecoder`（`pl_mpeg` + `mpeg1_layer1`）、`DecoderFeed`、`AudioRenderer`；图管线 `quartz_dshow.cpp` 待接 `dshow::Graph` | 协议层、解码器与音频渲染器均已编译入库；剩余 `dshow::Graph` 路由接线 |
+| **quartz / DirectShow** | `CoCreateInstance` + 14 COM | 已接入同步版 `dshow::Graph`（`AddFilter` / `Render` / `IMediaControl` / `IMediaPosition` / `put_Volume`）、`HostObjects`、`MovieDecoder`（`pl_mpeg` + `mpeg1_layer1`）、`DecoderFeed`、`AudioRenderer`（接到 `AudioEngine::pushHostPcm`） | **已全链路接入** |
 | **ADVAPI32.dll** | 5 / 5 | 已补齐动态导出 `RegCloseKey` | 基本一致（`age` 参数校验更严） |
 | **ole32.dll** | 9 / 9 | — | 与 `lift` 一致 |
 | **OLEAUT32.dll** | 3 / 3 (`#7`–`#9`) | 已补齐动态导出 `LoadTypeLib`、`LoadRegTypeLib` | 静态序号与动态导出均已齐备 |
@@ -73,15 +73,17 @@
 11. **MPG 解码与影片音频渲染模块移植**
     - 新增 `src/runtime/video/{mpeg1_layer1,movie_decoder}.{h,cpp}` 与 `src/runtime/win32/dshow/{decoder_feed,audio_render}.{h,cpp}`，并在 `CMakeLists.txt` 中链接 `emulator-lift/third_party/pl_mpeg/pl_mpeg_impl.cpp` 与其头文件目录。
 
+12. **DirectShow `dshow::Graph` 同步图管线接入 `quartz_dshow.cpp`**
+    - 新增 `src/runtime/win32/dshow/graph.{h,cpp}` 并加入 `CMakeLists.txt`，通过 `call_guest_callback` 同步驱动 guest filter / pin / `IAsyncReader` / `IMemInputPin::Receive`，并将 `AudioRenderer` 接到 `AudioEngine::pushHostPcm` / `clearHostPcm`。
+    - 更新 `quartz_dshow.cpp`、`com_methods.tsv` 与生成 thunk，将 `AddFilter`、`Render`、`IMediaControl::{Run, Pause, Stop, GetState}`、`IMediaPosition::{get_Duration, get_PrerollTime, get_CurrentPosition, get_StopTime}`、`IBasicAudio::put_Volume` 路由至 `dshow::Graph`。
+
 ---
 
 ## 四、整模块缺失（需要后续专项引入）
 
 > 注：**D3D9 CPU 软光栅回退预期不支持**，仅走 GPU 光栅管线。
 
-1. **DirectShow 图管线路由（`dshow::Graph` → `quartz_dshow.cpp`）**
-   - 宿主侧 COM 契约、`HostObjects`、`MovieDecoder`（`pl_mpeg` + `mpeg1_layer1`）、`DecoderFeed`、`AudioRenderer` 均已就绪并编译通过；仅剩将同步版 `dshow::Graph` 接入 `quartz_dshow.cpp`。
-2. **GPU Effect 后端与 `ID3DXEffect` FX 运行时**
+1. **GPU Effect 后端与 `ID3DXEffect` FX 运行时**
    - `d3dx9_effect.cpp` 仅为无头状态机（不解析 FX 文本、不绑定 `EffectDrawScope`、`Begin` 恒写 `*pPasses=1`）；`d3d9_pipeline.cpp` 缺少 `gpuQueueEffectDraw`、CPU `SnowVS` 与内置 shader（`FadePs20`/`FadePs10`/`SlideBlurPs20`/`ZoomBlurPs20`/`SnowPs10`）。
    - 同时 `d3d9.cpp` 声明了 `vs_1_0` / `ps_2_0` 但缺 `effectCapsGuard`，存在诱导引擎走入 Effect 路径后静默误画的风险。
 5. **Guest SEH / C++ EH 派发器**

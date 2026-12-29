@@ -2987,11 +2987,24 @@ int main(int argc, char** argv) {
         const BodyAbiResolution& resolution = entries[i].resolution;
         const abi::BodyAbiResolution* signature_abi =
             resolution.generated ? &resolution : nullptr;
+        std::uint8_t reg_mask = 0u;
+        if (signature_abi != nullptr) {
+            if (signature_abi->ecx) reg_mask |= (1u << 0);
+            if (signature_abi->edx) reg_mask |= (1u << 1);
+            if (signature_abi->eax) reg_mask |= (1u << 2);
+            if (signature_abi->ebx) reg_mask |= (1u << 3);
+            if (signature_abi->esi) reg_mask |= (1u << 4);
+            if (signature_abi->edi) reg_mask |= (1u << 5);
+        }
+        char reg_mask_buf[8];
+        std::snprintf(reg_mask_buf, sizeof(reg_mask_buf), "0x%02Xu",
+                      static_cast<unsigned>(reg_mask));
         guest_dispatch += "    {" + hex_ea(prepared[i].input.ea) + "u, "
                           "reinterpret_cast<std::uintptr_t>("
                           "&::age::generated::guest_fn_" +
                           hex8(static_cast<u32>(prepared[i].input.ea)) + "), " +
-                          render_signature_tag(signature_abi) + "},\n";
+                          render_signature_tag(signature_abi) + ", " +
+                          reg_mask_buf + "},\n";
     }
     guest_dispatch +=
         "};\n"

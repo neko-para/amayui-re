@@ -385,6 +385,7 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/misc_dlls.cpp
     src/runtime/win32/ole32.cpp
     src/runtime/win32/quartz_dshow.cpp
+    src/runtime/win32/dshow/graph.cpp
     src/runtime/win32/dshow/media_type.cpp
     src/runtime/win32/dshow/objects.cpp
     src/runtime/win32/dshow/decoder_feed.cpp

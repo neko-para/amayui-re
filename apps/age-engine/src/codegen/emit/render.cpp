@@ -280,7 +280,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     // Only the non-runtime -fsyntax-only path sees this stub; resolve_fn
     // returns nullptr and is never executed there. The runtime branch maps
     // rt::resolve_fn to age::runtime::dynamic_dispatch::resolve_fn.
-    text += "template <class Fn>\n";
+    text += "template <class Fn, std::uint8_t RegMask = 0xFFu>\n";
     text += "Fn* resolve_fn(std::uint32_t target) {\n";
     text += "    (void)target;\n";
     text += "    return nullptr;\n";

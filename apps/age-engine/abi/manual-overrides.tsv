@@ -1301,3 +1301,6 @@ MEMBER	vorbis_004E1DB0	0x004E1DB0
 # 0x004E47B0: cdecl void(void* Block); identical pattern (memset 0x460 + free), unused ecx
 GROUP	vorbis_004E47B0	0	0	0	Caller	0	true	sub_4E47B0: cdecl single stack arg (arg0), unused ecx
 MEMBER	vorbis_004E47B0	0x004E47B0
+# 0x004D4870: tail-jump thunk forwarding arg0 to vt+0xB0 (sub_4878B0 stdcall(arg0))
+GROUP	dshow_thunk_004D4870	1	0	0	Callee	4	false	sub_4D4870: __thiscall(this, arg0) tail-jmp thunk to sub_4878B0(arg0)
+MEMBER	dshow_thunk_004D4870	0x004D4870

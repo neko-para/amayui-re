@@ -316,12 +316,12 @@ IMediaPosition	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCoun
 IMediaPosition	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
 IMediaPosition	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
 IMediaPosition	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
-IMediaPosition	0x1C	get_Duration	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x1C	get_Duration	1	u32	quartz::com_IMediaPosition_get_Duration	route to dshow::Graph duration (0.0 if none); S_OK
 IMediaPosition	0x20	put_CurrentPosition	2	u32	quartz::com_shape_ok_2	shape S_OK
-IMediaPosition	0x24	get_CurrentPosition	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
-IMediaPosition	0x28	get_StopTime	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x24	get_CurrentPosition	1	u32	quartz::com_IMediaPosition_get_CurrentPosition	route to dshow::Graph currentPosition (pumps video); S_OK
+IMediaPosition	0x28	get_StopTime	1	u32	quartz::com_IMediaPosition_get_StopTime	route to dshow::Graph stopPosition; S_OK
 IMediaPosition	0x2C	put_StopTime	2	u32	quartz::com_shape_ok_2	shape S_OK
-IMediaPosition	0x30	get_PrerollTime	1	u32	quartz::com_zero_u64_1_ok	write 0.0 (double); S_OK
+IMediaPosition	0x30	get_PrerollTime	1	u32	quartz::com_IMediaPosition_get_PrerollTime	route to dshow::Graph prerollTime; S_OK
 IMediaPosition	0x34	put_PrerollTime	2	u32	quartz::com_shape_ok_2	shape S_OK
 IMediaPosition	0x38	put_Rate	2	u32	quartz::com_shape_ok_2	shape S_OK
 IMediaPosition	0x3C	get_Rate	1	u32	quartz::com_double_one_1_ok	write 1.0 (double); S_OK
@@ -380,7 +380,7 @@ IBasicAudio	0x0C	GetTypeInfoCount	1	u32	quartz::com_IDispatch_GetTypeInfoCount	z
 IBasicAudio	0x10	GetTypeInfo	3	u32	quartz::com_IDispatch_GetTypeInfo	zero ppTInfo; S_OK
 IBasicAudio	0x14	GetIDsOfNames	5	u32	quartz::com_IDispatch_GetIDsOfNames	E_NOTIMPL
 IBasicAudio	0x18	Invoke	8	u32	quartz::com_IDispatch_Invoke	E_NOTIMPL
-IBasicAudio	0x1C	put_Volume	1	u32	quartz::com_shape_ok_1	record volume ignored in shape layer; S_OK
+IBasicAudio	0x1C	put_Volume	1	u32	quartz::com_IBasicAudio_put_Volume	route volume (hundredths of dB) to dshow::Graph; S_OK
 IBasicAudio	0x20	get_Volume	1	u32	quartz::com_zero_out1_ok	write 0; S_OK
 IBasicAudio	0x24	put_Balance	1	u32	quartz::com_shape_ok_1	shape S_OK
 IBasicAudio	0x28	get_Balance	1	u32	quartz::com_zero_out1_ok	write 0; S_OK

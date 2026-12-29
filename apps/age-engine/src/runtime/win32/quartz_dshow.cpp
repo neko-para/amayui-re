@@ -25,11 +25,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
 #include "runtime/com.h"
 #include "runtime/guest_heap.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "runtime/win32/dshow/graph.h"
 #include "win32_com_thunks.hpp"
 
 namespace age::runtime::win32::quartz {
@@ -283,12 +287,31 @@ std::uint32_t create_state(ThreadCtx& thread) {
     return st;
 }
 
+std::unordered_map<std::uint32_t, std::unique_ptr<dshow::Graph>>& graph_map() {
+    static std::unordered_map<std::uint32_t, std::unique_ptr<dshow::Graph>> map;
+    return map;
+}
+
+dshow::Graph* graph_of_state(std::uint32_t st) {
+    if (st == 0u) return nullptr;
+    auto& m = graph_map();
+    auto it = m.find(st);
+    return it == m.end() ? nullptr : it->second.get();
+}
+
+void write_double(ThreadCtx& thread, std::uint32_t ea, double v) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    write_u64(thread, ea, bits);
+}
+
 void release_role_state(ThreadCtx& thread, std::uint32_t st, Role role) {
     if (thread.process == nullptr || st == 0u) return;
     const std::uint32_t slot = slot_for(role);
     if (slot != 0u) state_wr32(thread, st, slot, 0u);
     const std::uint32_t live = state_u32(thread, st, kOffLiveCount);
     if (live <= 1u) {
+        graph_map().erase(st);
         state_wr32(thread, st, kOffLiveCount, 0u);
         (void)thread.process->heap().release(st);
     } else {
@@ -409,6 +432,11 @@ bool co_create_instance(ThreadCtx& thread, const std::uint8_t clsid[16],
             if (out_hr != nullptr) *out_hr = kEOutOfMemory;
             return true;
         }
+        auto g = std::make_unique<dshow::Graph>(thread);
+        if (target == Role::Graph) {
+            g->setGraphUnknown(obj);
+        }
+        graph_map()[st] = std::move(g);
         if (out_obj != nullptr) *out_obj = obj;
         if (out_hr != nullptr) *out_hr = kSOk;
         return true;
@@ -432,6 +460,11 @@ bool co_create_instance(ThreadCtx& thread, const std::uint8_t clsid[16],
             if (out_hr != nullptr) *out_hr = kEOutOfMemory;
             return true;
         }
+        auto g = std::make_unique<dshow::Graph>(thread);
+        if (target == Role::Graph) {
+            g->setGraphUnknown(obj);
+        }
+        graph_map()[st] = std::move(g);
         if (out_obj != nullptr) *out_obj = obj;
         if (out_hr != nullptr) *out_hr = kSOk;
         return true;
@@ -640,8 +673,15 @@ std::uint32_t com_IDispatch_Invoke(ThreadCtx&, std::uint32_t, std::uint32_t,
 // -------------------------------------------------------------------------
 // IGraphBuilder
 // -------------------------------------------------------------------------
-std::uint32_t com_IGraphBuilder_AddFilter(ThreadCtx&, std::uint32_t, std::uint32_t,
-                                          std::uint32_t) {
+std::uint32_t com_IGraphBuilder_AddFilter(ThreadCtx& thread, std::uint32_t self,
+                                          std::uint32_t pFilter,
+                                          std::uint32_t pName) {
+    const std::uint32_t st = state_of(thread, self);
+    if (auto* g = graph_of_state(st)) {
+        g->setGraphUnknown(self);
+        std::string err;
+        (void)g->addFilter(pFilter, pName, &err);
+    }
     return kSOk;
 }
 
@@ -657,7 +697,15 @@ std::uint32_t com_IGraphBuilder_FindFilterByName(ThreadCtx& thread, std::uint32_
     return kENotImpl;
 }
 
-std::uint32_t com_IGraphBuilder_Render(ThreadCtx&, std::uint32_t, std::uint32_t) {
+std::uint32_t com_IGraphBuilder_Render(ThreadCtx& thread, std::uint32_t self,
+                                       std::uint32_t pPinOut) {
+    const std::uint32_t st = state_of(thread, self);
+    if (auto* g = graph_of_state(st)) {
+        if (g->hasFilters()) {
+            std::string err;
+            (void)g->render(pPinOut, &err);
+        }
+    }
     return kSOk;
 }
 
@@ -679,6 +727,12 @@ std::uint32_t com_IGraphBuilder_AddSourceFilter(ThreadCtx& thread, std::uint32_t
 std::uint32_t com_IMediaControl_Run(ThreadCtx& thread, std::uint32_t self) {
     const std::uint32_t st = state_of(thread, self);
     if (st == 0u) return kEFail;
+    if (auto* g = graph_of_state(st); g != nullptr && g->hasFilters()) {
+        g->run();
+        state_wr32(thread, st, kOffRunState, static_cast<std::uint32_t>(g->state()));
+        state_wr32(thread, st, kOffCompleted, g->stats().completed ? 1u : 0u);
+        return kSOk;
+    }
     state_wr32(thread, st, kOffRunState, 2u);
     state_wr32(thread, st, kOffCompleted, 0u);
     return kSOk;
@@ -687,6 +741,11 @@ std::uint32_t com_IMediaControl_Run(ThreadCtx& thread, std::uint32_t self) {
 std::uint32_t com_IMediaControl_Pause(ThreadCtx& thread, std::uint32_t self) {
     const std::uint32_t st = state_of(thread, self);
     if (st == 0u) return kEFail;
+    if (auto* g = graph_of_state(st); g != nullptr && g->hasFilters()) {
+        g->pause();
+        state_wr32(thread, st, kOffRunState, static_cast<std::uint32_t>(g->state()));
+        return kSOk;
+    }
     state_wr32(thread, st, kOffRunState, 1u);
     return kSOk;
 }
@@ -694,6 +753,11 @@ std::uint32_t com_IMediaControl_Pause(ThreadCtx& thread, std::uint32_t self) {
 std::uint32_t com_IMediaControl_Stop(ThreadCtx& thread, std::uint32_t self) {
     const std::uint32_t st = state_of(thread, self);
     if (st == 0u) return kEFail;
+    if (auto* g = graph_of_state(st); g != nullptr && g->hasFilters()) {
+        g->stop();
+        state_wr32(thread, st, kOffRunState, static_cast<std::uint32_t>(g->state()));
+        return kSOk;
+    }
     state_wr32(thread, st, kOffRunState, 0u);
     return kSOk;
 }
@@ -702,7 +766,60 @@ std::uint32_t com_IMediaControl_GetState(ThreadCtx& thread, std::uint32_t self,
                                          std::uint32_t, std::uint32_t pfs) {
     const std::uint32_t st = state_of(thread, self);
     if (st == 0u) return kEFail;
+    if (auto* g = graph_of_state(st); g != nullptr && g->hasFilters()) {
+        write_u32(thread, pfs, static_cast<std::uint32_t>(g->state()));
+        return kSOk;
+    }
     write_u32(thread, pfs, state_u32(thread, st, kOffRunState));
+    return kSOk;
+}
+
+// -------------------------------------------------------------------------
+// IMediaPosition / IBasicAudio
+// -------------------------------------------------------------------------
+std::uint32_t com_IMediaPosition_get_Duration(ThreadCtx& thread,
+                                              std::uint32_t self,
+                                              std::uint32_t plength) {
+    const std::uint32_t st = state_of(thread, self);
+    const auto* g = graph_of_state(st);
+    write_double(thread, plength, g != nullptr ? g->duration() : 0.0);
+    return kSOk;
+}
+
+std::uint32_t com_IMediaPosition_get_PrerollTime(ThreadCtx& thread,
+                                                 std::uint32_t self,
+                                                 std::uint32_t pllTime) {
+    const std::uint32_t st = state_of(thread, self);
+    const auto* g = graph_of_state(st);
+    write_double(thread, pllTime, g != nullptr ? g->prerollTime() : 0.0);
+    return kSOk;
+}
+
+std::uint32_t com_IMediaPosition_get_CurrentPosition(ThreadCtx& thread,
+                                                     std::uint32_t self,
+                                                     std::uint32_t pllTime) {
+    const std::uint32_t st = state_of(thread, self);
+    auto* g = graph_of_state(st);
+    write_double(thread, pllTime, g != nullptr ? g->currentPosition() : 0.0);
+    return kSOk;
+}
+
+std::uint32_t com_IMediaPosition_get_StopTime(ThreadCtx& thread,
+                                              std::uint32_t self,
+                                              std::uint32_t pllTime) {
+    const std::uint32_t st = state_of(thread, self);
+    const auto* g = graph_of_state(st);
+    write_double(thread, pllTime, g != nullptr ? g->stopPosition() : 0.0);
+    return kSOk;
+}
+
+std::uint32_t com_IBasicAudio_put_Volume(ThreadCtx& thread, std::uint32_t self,
+                                         std::uint32_t lVolume) {
+    const std::uint32_t st = state_of(thread, self);
+    if (auto* g = graph_of_state(st)) {
+        const std::int32_t db100 = static_cast<std::int32_t>(lVolume);
+        g->setVolumeDb(static_cast<double>(db100) / 100.0);
+    }
     return kSOk;
 }
 

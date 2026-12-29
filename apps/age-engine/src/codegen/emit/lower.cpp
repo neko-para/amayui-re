@@ -22005,8 +22005,19 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         fn_type += param_decls[i];
     }
     fn_type += ")";
+    std::uint8_t reg_mask = 0u;
+    if (plan.ecx) reg_mask |= (1u << 0);
+    if (plan.edx) reg_mask |= (1u << 1);
+    if (plan.eax) reg_mask |= (1u << 2);
+    if (plan.ebx) reg_mask |= (1u << 3);
+    if (plan.esi) reg_mask |= (1u << 4);
+    if (plan.edi) reg_mask |= (1u << 5);
+    char reg_mask_buf[8];
+    std::snprintf(reg_mask_buf, sizeof(reg_mask_buf), "0x%02Xu",
+                  static_cast<unsigned>(reg_mask));
     std::string call =
-        "rt::resolve_fn<" + fn_type + ">(" + plan.target_expr + ")(";
+        "rt::resolve_fn<" + fn_type + ", " + reg_mask_buf + ">(" +
+        plan.target_expr + ")(";
     for (std::size_t i = 0; i < arg_exprs.size(); ++i) {
         if (i != 0) call += ", ";
         call += arg_exprs[i];
@@ -22717,9 +22728,20 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                                               plan.resolved_ea)) +
                                           ")";
                         }
+                        std::uint8_t reg_mask = 0u;
+                        if (plan.ecx) reg_mask |= (1u << 0);
+                        if (plan.edx) reg_mask |= (1u << 1);
+                        if (plan.eax) reg_mask |= (1u << 2);
+                        if (plan.ebx) reg_mask |= (1u << 3);
+                        if (plan.esi) reg_mask |= (1u << 4);
+                        if (plan.edi) reg_mask |= (1u << 5);
+                        char reg_mask_buf[8];
+                        std::snprintf(reg_mask_buf, sizeof(reg_mask_buf),
+                                      "0x%02Xu",
+                                      static_cast<unsigned>(reg_mask));
                         std::string call =
-                            "rt::resolve_fn<" + fn_type + ">(" +
-                            target_expr + ")(";
+                            "rt::resolve_fn<" + fn_type + ", " + reg_mask_buf +
+                            ">(" + target_expr + ")(";
                         for (std::size_t k = 0; k < arg_exprs.size(); ++k) {
                             if (k != 0) call += ", ";
                             call += arg_exprs[k];
