@@ -222,8 +222,8 @@ SdlHost::~SdlHost() {
         system_cursor_ = nullptr;
     }
     for (auto& entry : windows_) {
-        if (entry.second != nullptr) {
-            SDL_DestroyWindow(entry.second);
+        if (entry.second.window != nullptr) {
+            SDL_DestroyWindow(entry.second.window);
         }
     }
     windows_.clear();
@@ -324,7 +324,7 @@ bool SdlHost::create_window(std::uint32_t hwnd, const std::string& title,
         std::abort();
     }
     const SDL_WindowID id = SDL_GetWindowID(window);
-    windows_[hwnd] = window;
+    windows_[hwnd] = WindowEntry{window, width, height};
     if (id != 0) {
         window_ids_[static_cast<std::uint32_t>(id)] = hwnd;
     }
@@ -347,10 +347,10 @@ void SdlHost::show_window(std::uint32_t hwnd, std::uint32_t cmd) {
         return;
     }
     const auto it = windows_.find(hwnd);
-    if (it == windows_.end() || it->second == nullptr) {
+    if (it == windows_.end() || it->second.window == nullptr) {
         return;
     }
-    SDL_Window* window = it->second;
+    SDL_Window* window = it->second.window;
     switch (cmd) {
         case kSwHide:
             SDL_HideWindow(window);
@@ -380,16 +380,16 @@ void SdlHost::destroy_window(std::uint32_t hwnd) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = windows_.find(hwnd);
     if (it != windows_.end()) {
-        if (it->second != nullptr) {
-            if (renderer_window_ == it->second) {
+        if (it->second.window != nullptr) {
+            if (renderer_window_ == it->second.window) {
                 destroy_renderer_locked();
             }
-            const SDL_WindowID id = SDL_GetWindowID(it->second);
+            const SDL_WindowID id = SDL_GetWindowID(it->second.window);
             if (id != 0) {
                 window_ids_.erase(static_cast<std::uint32_t>(id));
             }
             if (video_inited_) {
-                SDL_DestroyWindow(it->second);
+                SDL_DestroyWindow(it->second.window);
             }
         }
         windows_.erase(it);
@@ -407,15 +407,19 @@ void SdlHost::set_window_position_and_size(std::uint32_t hwnd, int x, int y,
         return;
     }
     const auto it = windows_.find(hwnd);
-    if (it == windows_.end() || it->second == nullptr) {
+    if (it == windows_.end() || it->second.window == nullptr) {
         return;
     }
-    SDL_Window* window = it->second;
+    SDL_Window* window = it->second.window;
     if (move) {
         SDL_SetWindowPosition(window, x, y);
     }
     if (resize) {
-        SDL_SetWindowSize(window, std::max(1, width), std::max(1, height));
+        const int clamped_w = std::max(1, width);
+        const int clamped_h = std::max(1, height);
+        it->second.client_w = clamped_w;
+        it->second.client_h = clamped_h;
+        SDL_SetWindowSize(window, clamped_w, clamped_h);
     }
 }
 
@@ -567,12 +571,12 @@ bool SdlHost::present_argb32(const std::uint8_t* bgra_pixels, int width,
     }
     SDL_Window* target = nullptr;
     const auto focused = windows_.find(focused_hwnd_);
-    if (focused != windows_.end() && focused->second != nullptr) {
-        target = focused->second;
+    if (focused != windows_.end() && focused->second.window != nullptr) {
+        target = focused->second.window;
     } else {
         for (const auto& entry : windows_) {
-            if (entry.second != nullptr) {
-                target = entry.second;
+            if (entry.second.window != nullptr) {
+                target = entry.second.window;
                 break;
             }
         }
@@ -666,6 +670,27 @@ void SdlHost::convert_event_locked(const void* raw_event,
             state |= 0x0010u;  // MK_MBUTTON
         }
         return state;
+    };
+
+    auto map_mouse_xy = [this](std::uint32_t hwnd, float raw_x, float raw_y,
+                               int* out_x, int* out_y) {
+        double gx = static_cast<double>(raw_x);
+        double gy = static_cast<double>(raw_y);
+        const auto it = windows_.find(hwnd);
+        if (it != windows_.end() && it->second.window != nullptr &&
+            it->second.client_w > 0 && it->second.client_h > 0) {
+            int win_w = 0;
+            int win_h = 0;
+            if (SDL_GetWindowSize(it->second.window, &win_w, &win_h) &&
+                win_w > 0 && win_h > 0) {
+                gx = gx * static_cast<double>(it->second.client_w) /
+                     static_cast<double>(win_w);
+                gy = gy * static_cast<double>(it->second.client_h) /
+                     static_cast<double>(win_h);
+            }
+        }
+        *out_x = static_cast<int>(std::lround(gx));
+        *out_y = static_cast<int>(std::lround(gy));
     };
 
     switch (event.type) {
@@ -816,8 +841,9 @@ void SdlHost::convert_event_locked(const void* raw_event,
                 (event.motion.state & SDL_BUTTON_RMASK) != 0u ? 1u : 0u;
             mouse_down_[SDL_BUTTON_MIDDLE] =
                 (event.motion.state & SDL_BUTTON_MMASK) != 0u ? 1u : 0u;
-            const int x = static_cast<int>(std::lround(event.motion.x));
-            const int y = static_cast<int>(std::lround(event.motion.y));
+            int x = 0;
+            int y = 0;
+            map_mouse_xy(hwnd, event.motion.x, event.motion.y, &x, &y);
             push_message(hwnd, kWmMouseMove, mk_state(), pack_xy(x, y), x, y);
             break;
         }
@@ -847,8 +873,9 @@ void SdlHost::convert_event_locked(const void* raw_event,
             if (message == 0u) {
                 break;
             }
-            const int x = static_cast<int>(std::lround(event.button.x));
-            const int y = static_cast<int>(std::lround(event.button.y));
+            int x = 0;
+            int y = 0;
+            map_mouse_xy(hwnd, event.button.x, event.button.y, &x, &y);
             push_message(hwnd, message, mk_state(), pack_xy(x, y), x, y);
             break;
         }

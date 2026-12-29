@@ -113,6 +113,12 @@ public:
     const std::string& last_error() const noexcept { return last_error_; }
 
 private:
+    struct WindowEntry {
+        SDL_Window* window = nullptr;
+        int client_w = 0;
+        int client_h = 0;
+    };
+
     void convert_event_locked(const void* sdl_event, bool& close_requested);
     std::uint32_t window_id_to_hwnd_locked(std::uint32_t window_id) const;
     void destroy_renderer_locked();
@@ -121,7 +127,7 @@ private:
     bool show_window_enabled_ = false;
     bool video_inited_ = false;
     std::uint32_t focused_hwnd_ = 0;
-    std::unordered_map<std::uint32_t, SDL_Window*> windows_;
+    std::unordered_map<std::uint32_t, WindowEntry> windows_;
     std::unordered_map<std::uint32_t, std::uint32_t> window_ids_;
     SDL_Window* renderer_window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
