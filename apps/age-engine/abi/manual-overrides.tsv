@@ -1291,3 +1291,6 @@ MEMBER	vorbis_eax_004DDB80	0x004DDB80
 GROUP	vorbis_eax_004DDEB0	1	1	0,4,8,12	Caller	0	true	sub_4DDEB0: reads float* from incoming eax
 REGS	vorbis_eax_004DDEB0	eax
 MEMBER	vorbis_eax_004DDEB0	0x004DDEB0
+# 0x004E1DB0: cdecl void(void* Block); auto ABI falsely completed ecx from CallerUpstream scratch write at 0x004E20C6
+GROUP	vorbis_004E1DB0	0	0	0	Caller	0	true	sub_4E1DB0: cdecl single stack arg (arg0), unused ecx
+MEMBER	vorbis_004E1DB0	0x004E1DB0
