@@ -126,6 +126,7 @@ struct AbiSummary {
 enum class WarningKind : u8 {
     FnPtrArithmetic = 0,
     IndexedAccessUnknown,
+    UnsupportedMemForm,
     MissingPromotedRegArg,
     AbiConflict,
     UnionOverflow,

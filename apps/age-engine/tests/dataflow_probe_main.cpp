@@ -2,6 +2,7 @@
 // sample functions (0x00402910 and 0x00405730).
 #include <cstdio>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -52,8 +53,38 @@ std::optional<u32> read_u32_pe(const PeImage& pe, guest_ea va) {
     return util::read_u32_le(pe.bytes.data() + foff);
 }
 
-void probe_function(const PeImage& pe, const char* label, guest_ea begin_ea,
-                    guest_ea end_ea, const RegState& entry_regs) {
+std::set<guest_ea> load_known_entries(const char* tsv_path) {
+    std::set<guest_ea> entries;
+    std::string text;
+    std::string err;
+    if (!util::read_file_text(tsv_path, text, err)) {
+        std::fprintf(stderr, "WARN: failed to read %s: %s\n", tsv_path,
+                     err.c_str());
+        return entries;
+    }
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) nl = text.size();
+        std::string_view line(text.data() + pos, nl - pos);
+        pos = nl + 1;
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.empty()) continue;
+        const auto cols = util::split_tabs(line);
+        if (cols.empty()) continue;
+        u32 ea = 0;
+        if (util::parse_hex_u32(cols[0], ea)) {
+            entries.insert(ea);
+        }
+    }
+    return entries;
+}
+
+void probe_function(const PeImage& pe, const std::set<guest_ea>& known_entries,
+                    const char* label, guest_ea begin_ea, guest_ea end_ea,
+                    const RegState& entry_regs) {
     std::printf("=== %s (0x%08X..0x%08X) ===\n", label, begin_ea, end_ea);
     std::vector<u8> code;
     if (!read_bytes_at_va(pe, begin_ea, end_ea - begin_ea, code)) {
@@ -75,6 +106,7 @@ void probe_function(const PeImage& pe, const char* label, guest_ea begin_ea,
     in.cfg = &cfg;
     in.func_ea = begin_ea;
     in.entry_reg_types = entry_regs;
+    in.known_entries = &known_entries;
     in.read_u32_at_va = [&pe](guest_ea va) { return read_u32_pe(pe, va); };
 
     const FnDataflowResult res = analyze_function_dataflow(in);
@@ -145,13 +177,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    const std::set<guest_ea> known_entries =
+        load_known_entries("apps/age-engine/abi/entries-v2.tsv");
+    std::printf("Loaded %zu known entries from apps/age-engine/abi/entries-v2.tsv\n\n",
+                known_entries.size());
+
     RegState empty{};
     for (Type& t : empty) t = Type::make_bottom();
 
     RegState ecx_this = empty;
     ecx_this[static_cast<u8>(Gpr32::Ecx)] = Type::make_ptr(1, 0);
 
-    probe_function(pe, "fn_00402910", 0x00402910u, 0x00402970u, ecx_this);
-    probe_function(pe, "fn_00405730", 0x00405730u, 0x004057B0u, empty);
+    probe_function(pe, known_entries, "fn_00402910", 0x00402910u, 0x00402970u,
+                   ecx_this);
+    probe_function(pe, known_entries, "fn_00405730", 0x00405730u, 0x004057B0u,
+                   empty);
     return 0;
 }

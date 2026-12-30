@@ -35,6 +35,9 @@ function filesEqual(a, b) {
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const dataflowOverrides = path.join(ENGINE_DIR, 'abi', 'dataflow-overrides.tsv');
+const pePath = path.resolve(ENGINE_DIR, '..', '..', 'corpus', 'assets', 'age', 'AGE.EXE__dumped.sectfix.EXE');
+const entriesPath = path.join(ENGINE_DIR, 'abi', 'entries-v2.tsv');
+const rangesPath = path.join(ENGINE_DIR, 'abi', 'group-ranges.tsv');
 
 let prevDerived = '-';
 let finalDir = OUT_DIR;
@@ -48,6 +51,9 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
     '-',
     fs.existsSync(dataflowOverrides) ? dataflowOverrides : '-',
     prevDerived,
+    fs.existsSync(pePath) ? pePath : '-',
+    fs.existsSync(entriesPath) ? entriesPath : '-',
+    fs.existsSync(rangesPath) ? rangesPath : '-',
   ]);
   const curDerived = path.join(roundDir, 'derived_facts.auto.tsv');
   finalDir = roundDir;
@@ -59,5 +65,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
 }
 
 console.log('[pipeline] Final artifacts (ready for Layer 3 / Layer 4):');
-console.log(`  dataflow_targets: ${path.join(finalDir, 'dataflow_targets.auto.tsv')}`);
-console.log(`  derived_facts:    ${path.join(finalDir, 'derived_facts.auto.tsv')}`);
+console.log(`  dataflow_targets:  ${path.join(finalDir, 'dataflow_targets.auto.tsv')}`);
+console.log(`  derived_facts:     ${path.join(finalDir, 'derived_facts.auto.tsv')}`);
+console.log(`  types:             ${path.join(finalDir, 'types.auto.tsv')}`);
+console.log(`  dataflow_warnings: ${path.join(finalDir, 'dataflow_warnings.auto.tsv')}`);

@@ -96,6 +96,8 @@ const char* warning_kind_name(WarningKind kind) noexcept {
             return "fn_ptr_arithmetic";
         case WarningKind::IndexedAccessUnknown:
             return "indexed_access_unknown";
+        case WarningKind::UnsupportedMemForm:
+            return "unsupported_mem_form";
         case WarningKind::MissingPromotedRegArg:
             return "missing_promoted_reg_arg";
         case WarningKind::AbiConflict:

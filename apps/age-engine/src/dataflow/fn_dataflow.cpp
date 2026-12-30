@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <deque>
+#include <set>
 #include <string>
 
 #include "analysis/emit_util.h"
@@ -52,6 +53,15 @@ bool is_imm(const Operand& op, u32* out = nullptr) noexcept {
 
 bool is_indexed_mem(const MemOperand& mem) noexcept {
     return mem.has_index && mem.index.cls == RegClass::Gpr32;
+}
+
+bool is_unsupported_seg_mem(const MemOperand& mem) noexcept {
+    return mem.segment == codegen::SegOverride::Fs ||
+           mem.segment == codegen::SegOverride::Gs;
+}
+
+bool is_unsupported_base_mem(const MemOperand& mem) noexcept {
+    return mem.has_base && mem.base.cls != RegClass::Gpr32;
 }
 
 bool is_stack_slot(const MemOperand& mem) noexcept {
@@ -157,6 +167,78 @@ Type lookup_field(const FnDataflowResult& result, TypeId record_id,
         return it->second;
     }
     return Type::make_unknown();
+}
+
+TypeId find_root(std::map<TypeId, TypeId>& parent, TypeId id) {
+    if (id == 0) {
+        return 0;
+    }
+    auto it = parent.find(id);
+    if (it == parent.end() || it->second == id) {
+        return id;
+    }
+    const TypeId root = find_root(parent, it->second);
+    it->second = root;
+    return root;
+}
+
+TypeId unify_records(FnDataflowResult& result,
+                     std::map<TypeId, TypeId>& parent, TypeId a, TypeId b,
+                     std::set<std::pair<TypeId, TypeId>>& visited,
+                     guest_ea site_ea, guest_ea func_ea) {
+    TypeId ra = find_root(parent, a);
+    TypeId rb = find_root(parent, b);
+    if (ra == 0) {
+        return rb;
+    }
+    if (rb == 0) {
+        return ra;
+    }
+    if (ra == rb) {
+        return ra;
+    }
+    if (rb < ra) {
+        std::swap(ra, rb);
+    }
+    if (!visited.insert({ra, rb}).second) {
+        return ra;
+    }
+    parent[rb] = ra;
+
+    std::vector<std::pair<std::int32_t, Type>> rb_fields;
+    for (auto it = result.record_fields.begin();
+         it != result.record_fields.end();) {
+        if (it->first.first == rb) {
+            rb_fields.emplace_back(it->first.second, it->second);
+            it = result.record_fields.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& [off, ft] : rb_fields) {
+        const auto key = std::make_pair(ra, off);
+        auto it = result.record_fields.find(key);
+        if (it == result.record_fields.end()) {
+            result.record_fields[key] = ft;
+        } else if (it->second.kind == TypeKind::Ptr &&
+                   ft.kind == TypeKind::Ptr &&
+                   it->second.offset == ft.offset) {
+            const TypeId merged = unify_records(
+                result, parent, it->second.target_type, ft.target_type,
+                visited, site_ea, func_ea);
+            it->second.target_type = merged;
+        } else {
+            it->second = join_types(it->second, ft, &result.warnings, site_ea,
+                                    func_ea);
+        }
+    }
+    return ra;
+}
+
+void canonicalize_type(Type& t, std::map<TypeId, TypeId>& parent) {
+    if (t.kind == TypeKind::Ptr) {
+        t.target_type = find_root(parent, t.target_type);
+    }
 }
 
 // Record a provenance edge for backward constraint propagation.
@@ -288,6 +370,28 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             insn_warnings.push_back(w);
                             state[dst_reg] = Type::make_unknown();
                             prov[dst_reg] = LoadSource{};
+                        } else if (is_unsupported_seg_mem(m)) {
+                            DataflowWarning w{
+                                insn.ea,
+                                func_ea,
+                                WarningKind::UnsupportedMemForm,
+                                "segment-override (fs/gs) memory read in mov",
+                            };
+                            add_warning_unique(result.warnings, w);
+                            insn_warnings.push_back(w);
+                            state[dst_reg] = Type::make_unknown();
+                            prov[dst_reg] = LoadSource{};
+                        } else if (is_unsupported_base_mem(m)) {
+                            DataflowWarning w{
+                                insn.ea,
+                                func_ea,
+                                WarningKind::UnsupportedMemForm,
+                                "non-gpr32 base memory read in mov",
+                            };
+                            add_warning_unique(result.warnings, w);
+                            insn_warnings.push_back(w);
+                            state[dst_reg] = Type::make_unknown();
+                            prov[dst_reg] = LoadSource{};
                         } else if (is_stack_slot(m)) {
                             const std::int32_t d = mem_disp(m);
                             auto it = stack_slots.find(d);
@@ -323,6 +427,22 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             "indexed memory write in mov",
                         };
                         add_warning_unique(result.warnings, w);
+                    } else if (is_unsupported_seg_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "segment-override (fs/gs) memory write in mov",
+                        };
+                        add_warning_unique(result.warnings, w);
+                    } else if (is_unsupported_base_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "non-gpr32 base memory write in mov",
+                        };
+                        add_warning_unique(result.warnings, w);
                     } else if (is_stack_slot(m)) {
                         const std::int32_t d = mem_disp(m);
                         auto it = stack_slots.find(d);
@@ -353,6 +473,22 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             func_ea,
                             WarningKind::IndexedAccessUnknown,
                             "indexed memory imm write in mov",
+                        };
+                        add_warning_unique(result.warnings, w);
+                    } else if (is_unsupported_seg_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "segment-override (fs/gs) memory imm write in mov",
+                        };
+                        add_warning_unique(result.warnings, w);
+                    } else if (is_unsupported_base_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "non-gpr32 base memory imm write in mov",
                         };
                         add_warning_unique(result.warnings, w);
                     } else if (is_stack_slot(m)) {
@@ -389,6 +525,16 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             func_ea,
                             WarningKind::IndexedAccessUnknown,
                             "indexed address calculation in lea",
+                        };
+                        add_warning_unique(result.warnings, w);
+                        state[dst_reg] = Type::make_unknown();
+                    } else if (is_unsupported_seg_mem(m) ||
+                               is_unsupported_base_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "unsupported address calculation in lea",
                         };
                         add_warning_unique(result.warnings, w);
                         state[dst_reg] = Type::make_unknown();
@@ -473,6 +619,16 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         };
                         add_warning_unique(result.warnings, w);
                         insn_warnings.push_back(w);
+                    } else if (is_unsupported_seg_mem(m) ||
+                               is_unsupported_base_mem(m)) {
+                        DataflowWarning w{
+                            insn.ea,
+                            func_ea,
+                            WarningKind::UnsupportedMemForm,
+                            "unsupported memory form in indirect call",
+                        };
+                        add_warning_unique(result.warnings, w);
+                        insn_warnings.push_back(w);
                     } else if (m.has_base && m.base.cls == RegClass::Gpr32 &&
                                m.base.index < kRegCount) {
                         base_reg = static_cast<std::int8_t>(m.base.index);
@@ -541,6 +697,7 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
     // -----------------------------------------------------------------------
     result.inferred_entry_regs = input.entry_reg_types;
     std::vector<RegConstraintState> block_req(cfg.blocks.size());
+    std::map<TypeId, TypeId> uf_parent;
 
     // Process blocks in reverse index order for a quick monotone pass.
     for (std::size_t rev = cfg.blocks.size(); rev > 0; --rev) {
@@ -635,8 +792,21 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             rec_id = alloc_record_id(next_record_id);
                             req[base] = Type::make_ptr(rec_id, 0);
                         }
-                        record_field(result, rec_id, d, req[dst_reg], insn.ea,
-                                     func_ea);
+                        const Type existing = lookup_field(result, rec_id, d);
+                        if (existing.kind == TypeKind::Ptr &&
+                            req[dst_reg].kind == TypeKind::Ptr &&
+                            existing.offset == req[dst_reg].offset) {
+                            std::set<std::pair<TypeId, TypeId>> visited;
+                            const TypeId merged = unify_records(
+                                result, uf_parent, existing.target_type,
+                                req[dst_reg].target_type, visited, insn.ea,
+                                func_ea);
+                            req[dst_reg].target_type = merged;
+                            result.record_fields[{rec_id, d}] = req[dst_reg];
+                        } else {
+                            record_field(result, rec_id, d, req[dst_reg],
+                                         insn.ea, func_ea);
+                        }
                         // Also update the forward post-state for dst_reg if it
                         // was Unknown so callers inspecting insn_states see the
                         // inferred FnPtr/Ptr.
@@ -685,6 +855,24 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
             result.inferred_entry_regs[i] = join_types(
                 result.inferred_entry_regs[i], entry_req[i], &result.warnings,
                 func_ea, func_ea);
+        }
+    }
+
+    // Canonicalize all record IDs through Union-Find roots.
+    if (!uf_parent.empty()) {
+        for (Type& t : result.inferred_entry_regs) {
+            canonicalize_type(t, uf_parent);
+        }
+        for (auto& [ea, st] : result.insn_states) {
+            for (Type& t : st) {
+                canonicalize_type(t, uf_parent);
+            }
+        }
+        for (auto& [key, ft] : result.record_fields) {
+            canonicalize_type(ft, uf_parent);
+        }
+        for (IndirectCallSite& site : result.indirect_calls) {
+            canonicalize_type(site.target_type, uf_parent);
         }
     }
 
