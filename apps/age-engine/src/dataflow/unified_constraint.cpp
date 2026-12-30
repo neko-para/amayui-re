@@ -116,7 +116,8 @@ void UnifiedProgram::add_offset_dual(guest_ea func_ea, guest_ea ea, VarId dst,
 void UnifiedProgram::add_call(guest_ea func_ea, guest_ea site_ea, VarId target,
                               std::vector<ArgBinding> arg_map, VarId ret_val,
                               bool is_tail, std::string target_kind,
-                              std::optional<emit::RegArgMask> caller_live_regs) {
+                              std::optional<emit::RegArgMask> caller_live_regs,
+                              u8 passthrough_reg_mask, u8 clobbered_reg_mask) {
     Constraint c;
     c.kind = ConstraintKind::Call;
     c.func_ea = func_ea;
@@ -127,6 +128,8 @@ void UnifiedProgram::add_call(guest_ea func_ea, guest_ea site_ea, VarId target,
     c.is_tail = is_tail;
     c.target_kind = std::move(target_kind);
     c.caller_live_regs = caller_live_regs;
+    c.passthrough_reg_mask = passthrough_reg_mask;
+    c.clobbered_reg_mask = clobbered_reg_mask;
     constraints.push_back(std::move(c));
 }
 

@@ -83,10 +83,16 @@ struct Constraint {
     std::vector<ArgBinding> arg_map;
     VarId ret_val = kInvalidVar;
     bool is_tail = false;
-    // Optional mask of caller-defined registers at call site (for detecting
-    // missing_promoted_reg_arg). When unset, caller provides whatever bindings
-    // appear in arg_map.
+    // Optional mask of caller-defined (explicitly assigned) registers at call
+    // site (for detecting missing_promoted_reg_arg). When unset, caller
+    // provides whatever bindings appear in arg_map.
     std::optional<emit::RegArgMask> caller_live_regs;
+    // v2.2: 6-bit RegArgMask of entry registers unmodified at this call site
+    // (eligible for normal-call passthrough promotion into caller.abi.reg_arg_mask).
+    u8 passthrough_reg_mask = 0;
+    // v2.2: 6-bit RegArgMask of registers clobbered by a prior unrelated call
+    // along some path reaching this call site (diagnostic precision).
+    u8 clobbered_reg_mask = 0;
     bool caller_eax_consumed = false;
     bool caller_edx_consumed = false;
     bool caller_st0_consumed = false;
@@ -148,7 +154,8 @@ struct UnifiedProgram {
     void add_call(guest_ea func_ea, guest_ea site_ea, VarId target,
                   std::vector<ArgBinding> arg_map, VarId ret_val,
                   bool is_tail = false, std::string target_kind = "unknown",
-                  std::optional<emit::RegArgMask> caller_live_regs = std::nullopt);
+                  std::optional<emit::RegArgMask> caller_live_regs = std::nullopt,
+                  u8 passthrough_reg_mask = 0, u8 clobbered_reg_mask = 0);
 
     void add_arith(guest_ea func_ea, guest_ea ea, VarId dst, VarId lhs,
                    VarId rhs, ArithOp op);

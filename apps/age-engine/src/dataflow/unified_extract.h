@@ -108,6 +108,18 @@ bool load_optional_dataflow_overrides(const std::string& path,
                                       UnifiedProgram& program,
                                       std::string* error = nullptr);
 
+// v2.2: Pre-seed locked FunctionMeta::initial_abi facts for host functions
+// listed in abi/host-overrides.tsv using signatures from
+// abi/manual-overrides.tsv (GROUP/MEMBER/RETEA). Silently skips missing files.
+// Optionally populates `out_eh_runtime_eas` with EAs whose reason is
+// "crt_eh_runtime". Returns the number of host functions pre-seeded.
+std::size_t preseed_host_overrides(
+    const std::string& host_overrides_path,
+    const std::string& manual_overrides_path,
+    UnifiedProgram& program,
+    std::set<guest_ea>* out_eh_runtime_eas = nullptr,
+    std::string* error = nullptr);
+
 // ---------------------------------------------------------------------------
 // 3. Self-built CFG & Phase 1 single-function extraction
 // ---------------------------------------------------------------------------
@@ -151,6 +163,7 @@ struct FunctionExtractInput {
     std::vector<ExtractRange> normal_ranges;
     std::vector<codegen::SwitchTableFact> switch_tables;
     const std::set<guest_ea>* known_entries = nullptr;
+    const std::set<guest_ea>* eh_runtime_eas = nullptr;
 };
 
 struct FunctionExtractStats {
@@ -196,7 +209,8 @@ FunctionExtractStats extract_function_from_pe(
     const std::vector<guest_ea>& other_entries,
     const GroupRangesMap* group_ranges = nullptr,
     const std::set<guest_ea>* known_entries = nullptr,
-    ExtractCfg* out_cfg = nullptr);
+    ExtractCfg* out_cfg = nullptr,
+    const std::set<guest_ea>* eh_runtime_eas = nullptr);
 
 // Whole-program Phase 1 driver: loads entries/ranges/contracts/overrides,
 // pre-seeds IAT imports, and extracts up to `max_funcs` (0 = all) functions.

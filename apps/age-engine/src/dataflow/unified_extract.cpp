@@ -170,6 +170,10 @@ struct BlockEnvState {
     std::array<std::optional<u32>, 8> consts{};
     std::array<RangeGuard, 8> guards{};
     std::optional<std::int64_t> esp_delta;  // relative to entry ESP if known
+    // v2.2: 6-bit RegArgMask tracking per-block register state for calls.
+    u8 unmodified_entry_regs = 0;   // still unmodified from entry (passthrough)
+    u8 assigned_regs = 0;           // explicitly assigned by caller
+    u8 clobbered_regs = 0;          // clobbered by a prior call on some path
 
     BlockEnvState() {
         regs.fill(kInvalidVar);
@@ -302,14 +306,25 @@ bool is_callee_saved_gpr(Gpr32 g) noexcept {
 AbiSummary extract_initial_abi(
     const ExtractCfg& cfg,
     const CodeBytesReader& reader,
-    const std::map<guest_ea, const SwitchTableFact*>& switch_by_site) {
+    const std::map<guest_ea, const SwitchTableFact*>& switch_by_site,
+    const std::set<guest_ea>* eh_runtime_eas = nullptr) {
     AbiSummary out;
     const std::size_t nblocks = cfg.blocks.size();
     if (nblocks == 0) return out;
 
-    // Decode each block's instructions once for ABI scanning.
+    // Decode each block's instructions once for ABI scanning and collect
+    // callee-saved save/restore evidence (v2.2 §1.3(c)):
+    //   1. push/pop pairs for ebx/esi/edi
+    //   2. stack-slot save/restore: mov [ebp+disp], r / mov r, [ebp+disp]
+    //      and mov [esp+disp], r / mov r, [esp+disp]
+    //   3. EH prologue/epilogue frame protection (fs: segment access, or
+    //      call/jmp to a known crt_eh_runtime helper from host-overrides.tsv)
     std::vector<std::vector<DecodedInsn>> block_insns(nblocks);
     u8 popped_callee_saved = 0;
+    std::map<std::int64_t, u8> restored_ebp_slots;
+    std::map<std::int64_t, u8> restored_esp_slots;
+    bool has_eh_frame = false;
+
     for (std::size_t b = 0; b < nblocks; ++b) {
         block_insns[b].reserve(cfg.blocks[b].insn_eas.size());
         for (guest_ea ea : cfg.blocks[b].insn_eas) {
@@ -318,6 +333,24 @@ AbiSummary extract_initial_abi(
             const DecodeResult dr = decode_instruction(bytes, ea);
             if (!dr.ok()) continue;
             const DecodedInsn& insn = *dr.insn;
+
+            // Detect SEH segment usage (inline FS:[0] frame registration).
+            if (insn.seg_override == SegOverride::Fs) {
+                has_eh_frame = true;
+            }
+            for (u8 i = 0; i < insn.operand_count; ++i) {
+                if (insn.operands[i].kind == OperandKind::Mem &&
+                    insn.operands[i].mem.segment == SegOverride::Fs) {
+                    has_eh_frame = true;
+                }
+            }
+            // Detect call/jmp to EH runtime prologue/epilogue helpers.
+            if ((insn.op == Op::Call || insn.op == Op::Jmp) &&
+                insn.branch == BranchKind::Direct &&
+                insn.branch_target.has_value() && eh_runtime_eas != nullptr &&
+                eh_runtime_eas->count(*insn.branch_target) != 0) {
+                has_eh_frame = true;
+            }
             if (insn.op == Op::Pop && insn.operand_count >= 1 &&
                 insn.operands[0].kind == OperandKind::Reg) {
                 if (auto g = as_gpr32(insn.operands[0].reg);
@@ -325,7 +358,120 @@ AbiSummary extract_initial_abi(
                     popped_callee_saved |= static_cast<u8>(reg_arg_bit(*g));
                 }
             }
+            if (insn.op == Op::Mov && !insn.fp_or_vector &&
+                insn.operand_count >= 2 &&
+                insn.operands[0].kind == OperandKind::Reg) {
+                const auto dg = as_gpr32(insn.operands[0].reg);
+                // Stack-slot restore (EBP-based): only accept local slots (disp < 0),
+                // rejecting parameter slots ([ebp+8]...) and saved EBP ([ebp+0]).
+                // ESP-based restores are collected below using entry-relative esp_delta.
+                if (dg.has_value() && is_callee_saved_gpr(*dg) &&
+                    insn.operands[1].kind == OperandKind::Mem &&
+                    !is_seh_segment(insn, insn.operands[1].mem)) {
+                    const MemOperand& m = insn.operands[1].mem;
+                    if (m.has_base && !m.has_index) {
+                        const auto bg = as_gpr32(m.base);
+                        const std::int64_t disp = m.has_disp ? m.disp : 0;
+                        const u8 bit = static_cast<u8>(reg_arg_bit(*dg));
+                        if (bg == Gpr32::Ebp && disp < 0) {
+                            restored_ebp_slots[disp] |= bit;
+                        }
+                    }
+                }
+            }
             block_insns[b].push_back(insn);
+        }
+    }
+    const bool eh_callee_saved_exempt = has_eh_frame;
+
+    // Pre-pass: compute entry-relative esp_delta per reachable block so that
+    // ESP-based callee-saved stack-slot restores can be normalized to
+    // entry-relative slot offsets (disp + esp_delta).
+    {
+        std::vector<bool> esp_vis(nblocks, false);
+        std::vector<std::optional<std::int64_t>> esp_in(nblocks);
+        std::vector<std::size_t> esp_q;
+        std::vector<bool> esp_inq(nblocks, false);
+        esp_vis[0] = true;
+        esp_in[0] = 0;
+        esp_q.push_back(0);
+        esp_inq[0] = true;
+        std::size_t esp_iter = 0;
+        const std::size_t esp_max = nblocks * 16 + 64;
+        while (!esp_q.empty() && esp_iter < esp_max) {
+            ++esp_iter;
+            const std::size_t b = esp_q.front();
+            esp_q.erase(esp_q.begin());
+            esp_inq[b] = false;
+            std::optional<std::int64_t> d = esp_in[b];
+            for (const DecodedInsn& insn : block_insns[b]) {
+                if (insn.op == Op::Push && insn.operand_count >= 1) {
+                    if (d.has_value()) *d -= 4;
+                } else if (insn.op == Op::Pop && insn.operand_count >= 1) {
+                    if (d.has_value()) *d += 4;
+                } else if ((insn.op == Op::Add || insn.op == Op::Sub) &&
+                           insn.operand_count >= 2 &&
+                           insn.operands[0].kind == OperandKind::Reg &&
+                           as_gpr32(insn.operands[0].reg) == Gpr32::Esp &&
+                           insn.operands[1].kind == OperandKind::Imm) {
+                    const std::int64_t imm = sign_extend_imm(
+                        insn.operands[1].imm, insn.operands[1].imm_width_bits);
+                    if (d.has_value()) {
+                        *d = add_i64_wrap(*d, (insn.op == Op::Add) ? imm : -imm);
+                    }
+                }
+            }
+            for (std::size_t s : cfg.blocks[b].succs) {
+                if (s >= nblocks) continue;
+                bool ch = false;
+                if (!esp_vis[s]) {
+                    esp_vis[s] = true;
+                    esp_in[s] = d;
+                    ch = true;
+                } else if (esp_in[s].has_value() && esp_in[s] != d) {
+                    esp_in[s] = std::nullopt;
+                    ch = true;
+                }
+                if (ch && !esp_inq[s]) {
+                    esp_inq[s] = true;
+                    esp_q.push_back(s);
+                }
+            }
+        }
+        for (std::size_t b = 0; b < nblocks; ++b) {
+            if (!esp_vis[b] || !esp_in[b].has_value()) continue;
+            std::int64_t d = *esp_in[b];
+            for (const DecodedInsn& insn : block_insns[b]) {
+                if (insn.op == Op::Mov && !insn.fp_or_vector &&
+                    insn.operand_count >= 2 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[1].kind == OperandKind::Mem &&
+                    !is_seh_segment(insn, insn.operands[1].mem)) {
+                    const auto dg = as_gpr32(insn.operands[0].reg);
+                    const MemOperand& m = insn.operands[1].mem;
+                    if (dg.has_value() && is_callee_saved_gpr(*dg) &&
+                        m.has_base && !m.has_index &&
+                        as_gpr32(m.base) == Gpr32::Esp) {
+                        const std::int64_t disp = m.has_disp ? m.disp : 0;
+                        const std::int64_t entry_off = add_i64_wrap(d, disp);
+                        restored_esp_slots[entry_off] |=
+                            static_cast<u8>(reg_arg_bit(*dg));
+                    }
+                }
+                if (insn.op == Op::Push && insn.operand_count >= 1) {
+                    d -= 4;
+                } else if (insn.op == Op::Pop && insn.operand_count >= 1) {
+                    d += 4;
+                } else if ((insn.op == Op::Add || insn.op == Op::Sub) &&
+                           insn.operand_count >= 2 &&
+                           insn.operands[0].kind == OperandKind::Reg &&
+                           as_gpr32(insn.operands[0].reg) == Gpr32::Esp &&
+                           insn.operands[1].kind == OperandKind::Imm) {
+                    const std::int64_t imm = sign_extend_imm(
+                        insn.operands[1].imm, insn.operands[1].imm_width_bits);
+                    d = add_i64_wrap(d, (insn.op == Op::Add) ? imm : -imm);
+                }
+            }
         }
     }
 
@@ -453,8 +599,13 @@ AbiSummary extract_initial_abi(
                     const auto g = as_gpr32(op0.reg);
                     if (g.has_value() && is_callee_saved_gpr(*g)) {
                         const u8 bit = static_cast<u8>(reg_arg_bit(*g));
-                        if ((popped_callee_saved & bit) != 0 && (written & bit) == 0) {
-                            // Callee-saved prologue push/pop pair: not a register argument.
+                        if (((popped_callee_saved & bit) != 0 ||
+                             eh_callee_saved_exempt) &&
+                            (written & bit) == 0) {
+                            // Callee-saved prologue push/pop or EH frame save:
+                            // not a register argument (still does NOT mark
+                            // `written`, so any subsequent read before write
+                            // is still counted as reg_arg_mask).
                         } else {
                             note_read_reg(op0.reg);
                         }
@@ -500,7 +651,42 @@ AbiSummary extract_initial_abi(
                     ebp_delta = esp_delta;
                     continue;
                 }
-                read_op(insn, op1);
+                // v2.2: Callee-saved stack-slot save:
+                //   mov [ebp+disp], r / mov r, [ebp+disp]
+                //   mov [esp+disp], r / mov r, [esp+disp]
+                // for r in {ebx, esi, edi} before r is written.
+                bool is_callee_saved_slot_save = false;
+                if (op0.kind == OperandKind::Mem && op1.kind == OperandKind::Reg &&
+                    !is_seh_segment(insn, op0.mem)) {
+                    const auto sg = as_gpr32(op1.reg);
+                    const MemOperand& m = op0.mem;
+                    if (sg.has_value() && is_callee_saved_gpr(*sg) &&
+                        m.has_base && !m.has_index) {
+                        const u8 bit = static_cast<u8>(reg_arg_bit(*sg));
+                        const auto bg = as_gpr32(m.base);
+                        const std::int64_t disp = m.has_disp ? m.disp : 0;
+                        if ((written & bit) == 0) {
+                            if (bg == Gpr32::Ebp && disp < 0) {
+                                auto rit = restored_ebp_slots.find(disp);
+                                if (rit != restored_ebp_slots.end() &&
+                                    (rit->second & bit) != 0) {
+                                    is_callee_saved_slot_save = true;
+                                }
+                            } else if (bg == Gpr32::Esp && esp_delta.has_value()) {
+                                const std::int64_t entry_off =
+                                    add_i64_wrap(*esp_delta, disp);
+                                auto rit = restored_esp_slots.find(entry_off);
+                                if (rit != restored_esp_slots.end() &&
+                                    (rit->second & bit) != 0) {
+                                    is_callee_saved_slot_save = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!is_callee_saved_slot_save) {
+                    read_op(insn, op1);
+                }
                 if (op0.kind == OperandKind::Mem) {
                     if (!is_seh_segment(insn, op0.mem)) note_mem_addr_regs(op0.mem);
                 } else if (op0.kind == OperandKind::Reg) {
@@ -1018,8 +1204,168 @@ bool load_optional_dataflow_overrides(const std::string& path,
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// 3. Self-built CFG (no analysis::build_cfg dependency)
+std::size_t preseed_host_overrides(
+    const std::string& host_overrides_path,
+    const std::string& manual_overrides_path,
+    UnifiedProgram& program,
+    std::set<guest_ea>* out_eh_runtime_eas,
+    std::string* error) {
+    if (is_file_missing(host_overrides_path)) {
+        return 0;
+    }
+    std::string host_text;
+    std::string err;
+    if (!util::read_file_text(host_overrides_path, host_text, err)) {
+        util::fail(error, err);
+        return 0;
+    }
+
+    // 1. Parse host-overrides.tsv: HOST <ea> <reason> <note>
+    std::set<guest_ea> host_eas;
+    {
+        std::istringstream iss(std::string(util::strip_utf8_bom(host_text)));
+        std::string line;
+        while (std::getline(iss, line)) {
+            const std::string_view sv = util::trim_ascii(util::trim_cr(line));
+            if (sv.empty() || sv.front() == '#') continue;
+            const auto cols = util::split_tabs(sv);
+            if (cols.size() < 3 || util::trim_ascii(cols[0]) != "HOST") continue;
+            u32 ea = 0;
+            if (!util::parse_hex_u32(util::trim_ascii(cols[1]), ea)) continue;
+            host_eas.insert(ea);
+            if (out_eh_runtime_eas != nullptr &&
+                util::trim_ascii(cols[2]) == "crt_eh_runtime") {
+                out_eh_runtime_eas->insert(ea);
+            }
+        }
+    }
+
+    if (host_eas.empty() || is_file_missing(manual_overrides_path)) {
+        return 0;
+    }
+
+    std::string manual_text;
+    if (!util::read_file_text(manual_overrides_path, manual_text, err)) {
+        util::fail(error, err);
+        return 0;
+    }
+
+    // 2. Parse manual-overrides.tsv: GROUP / MEMBER / RETEA
+    std::map<std::string, AbiSummary> groups;
+    std::map<guest_ea, std::string> member_group;
+    std::map<guest_ea, ReturnKindLat> retea_kind;
+    {
+        std::istringstream iss(std::string(util::strip_utf8_bom(manual_text)));
+        std::string line;
+        while (std::getline(iss, line)) {
+            const std::string_view sv = util::trim_ascii(util::trim_cr(line));
+            if (sv.empty() || sv.front() == '#') continue;
+            const auto cols = util::split_tabs(sv);
+            if (cols.empty()) continue;
+            const std::string_view tag = util::trim_ascii(cols[0]);
+            if (tag == "GROUP" && cols.size() >= 7) {
+                const std::string name(util::trim_ascii(cols[1]));
+                AbiSummary abi;
+                u8 mask = 0;
+                if (util::trim_ascii(cols[2]) == "1") {
+                    mask |= static_cast<u8>(emit::RegArgMask::Ecx);
+                }
+                if (util::trim_ascii(cols[3]) == "1") {
+                    mask |= static_cast<u8>(emit::RegArgMask::Edx);
+                }
+                abi.reg_arg_mask = static_cast<emit::RegArgMask>(mask);
+                abi.locks.reg_arg_mask = true;
+
+                const std::string_view stacks = util::trim_ascii(cols[4]);
+                if (stacks == "-") {
+                    abi.stack_arg_bytes = StackArgBytes::known(0);
+                    abi.locks.stack_arg_bytes = true;
+                } else {
+                    u32 max_end = 0;
+                    bool any_off = false;
+                    std::size_t pos = 0;
+                    while (pos <= stacks.size()) {
+                        const std::size_t comma = stacks.find(',', pos);
+                        const std::string_view tok = util::trim_ascii(
+                            comma == std::string_view::npos
+                                ? stacks.substr(pos)
+                                : stacks.substr(pos, comma - pos));
+                        std::int32_t off = 0;
+                        if (!tok.empty() && util::parse_i32(tok, off) && off >= 0) {
+                            const u32 end_b = static_cast<u32>(off) + 4u;
+                            if (end_b > max_end) max_end = end_b;
+                            any_off = true;
+                        }
+                        if (comma == std::string_view::npos) break;
+                        pos = comma + 1;
+                    }
+                    if (any_off) {
+                        abi.stack_arg_bytes = StackArgBytes::known(max_end);
+                        abi.locks.stack_arg_bytes = true;
+                    }
+                }
+
+                const std::string cleanup_s = to_lower_ascii(util::trim_ascii(cols[5]));
+                if (cleanup_s == "caller") {
+                    abi.cleanup = CleanupLat::Caller;
+                    abi.locks.cleanup = true;
+                } else if (cleanup_s == "callee") {
+                    abi.cleanup = CleanupLat::Callee;
+                    abi.locks.cleanup = true;
+                }
+
+                std::int32_t ret_imm = 0;
+                if (util::parse_i32(util::trim_ascii(cols[6]), ret_imm) &&
+                    ret_imm >= 0 && ret_imm <= 0xFFFF &&
+                    abi.cleanup != CleanupLat::Unset) {
+                    abi.ret_bytes = RetBytesLat::known(static_cast<u16>(ret_imm));
+                    abi.locks.ret_bytes = true;
+                }
+
+                groups[name] = abi;
+            } else if (tag == "MEMBER" && cols.size() >= 3) {
+                u32 ea = 0;
+                if (!util::parse_hex_u32(util::trim_ascii(cols[2]), ea)) continue;
+                member_group[ea] = std::string(util::trim_ascii(cols[1]));
+            } else if (tag == "RETEA" && cols.size() >= 3) {
+                u32 ea = 0;
+                if (!util::parse_hex_u32(util::trim_ascii(cols[1]), ea)) continue;
+                const std::string rk_s = to_lower_ascii(util::trim_ascii(cols[2]));
+                if (rk_s == "u32") {
+                    retea_kind[ea] = ReturnKindLat::U32;
+                } else if (rk_s == "u64") {
+                    retea_kind[ea] = ReturnKindLat::U64;
+                } else if (rk_s == "double") {
+                    retea_kind[ea] = ReturnKindLat::Double;
+                } else if (rk_s == "void") {
+                    retea_kind[ea] = ReturnKindLat::Void;
+                }
+            }
+        }
+    }
+
+    // 3. Pre-seed locked initial_abi for host functions that have signatures.
+    std::size_t seeded = 0;
+    for (guest_ea ea : host_eas) {
+        AbiSummary abi;
+        bool has_any = false;
+        if (auto mit = member_group.find(ea); mit != member_group.end()) {
+            if (auto git = groups.find(mit->second); git != groups.end()) {
+                abi = git->second;
+                has_any = true;
+            }
+        }
+        if (auto rit = retea_kind.find(ea); rit != retea_kind.end()) {
+            abi.return_kind = rit->second;
+            abi.locks.return_kind = true;
+            has_any = true;
+        }
+        if (!has_any) continue;
+        program.add_function(ea, abi);
+        ++seeded;
+    }
+    return seeded;
+}
 // ---------------------------------------------------------------------------
 
 ExtractCfg build_extract_cfg(const FunctionExtractInput& input,
@@ -1289,6 +1635,9 @@ FunctionExtractStats extract_function_into_program(
         if (b == 0 && cfg.blocks[b].preds.empty()) {
             in_states[b].regs = entry_regs;
             in_states[b].esp_delta = 0;
+            in_states[b].unmodified_entry_regs = 0x3Fu;  // all 6 GPRs
+            in_states[b].assigned_regs = 0u;
+            in_states[b].clobbered_regs = 0u;
         } else {
             for (u8 r = 0; r < 8; ++r) {
                 const auto g = static_cast<Gpr32>(r);
@@ -1296,6 +1645,11 @@ FunctionExtractStats extract_function_into_program(
                     format_hex(cfg.blocks[b].start_ea) + "_phi_" + gpr32_name(g),
                     func_ea);
                 has_phi[b][r] = true;
+            }
+            if (b == 0) {
+                in_states[b].unmodified_entry_regs = 0x3Fu;
+                in_states[b].assigned_regs = 0u;
+                in_states[b].clobbered_regs = 0u;
             }
         }
     }
@@ -1397,6 +1751,26 @@ FunctionExtractStats extract_function_into_program(
         }
     };
 
+    // Per-block affine bitwise transfer for (unmodified_entry_regs,
+    // assigned_regs, clobbered_regs) so we can run a true monotonic
+    // fixed-point over the full CFG (including backedges and non-sequential
+    // block numbering where a block's only predecessors have p > b).
+    struct BlockRegMaskTransfer {
+        u8 kill_unmod = 0;
+        u8 kill_assign = 0;
+        u8 set_assign = 0;
+        u8 kill_clob = 0;
+        u8 set_clob = 0;
+    };
+    struct RecordedCallMask {
+        std::size_t constraint_idx = 0;
+        std::size_t block_idx = 0;
+        BlockRegMaskTransfer prefix{};
+    };
+    std::vector<BlockRegMaskTransfer> block_xfers(nblocks);
+    BlockRegMaskTransfer cur_xfer{};
+    std::vector<RecordedCallMask> recorded_calls;
+
     // Helper: allocate a fresh SSA version of a GPR32 register.
     auto fresh_reg = [&](BlockEnvState& st, Gpr32 g, guest_ea ea) -> VarId {
         const u8 idx = static_cast<u8>(g);
@@ -1405,12 +1779,24 @@ FunctionExtractStats extract_function_into_program(
         st.regs[idx] = nv;
         st.consts[idx] = std::nullopt;
         st.guards[idx].clear();
+        const u8 bit = static_cast<u8>(reg_arg_bit(g));
+        if (bit != 0) {
+            st.unmodified_entry_regs = static_cast<u8>(st.unmodified_entry_regs & ~bit);
+            st.assigned_regs |= bit;
+            st.clobbered_regs = static_cast<u8>(st.clobbered_regs & ~bit);
+            cur_xfer.kill_unmod |= bit;
+            cur_xfer.set_assign |= bit;
+            cur_xfer.kill_assign = static_cast<u8>(cur_xfer.kill_assign & ~bit);
+            cur_xfer.kill_clob |= bit;
+            cur_xfer.set_clob = static_cast<u8>(cur_xfer.set_clob & ~bit);
+        }
         return nv;
     };
 
     // Step 2: Translate each block in order (propagating RangeGuard facts
     //         along immediate-dominator / single-predecessor edges).
     for (std::size_t b = 0; b < nblocks; ++b) {
+        cur_xfer = BlockRegMaskTransfer{};
         BlockEnvState st = in_states[b];
         if (b > 0 && cfg.blocks[b].preds.size() == 1) {
             const std::size_t p = cfg.blocks[b].preds[0];
@@ -1418,9 +1804,30 @@ FunctionExtractStats extract_function_into_program(
                 st.consts = out_states[p].consts;
                 st.guards = out_states[p].guards;
                 st.esp_delta = out_states[p].esp_delta;
+                st.unmodified_entry_regs = out_states[p].unmodified_entry_regs;
+                st.assigned_regs = out_states[p].assigned_regs;
+                st.clobbered_regs = out_states[p].clobbered_regs;
                 if (auto git = edge_guards.find({p, b}); git != edge_guards.end()) {
                     apply_edge_guard(st, git->second);
                 }
+            }
+        } else if (b > 0 && !cfg.blocks[b].preds.empty()) {
+            bool any_fwd = false;
+            u8 unmod = 0x3Fu;
+            u8 assigned = 0x3Fu;
+            u8 clob = 0u;
+            for (std::size_t p : cfg.blocks[b].preds) {
+                if (p < b) {
+                    any_fwd = true;
+                    unmod = static_cast<u8>(unmod & out_states[p].unmodified_entry_regs);
+                    assigned = static_cast<u8>(assigned & out_states[p].assigned_regs);
+                    clob |= out_states[p].clobbered_regs;
+                }
+            }
+            if (any_fwd) {
+                st.unmodified_entry_regs = unmod;
+                st.assigned_regs = assigned;
+                st.clobbered_regs = clob;
             }
         }
 
@@ -1837,31 +2244,135 @@ FunctionExtractStats extract_function_into_program(
                 }
 
                 if (target_v != kInvalidVar) {
+                    // v2.2: bind ALL 6 GPRs (eax/ecx/edx/ebx/esi/edi) in Call.arg_map.
+                    constexpr std::array<Gpr32, 6> kArgGprs = {
+                        Gpr32::Eax, Gpr32::Ecx, Gpr32::Edx,
+                        Gpr32::Ebx, Gpr32::Esi, Gpr32::Edi,
+                    };
                     std::vector<ArgBinding> args;
-                    args.push_back({Gpr32::Ecx, std::nullopt,
-                                    st.regs[static_cast<u8>(Gpr32::Ecx)]});
-                    args.push_back({Gpr32::Edx, std::nullopt,
-                                    st.regs[static_cast<u8>(Gpr32::Edx)]});
-                    args.push_back({Gpr32::Eax, std::nullopt,
-                                    st.regs[static_cast<u8>(Gpr32::Eax)]});
+                    args.reserve(kArgGprs.size());
+                    for (Gpr32 g : kArgGprs) {
+                        args.push_back({g, std::nullopt,
+                                        st.regs[static_cast<u8>(g)]});
+                    }
+                    const BlockRegMaskTransfer call_prefix = cur_xfer;
+                    const u8 call_pt_mask = st.unmodified_entry_regs;
+                    const u8 call_live_mask = st.assigned_regs;
+                    const u8 call_clob_mask = st.clobbered_regs;
                     const VarId ret_v = is_tail ? kInvalidVar
                                                 : fresh_reg(st, Gpr32::Eax, ea);
                     if (!is_tail) {
                         fresh_reg(st, Gpr32::Ecx, ea);
                         fresh_reg(st, Gpr32::Edx, ea);
+                        constexpr u8 kCallerSavedMask =
+                            static_cast<u8>(emit::RegArgMask::Eax |
+                                            emit::RegArgMask::Ecx |
+                                            emit::RegArgMask::Edx);
+                        st.assigned_regs =
+                            static_cast<u8>(st.assigned_regs & ~kCallerSavedMask);
+                        st.clobbered_regs |= kCallerSavedMask;
+                        cur_xfer.kill_unmod |= kCallerSavedMask;
+                        cur_xfer.kill_assign |= kCallerSavedMask;
+                        cur_xfer.set_assign =
+                            static_cast<u8>(cur_xfer.set_assign & ~kCallerSavedMask);
+                        cur_xfer.set_clob |= kCallerSavedMask;
+                        cur_xfer.kill_clob =
+                            static_cast<u8>(cur_xfer.kill_clob & ~kCallerSavedMask);
                     }
+                    const std::size_t call_idx = program.constraints.size();
                     program.add_call(
                         func_ea, ea, target_v, std::move(args), ret_v, is_tail,
                         std::move(target_kind),
-                        emit::RegArgMask::Eax | emit::RegArgMask::Ecx |
-                            emit::RegArgMask::Edx);
+                        static_cast<emit::RegArgMask>(call_live_mask),
+                        call_pt_mask, call_clob_mask);
+                    recorded_calls.push_back({call_idx, b, call_prefix});
                 }
                 last_cmp.kind = FlagCompareFact::Kind::None;
                 continue;
             }
         }
 
+        block_xfers[b] = cur_xfer;
         out_states[b] = st;
+    }
+
+    // Step 2b: Monotonic fixed-point over block-entry register-flow masks
+    //          (unmodified_entry_regs, assigned_regs, clobbered_regs).
+    //          Unvisited predecessors / backedges are skipped until reached;
+    //          truly unreachable blocks stay at 0.
+    if (nblocks > 0 && !recorded_calls.empty()) {
+        std::vector<bool> rm_vis(nblocks, false);
+        std::vector<u8> in_unmod(nblocks, 0u);
+        std::vector<u8> in_assign(nblocks, 0u);
+        std::vector<u8> in_clob(nblocks, 0u);
+        std::vector<std::size_t> rm_q;
+        std::vector<bool> rm_inq(nblocks, false);
+
+        rm_vis[0] = true;
+        in_unmod[0] = 0x3Fu;
+        in_assign[0] = 0u;
+        in_clob[0] = 0u;
+        rm_q.push_back(0);
+        rm_inq[0] = true;
+
+        std::size_t rm_iter = 0;
+        const std::size_t rm_max = nblocks * 16 + 64;
+        while (!rm_q.empty() && rm_iter < rm_max) {
+            ++rm_iter;
+            const std::size_t b = rm_q.front();
+            rm_q.erase(rm_q.begin());
+            rm_inq[b] = false;
+
+            const auto& xf = block_xfers[b];
+            const u8 out_u = static_cast<u8>(in_unmod[b] & ~xf.kill_unmod);
+            const u8 out_a = static_cast<u8>(
+                (in_assign[b] & ~xf.kill_assign) | xf.set_assign);
+            const u8 out_c = static_cast<u8>(
+                (in_clob[b] & ~xf.kill_clob) | xf.set_clob);
+
+            for (std::size_t s : cfg.blocks[b].succs) {
+                if (s >= nblocks) continue;
+                bool ch = false;
+                if (!rm_vis[s]) {
+                    rm_vis[s] = true;
+                    in_unmod[s] = out_u;
+                    in_assign[s] = out_a;
+                    in_clob[s] = out_c;
+                    ch = true;
+                } else {
+                    const u8 nu = static_cast<u8>(in_unmod[s] & out_u);
+                    const u8 na = static_cast<u8>(in_assign[s] & out_a);
+                    const u8 nc = static_cast<u8>(in_clob[s] | out_c);
+                    if (nu != in_unmod[s] || na != in_assign[s] ||
+                        nc != in_clob[s]) {
+                        in_unmod[s] = nu;
+                        in_assign[s] = na;
+                        in_clob[s] = nc;
+                        ch = true;
+                    }
+                }
+                if (ch && !rm_inq[s]) {
+                    rm_inq[s] = true;
+                    rm_q.push_back(s);
+                }
+            }
+        }
+
+        for (const auto& rc : recorded_calls) {
+            if (rc.constraint_idx >= program.constraints.size()) continue;
+            auto& c = program.constraints[rc.constraint_idx];
+            if (c.kind != ConstraintKind::Call) continue;
+            const std::size_t b = rc.block_idx;
+            const auto& xf = rc.prefix;
+            const u8 u = static_cast<u8>(in_unmod[b] & ~xf.kill_unmod);
+            const u8 a = static_cast<u8>(
+                (in_assign[b] & ~xf.kill_assign) | xf.set_assign);
+            const u8 cl = static_cast<u8>(
+                (in_clob[b] & ~xf.kill_clob) | xf.set_clob);
+            c.passthrough_reg_mask = u;
+            c.caller_live_regs = static_cast<emit::RegArgMask>(a);
+            c.clobbered_reg_mask = cl;
+        }
     }
 
     // Step 3: Wire CFG block-entry phi nodes as directed Flow(phi_dst, incoming_i).
@@ -1878,7 +2389,8 @@ FunctionExtractStats extract_function_into_program(
     }
 
     // Phase 1 initial AbiSummary extraction (never overwrites locked fields).
-    const AbiSummary initial_abi = extract_initial_abi(cfg, reader, switch_by_site);
+    const AbiSummary initial_abi =
+        extract_initial_abi(cfg, reader, switch_by_site, input.eh_runtime_eas);
     merge_unlocked_abi(fmeta.initial_abi, initial_abi);
 
     stats.constraints_added = program.constraints.size() - c_before;
@@ -1919,7 +2431,8 @@ FunctionExtractStats extract_function_from_pe(
     const std::vector<guest_ea>& other_entries,
     const GroupRangesMap* group_ranges,
     const std::set<guest_ea>* known_entries,
-    ExtractCfg* out_cfg) {
+    ExtractCfg* out_cfg,
+    const std::set<guest_ea>* eh_runtime_eas) {
     FunctionExtent extent;
     FunctionExtentInputs fin;
     fin.other_function_entries = other_entries;
@@ -1928,6 +2441,7 @@ FunctionExtractStats extract_function_from_pe(
     FunctionExtractInput input;
     input.entry_ea = entry_ea;
     input.known_entries = known_entries;
+    input.eh_runtime_eas = eh_runtime_eas;
 
     if (recover_function_extent(image, 0, entry_ea, fin, &extent, &err)) {
         for (const auto& r : extent.normal_ranges) {
@@ -1989,6 +2503,13 @@ bool extract_program_from_pe(const loader::PeImage& image,
     // IAT pre-seed before any PE byte injection.
     summary.iat_slots_preseeded = preseed_iat_imports(program, image, contracts);
 
+    // v2.2: Pre-seed locked host-overrides.tsv signatures from manual-overrides.tsv.
+    std::set<guest_ea> eh_runtime_eas;
+    const auto host_path = abi_dir / "host-overrides.tsv";
+    const auto manual_path = abi_dir / "manual-overrides.tsv";
+    preseed_host_overrides(host_path.string(), manual_path.string(), program,
+                           &eh_runtime_eas, error);
+
     // Optional manual overrides (silently skipped if absent).
     const auto ov_path = abi_dir / "dataflow-overrides.tsv";
     if (!load_optional_dataflow_overrides(ov_path.string(), program, error)) {
@@ -2003,7 +2524,8 @@ bool extract_program_from_pe(const loader::PeImage& image,
     for (std::size_t i = 0; i < limit; ++i) {
         const guest_ea ea = entries[i];
         const FunctionExtractStats fs = extract_function_from_pe(
-            program, image, ea, entries, &group_ranges, &summary.code_entries);
+            program, image, ea, entries, &group_ranges, &summary.code_entries,
+            nullptr, &eh_runtime_eas);
         ++summary.functions_extracted;
         summary.total_blocks += fs.blocks;
         summary.total_insns += fs.insns;

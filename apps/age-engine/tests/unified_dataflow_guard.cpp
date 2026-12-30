@@ -1044,6 +1044,294 @@ void test_extract_initial_abi_summary() {
           "initial_abi return_kind == U32");
 }
 
+// 24. v2.2: Stack-slot callee-saved save/restore (mov [ebp-4], edi ... mov edi, [ebp-4])
+//     excludes edi from reg_arg_mask.
+void test_v22_callee_saved_stack_slot() {
+    // 89 7D FC        = mov [ebp-4], edi
+    // BF 01 00 00 00  = mov edi, 1
+    // 89 F8           = mov eax, edi
+    // 8B 7D FC        = mov edi, [ebp-4]
+    // C3              = ret
+    const std::vector<u8> code = {
+        0x89, 0x7D, 0xFC,
+        0xBF, 0x01, 0x00, 0x00, 0x00,
+        0x89, 0xF8,
+        0x8B, 0x7D, 0xFC,
+        0xC3,
+    };
+    UnifiedProgram prog;
+    extract_function_from_bytes(prog, 0x00403000u, code, 0x00403000u);
+    const AbiSummary& abi = prog.functions.at(0x00403000u).initial_abi;
+    check(!emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Edi),
+          "v2.2 #24: mov [ebp-4], edi / mov edi, [ebp-4] excluded from reg_arg_mask");
+}
+
+// 25. v2.2: Normal-call (is_tail == false) entry-register passthrough promotion:
+//     caller does not touch edi and calls callee requiring Edi -> caller gets Edi
+//     and no missing_promoted_reg_arg is emitted.
+void test_v22_normal_call_passthrough_promotion() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea caller_ea = 0x00404000u;
+    const guest_ea callee_ea = 0x00404100u;
+    AbiSummary callee_abi;
+    callee_abi.reg_arg_mask = emit::RegArgMask::Edi;
+    prog.add_function(caller_ea);
+    prog.add_function(callee_ea, callee_abi);
+
+    // caller: call callee_ea (E8 FB 00 00 00); ret (C3)
+    const std::vector<u8> caller_code = {
+        0xE8, 0xFB, 0x00, 0x00, 0x00,
+        0xC3,
+    };
+    const std::set<guest_ea> known = {caller_ea, callee_ea};
+    extract_function_from_bytes(prog, caller_ea, caller_code, caller_ea, {}, {}, &known);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "v2.2 #25 converged");
+    check(emit::has_reg_arg(res.func_abis.at(caller_ea).reg_arg_mask,
+                            emit::RegArgMask::Edi),
+          "v2.2 #25: caller.abi.reg_arg_mask monotonically promoted with Edi");
+    check(!has_diag(res, DiagnosticCode::MissingPromotedRegArg),
+          "v2.2 #25: legal entry passthrough does not emit missing_promoted_reg_arg");
+}
+
+// 26. v2.2: Clobbered required reg & locked caller passthrough conflict both
+//     emit missing_promoted_reg_arg (and locked mask is never overwritten).
+void test_v22_clobbered_and_locked_conflict_diag() {
+    FakeOracle oracle;
+
+    // Subcase A: prior unrelated call clobbers ecx before calling callee needing ecx.
+    {
+        UnifiedProgram prog;
+        const guest_ea caller_ea = 0x00405000u;
+        const guest_ea helper_ea = 0x00405100u;
+        const guest_ea callee_ea = 0x00405200u;
+        AbiSummary callee_abi;
+        callee_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        prog.add_function(caller_ea);
+        prog.add_function(helper_ea);
+        prog.add_function(callee_ea, callee_abi);
+
+        // call 0x405100 (E8 FB 00 00 00); call 0x405200 (E8 F6 01 00 00); ret (C3)
+        const std::vector<u8> code = {
+            0xE8, 0xFB, 0x00, 0x00, 0x00,
+            0xE8, 0xF6, 0x01, 0x00, 0x00,
+            0xC3,
+        };
+        const std::set<guest_ea> known = {caller_ea, helper_ea, callee_ea};
+        extract_function_from_bytes(prog, caller_ea, code, caller_ea, {}, {}, &known);
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "v2.2 #26A converged");
+        check(has_diag(res, DiagnosticCode::MissingPromotedRegArg),
+              "v2.2 #26A: clobbered ecx before callee emits missing_promoted_reg_arg");
+    }
+
+    // Subcase B: caller has locked reg_arg_mask = None while callee requires Edi via passthrough.
+    {
+        UnifiedProgram prog;
+        const guest_ea caller_ea = 0x00406000u;
+        const guest_ea callee_ea = 0x00406100u;
+        AbiSummary caller_locked;
+        caller_locked.reg_arg_mask = emit::RegArgMask::None;
+        caller_locked.locks.reg_arg_mask = true;
+        AbiSummary callee_abi;
+        callee_abi.reg_arg_mask = emit::RegArgMask::Edi;
+        prog.add_function(caller_ea, caller_locked);
+        prog.add_function(callee_ea, callee_abi);
+
+        const std::vector<u8> code = {
+            0xE8, 0xFB, 0x00, 0x00, 0x00,
+            0xC3,
+        };
+        const std::set<guest_ea> known = {caller_ea, callee_ea};
+        extract_function_from_bytes(prog, caller_ea, code, caller_ea, {}, {}, &known);
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "v2.2 #26B converged");
+        check(!emit::has_reg_arg(res.func_abis.at(caller_ea).reg_arg_mask,
+                                 emit::RegArgMask::Edi),
+              "v2.2 #26B: locked caller reg_arg_mask is not overwritten");
+        check(has_diag(res, DiagnosticCode::MissingPromotedRegArg),
+              "v2.2 #26B: locked caller conflict emits missing_promoted_reg_arg");
+    }
+}
+
+// 27. v2.2: All 6 GPRs (including ebx/esi/edi) are bound in Call.arg_map and
+//     flow into callee entry regs when gated by callee reg_arg_mask.
+void test_v22_full_6_gpr_arg_binding() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+    const guest_ea caller_ea = 0x00407000u;
+    const guest_ea callee_ea = 0x00407100u;
+
+    AbiSummary callee_abi;
+    callee_abi.reg_arg_mask =
+        emit::RegArgMask::Ebx | emit::RegArgMask::Esi | emit::RegArgMask::Edi;
+    auto& callee_meta = prog.add_function(callee_ea, callee_abi);
+    const VarId in_ebx = prog.new_var("callee_in_ebx", callee_ea);
+    const VarId in_esi = prog.new_var("callee_in_esi", callee_ea);
+    const VarId in_edi = prog.new_var("callee_in_edi", callee_ea);
+    callee_meta.entry_regs[Gpr32::Ebx] = in_ebx;
+    callee_meta.entry_regs[Gpr32::Esi] = in_esi;
+    callee_meta.entry_regs[Gpr32::Edi] = in_edi;
+
+    // mov ebx, 0x11; mov esi, 0x22; mov edi, 0x33; call 0x407100; ret
+    const std::vector<u8> code = {
+        0xBB, 0x11, 0x00, 0x00, 0x00,
+        0xBE, 0x22, 0x00, 0x00, 0x00,
+        0xBF, 0x33, 0x00, 0x00, 0x00,
+        0xE8, 0xEC, 0x00, 0x00, 0x00,
+        0xC3,
+    };
+    const std::set<guest_ea> known = {caller_ea, callee_ea};
+    extract_function_from_bytes(prog, caller_ea, code, caller_ea, {}, {}, &known);
+
+    // Check Call.arg_map has all 6 GPR bindings.
+    bool saw_call = false;
+    u8 bound_mask = 0;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Call) {
+            saw_call = true;
+            for (const auto& ab : c.arg_map) {
+                if (ab.reg.has_value()) {
+                    bound_mask |= static_cast<u8>(reg_arg_bit(*ab.reg));
+                }
+            }
+        }
+    }
+    check(saw_call && bound_mask == 0x3Fu,
+          "v2.2 #27: Call.arg_map binds all 6 GPRs (mask=0x3F)");
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "v2.2 #27 converged");
+    check(res.var_vals[in_ebx].consts.count(0x11u) == 1 &&
+              res.var_vals[in_esi].consts.count(0x22u) == 1 &&
+              res.var_vals[in_edi].consts.count(0x33u) == 1,
+          "v2.2 #27: ebx/esi/edi values flow into callee gated by reg_arg_mask");
+}
+
+// 28. v2.2b: `leave` does NOT trigger eh_callee_saved_exempt (only restores
+//     ebp/esp), and [ebp+disp] with disp >= 0 is NOT excluded as a callee-saved
+//     local stack-slot save.
+void test_v22b_leave_and_ebp_param_slot_not_exempt() {
+    // Subcase A: push ebp; mov ebp, esp; push edi; mov eax, edi; leave; ret
+    {
+        const std::vector<u8> code = {
+            0x55,
+            0x89, 0xE5,
+            0x57,
+            0x89, 0xF8,
+            0xC9,
+            0xC3,
+        };
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, 0x00408000u, code, 0x00408000u);
+        const AbiSummary& abi = prog.functions.at(0x00408000u).initial_abi;
+        check(emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Edi),
+              "v2.2b #28A: leave does not exempt push edi without pop edi or EH frame");
+    }
+
+    // Subcase B: mov [ebp+8], edi; mov edi, 1; mov eax, edi; mov edi, [ebp+8]; ret
+    {
+        const std::vector<u8> code = {
+            0x89, 0x7D, 0x08,
+            0xBF, 0x01, 0x00, 0x00, 0x00,
+            0x89, 0xF8,
+            0x8B, 0x7D, 0x08,
+            0xC3,
+        };
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, 0x00408100u, code, 0x00408100u);
+        const AbiSummary& abi = prog.functions.at(0x00408100u).initial_abi;
+        check(emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Edi),
+              "v2.2b #28B: [ebp+8] save/restore (disp >= 0) is not excluded");
+    }
+}
+
+// 29. v2.2b: ESP-based callee-saved stack-slot save/restore normalizes offsets
+//     relative to entry ESP (disp + esp_delta).
+void test_v22b_esp_normalized_slot_save() {
+    // Subcase A (same normalized slot): mov [esp], edi; push eax; mov edi, [esp+4]; pop eax; ret
+    {
+        const std::vector<u8> code = {
+            0x89, 0x3C, 0x24,
+            0x50,
+            0x8B, 0x7C, 0x24, 0x04,
+            0x58,
+            0xC3,
+        };
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, 0x00409000u, code, 0x00409000u);
+        const AbiSummary& abi = prog.functions.at(0x00409000u).initial_abi;
+        check(!emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Edi),
+              "v2.2b #29A: mov [esp], edi / push / mov edi, [esp+4] matches same entry slot");
+    }
+
+    // Subcase B (different normalized slot): mov [esp], edi; push eax; mov edi, [esp]; pop eax; ret
+    {
+        const std::vector<u8> code = {
+            0x89, 0x3C, 0x24,
+            0x50,
+            0x8B, 0x3C, 0x24,
+            0x58,
+            0xC3,
+        };
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, 0x00409100u, code, 0x00409100u);
+        const AbiSummary& abi = prog.functions.at(0x00409100u).initial_abi;
+        check(emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Edi),
+              "v2.2b #29B: mov [esp], edi / push / mov edi, [esp] does NOT match different slot");
+    }
+}
+
+// 30. v2.2b: Non-sequential block numbering (only predecessor has index p > b)
+//     still preserves unmodified_entry_regs / passthrough_reg_mask via fixed-point
+//     and promotes caller.abi.reg_arg_mask.
+void test_v22b_nonsequential_block_passthrough() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+    const guest_ea caller_ea = 0x0040A000u;
+    const guest_ea callee_ea = 0x0040A100u;
+
+    AbiSummary callee_abi;
+    callee_abi.reg_arg_mask = emit::RegArgMask::Edi;
+    prog.add_function(caller_ea);
+    prog.add_function(callee_ea, callee_abi);
+
+    // Block 0 (0x40A000): jmp 0x40A008   (EB 06)
+    // Block 1 (0x40A002): call 0x40A100  (E8 F9 00 00 00); ret (C3)
+    // Block 2 (0x40A008): jmp 0x40A002   (EB F8)
+    const std::vector<u8> code = {
+        0xEB, 0x06,
+        0xE8, 0xF9, 0x00, 0x00, 0x00,
+        0xC3,
+        0xEB, 0xF8,
+    };
+    const std::set<guest_ea> known = {caller_ea, callee_ea};
+    extract_function_from_bytes(prog, caller_ea, code, caller_ea, {}, {}, &known);
+
+    bool saw_pt_edi = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Call &&
+            (c.passthrough_reg_mask & static_cast<u8>(emit::RegArgMask::Edi)) != 0) {
+            saw_pt_edi = true;
+        }
+    }
+    check(saw_pt_edi,
+          "v2.2b #30: call in block with only p > b predecessor keeps Edi passthrough");
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "v2.2b #30 converged");
+    check(emit::has_reg_arg(res.func_abis.at(caller_ea).reg_arg_mask,
+                            emit::RegArgMask::Edi),
+          "v2.2b #30: caller.abi.reg_arg_mask promoted with Edi");
+    check(!has_diag(res, DiagnosticCode::MissingPromotedRegArg),
+          "v2.2b #30: no missing_promoted_reg_arg on legal late-predecessor passthrough");
+}
+
 }  // namespace
 
 int main() {
@@ -1072,6 +1360,15 @@ int main() {
     test_nonconst_partial_write_widens_slot();
     test_locked_global_skips_mutable_diag();
     test_extract_initial_abi_summary();
+
+    test_v22_callee_saved_stack_slot();
+    test_v22_normal_call_passthrough_promotion();
+    test_v22_clobbered_and_locked_conflict_diag();
+    test_v22_full_6_gpr_arg_binding();
+
+    test_v22b_leave_and_ebp_param_slot_not_exempt();
+    test_v22b_esp_normalized_slot_save();
+    test_v22b_nonsequential_block_passthrough();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);

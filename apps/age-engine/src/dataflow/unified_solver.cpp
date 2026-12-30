@@ -665,10 +665,12 @@ PassOutcome run_fixpoint_pass(
 
             // Collect candidate ABI view & dynamically register calls_by_callee.
             AbiSummary call_abi;
+            emit::RegArgMask callee_req_mask = emit::RegArgMask::None;
             for (guest_ea callee_ea : tval.fn_targets) {
                 calls_by_callee[callee_ea].add(ci);
                 const AbiSummary callee_abi = abi_lookup(callee_ea);
                 join_abi_into(call_abi, callee_abi, cfg.max_stack_arg_bytes);
+                callee_req_mask = callee_req_mask | callee_abi.reg_arg_mask;
 
                 auto fit = program.functions.find(callee_ea);
                 if (fit != program.functions.end()) {
@@ -700,6 +702,22 @@ PassOutcome run_fixpoint_pass(
                         update_var_val(c.ret_val, st.vals[fmeta.ret_var]);
                         update_var_dem(fmeta.ret_var, st.dems[c.ret_val]);
                     }
+                }
+            }
+
+            // v2.2: Normal-call entry-register passthrough promotion (is_tail == false):
+            // monotonically promote caller.abi.reg_arg_mask |= (callee_req & passthrough).
+            // If caller.abi.reg_arg_mask is locked and conflicts, update_func_abi does
+            // NOT overwrite it and records abi_locked_conflicts; post-fixpoint
+            // diagnostics emit missing_promoted_reg_arg.
+            if (!c.is_tail && c.func_ea != 0 && c.passthrough_reg_mask != 0 &&
+                !tval.fn_targets.empty()) {
+                const u8 promote_bits = static_cast<u8>(
+                    static_cast<u8>(callee_req_mask) & c.passthrough_reg_mask);
+                if (promote_bits != 0) {
+                    AbiSummary promote_abi;
+                    promote_abi.reg_arg_mask = static_cast<emit::RegArgMask>(promote_bits);
+                    update_func_abi(c.func_ea, promote_abi);
                 }
             }
 
@@ -836,21 +854,44 @@ void collect_diagnostics(const UnifiedProgram& program,
         } else if (c.kind == ConstraintKind::Call) {
             if (c.target == kInvalidVar || c.target >= result.var_vals.size()) continue;
             const auto& tval = result.var_vals[c.target];
-            if (c.caller_live_regs.has_value()) {
-                const u8 live = static_cast<u8>(*c.caller_live_regs);
-                for (guest_ea callee_ea : tval.fn_targets) {
-                    auto ait = result.func_abis.find(callee_ea);
-                    if (ait == result.func_abis.end()) continue;
-                    const u8 req = static_cast<u8>(ait->second.reg_arg_mask);
-                    const u8 missing = static_cast<u8>(req & ~live);
-                    if (missing != 0) {
-                        char detail[96];
-                        std::snprintf(detail, sizeof(detail),
-                                      "callee 0x%08X requires reg_mask=0x%02X, caller live=0x%02X",
-                                      callee_ea, req, live);
-                        out.push_back({DiagnosticCode::MissingPromotedRegArg, c.func_ea, c.ea,
-                                       "", "", detail});
-                    }
+            if (!c.caller_live_regs.has_value() && c.passthrough_reg_mask == 0 &&
+                c.clobbered_reg_mask == 0) {
+                continue;
+            }
+            const u8 live = c.caller_live_regs.has_value()
+                                ? static_cast<u8>(*c.caller_live_regs)
+                                : 0u;
+            const u8 passthrough = c.passthrough_reg_mask;
+            const u8 clobbered = c.clobbered_reg_mask;
+            const auto caller_ait = result.func_abis.find(c.func_ea);
+            const bool caller_has_abi = (caller_ait != result.func_abis.end());
+            const u8 caller_mask =
+                caller_has_abi ? static_cast<u8>(caller_ait->second.reg_arg_mask) : 0u;
+            const bool caller_mask_locked =
+                caller_has_abi && caller_ait->second.locks.reg_arg_mask;
+
+            for (guest_ea callee_ea : tval.fn_targets) {
+                auto ait = result.func_abis.find(callee_ea);
+                if (ait == result.func_abis.end()) continue;
+                const u8 req = static_cast<u8>(ait->second.reg_arg_mask);
+                // Legal entry passthrough (when not conflicting with locked
+                // caller signature) and explicit caller assignments do NOT warn.
+                u8 missing = static_cast<u8>(req & ~(live | passthrough));
+                const u8 pt_req = static_cast<u8>(req & passthrough);
+                const bool locked_conflict =
+                    caller_mask_locked && ((pt_req & ~caller_mask) != 0);
+                if (locked_conflict) {
+                    missing |= static_cast<u8>(pt_req & ~caller_mask);
+                }
+                if (missing != 0) {
+                    char detail[128];
+                    std::snprintf(
+                        detail, sizeof(detail),
+                        "callee 0x%08X requires reg_mask=0x%02X, missing=0x%02X (live=0x%02X, pt=0x%02X, clob=0x%02X%s)",
+                        callee_ea, req, missing, live, passthrough, clobbered,
+                        locked_conflict ? ", locked_conflict" : "");
+                    out.push_back({DiagnosticCode::MissingPromotedRegArg, c.func_ea, c.ea,
+                                   "", "", detail});
                 }
             }
         }
