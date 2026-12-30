@@ -51,10 +51,10 @@
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "analysis/thunk_classification.h"
-#include "codegen/abi_facts.h"
-#include "codegen/analysis_projection.h"
-#include "codegen/function_extent.h"
-#include "codegen/validator.h"
+#include "analysis/abi_facts.h"
+#include "analysis/analysis_projection.h"
+#include "analysis/function_extent.h"
+#include "analysis/validator.h"
 #include "loader/pe_image.h"
 
 namespace {

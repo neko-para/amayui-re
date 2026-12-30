@@ -2,7 +2,7 @@
 // Covers TSV round-trips, merge precedence, snapshot sorting/lookup, and
 // malformed TSV rejection.
 
-#include "codegen/emit/codegen_ir_data.h"
+#include "emit/codegen_ir_data.h"
 
 #include <cstdint>
 #include <cstdio>

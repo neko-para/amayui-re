@@ -21,8 +21,8 @@
 #include "abi/abi_model.h"
 #include "abi/body_abi.h"
 #include "age/contracts/types.h"
-#include "codegen/function_extent.h"
-#include "codegen/switch_facts.h"
+#include "analysis/function_extent.h"
+#include "analysis/switch_facts.h"
 #include "loader/pe_image.h"
 
 namespace {

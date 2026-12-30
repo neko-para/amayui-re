@@ -20,9 +20,9 @@
 #include "abi/abi_inference.h"
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
-#include "codegen/abi_facts.h"
-#include "codegen/analysis_projection.h"
-#include "codegen/validator.h"
+#include "analysis/abi_facts.h"
+#include "analysis/analysis_projection.h"
+#include "analysis/validator.h"
 
 namespace {
 

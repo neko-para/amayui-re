@@ -12,8 +12,8 @@
 #include <string>
 #include <utility>
 
-#include "codegen/decode.h"
-#include "codegen/x87_semantics.h"
+#include "analysis/decode.h"
+#include "analysis/x87_semantics.h"
 
 namespace age::engine::abi {
 namespace {

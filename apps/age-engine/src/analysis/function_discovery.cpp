@@ -20,8 +20,8 @@
 #include <utility>
 #include <vector>
 
-#include "codegen/decode.h"
-#include "codegen/ir.h"
+#include "analysis/decode.h"
+#include "analysis/ir.h"
 
 namespace age::engine::analysis {
 namespace {

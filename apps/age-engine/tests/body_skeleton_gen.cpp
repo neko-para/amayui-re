@@ -35,9 +35,9 @@
 #include "abi/body_abi.h"
 #include "age/contracts/types.h"
 #include "analysis/thunk_classification.h"
-#include "codegen/decode.h"
-#include "codegen/function_extent.h"
-#include "codegen/ir.h"
+#include "analysis/decode.h"
+#include "analysis/function_extent.h"
+#include "analysis/ir.h"
 #include "loader/pe_image.h"
 
 namespace {

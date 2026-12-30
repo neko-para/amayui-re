@@ -37,7 +37,7 @@
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
-#include "codegen/abi_facts.h"
+#include "analysis/abi_facts.h"
 
 namespace age::engine::abi {
 

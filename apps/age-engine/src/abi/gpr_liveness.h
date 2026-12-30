@@ -9,7 +9,7 @@
 #include <span>
 #include <vector>
 
-#include "codegen/ir.h"
+#include "analysis/ir.h"
 
 namespace age::engine::abi {
 

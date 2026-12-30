@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "age/contracts/types.h"
-#include "codegen/emit/emit.h"
+#include "emit/emit.h"
 
 namespace body_emit_driver {
 

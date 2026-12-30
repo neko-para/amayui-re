@@ -100,32 +100,42 @@ target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 
-# Retained build-time analysis/ABI library:
+# Retained build-time x86 analysis library:
 #   - decoder + normalized instruction IR (Zydis-backed decode.cpp only)
-#   - function discovery/extent, unified analyzer and AbiFacts projection
-#   - canonical ABI model, FunctionTable data table and generic ABI inference
-# No code generator, Action IR, call-plan resolver, output model, EH planner
-# or host lowering is retained.
+#   - function discovery/extent, CFG, validator, unified analyzer and AbiFacts
+#     projection (uses header-only abi/abi_model.h; zero dependency on src/abi/*.cpp)
 add_library(age_engine_analysis STATIC
-    src/abi/abi_inference.cpp
-    src/abi/body_abi.cpp
-    src/abi/function_table.cpp
-    src/abi/gpr_liveness.cpp
     src/analysis/function_discovery.cpp
     src/analysis/thunk_classification.cpp
-    src/codegen/analysis_projection.cpp
-    src/codegen/cfg.cpp
-    src/codegen/decode.cpp
-    src/codegen/function_extent.cpp
-    src/codegen/ir.cpp
-    src/codegen/result.cpp
-    src/codegen/validator.cpp
+    src/analysis/analysis_projection.cpp
+    src/analysis/cfg.cpp
+    src/analysis/decode.cpp
+    src/analysis/function_extent.cpp
+    src/analysis/ir.cpp
+    src/analysis/result.cpp
+    src/analysis/validator.cpp
 )
 target_include_directories(age_engine_analysis PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_analysis
     PUBLIC age_engine_contracts
     PRIVATE Zydis::Zydis
             age_engine_core
+)
+
+# Layer 3 ABI inference library:
+#   - canonical ABI model, FunctionTable data table, generic ABI inference,
+#     body ABI extraction, and GPR liveness dataflow
+add_library(age_engine_abi STATIC
+    src/abi/abi_inference.cpp
+    src/abi/body_abi.cpp
+    src/abi/function_table.cpp
+    src/abi/gpr_liveness.cpp
+)
+target_include_directories(age_engine_abi PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_abi
+    PUBLIC age_engine_analysis
+           age_engine_core
+           age_engine_contracts
 )
 
 # Minimal product entry: --version / --help only.
@@ -144,6 +154,7 @@ add_executable(age_engine_abi_prototype
     tests/abi_only_prototype.cpp
 )
 target_link_libraries(age_engine_abi_prototype PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -156,6 +167,7 @@ add_executable(age_engine_abi_liveness_guard
     tests/abi_liveness_guard.cpp
 )
 target_link_libraries(age_engine_abi_liveness_guard PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -170,6 +182,7 @@ add_executable(age_engine_function_skeleton_gen
     tests/function_skeleton_gen.cpp
 )
 target_link_libraries(age_engine_function_skeleton_gen PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -183,6 +196,7 @@ add_executable(age_engine_body_skeleton_gen
     tests/body_skeleton_gen.cpp
 )
 target_link_libraries(age_engine_body_skeleton_gen PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -195,6 +209,7 @@ add_executable(age_engine_body_abi_guard
     tests/body_abi_guard.cpp
 )
 target_link_libraries(age_engine_body_abi_guard PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -207,6 +222,7 @@ add_executable(age_engine_gpr_liveness_guard
     tests/gpr_liveness_guard.cpp
 )
 target_link_libraries(age_engine_gpr_liveness_guard PRIVATE
+    age_engine_abi
     age_engine_analysis
     age_engine_core
 )
@@ -293,25 +309,25 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
 endif()
 
 # Body C++ emitter (S1a): mechanical per-instruction lowering of a decoded
-# function body. Public API in src/codegen/emit/emit.h.
+# function body. Public API in src/emit/emit.h.
 add_library(age_engine_emit STATIC
-    src/codegen/emit/codegen_ir_data.cpp
-    src/codegen/emit/eh_runtime.cpp
-    src/codegen/emit/emit.cpp
-    src/codegen/emit/host_overrides.cpp
-    src/codegen/emit/lower_emit.cpp
-    src/codegen/emit/lower_flags.cpp
-    src/codegen/emit/lower_frame_cfg.cpp
-    src/codegen/emit/lower_helpers.cpp
-    src/codegen/emit/lower_indirect.cpp
-    src/codegen/emit/lower_memory.cpp
-    src/codegen/emit/lower_pending.cpp
-    src/codegen/emit/lower_stack.cpp
-    src/codegen/emit/lower_x87_mmx.cpp
-    src/codegen/emit/render.cpp
-    src/codegen/emit/tables.cpp
+    src/emit/codegen_ir_data.cpp
+    src/emit/eh_runtime.cpp
+    src/emit/emit.cpp
+    src/emit/host_overrides.cpp
+    src/emit/lower_emit.cpp
+    src/emit/lower_flags.cpp
+    src/emit/lower_frame_cfg.cpp
+    src/emit/lower_helpers.cpp
+    src/emit/lower_indirect.cpp
+    src/emit/lower_memory.cpp
+    src/emit/lower_pending.cpp
+    src/emit/lower_stack.cpp
+    src/emit/lower_x87_mmx.cpp
+    src/emit/render.cpp
+    src/emit/tables.cpp
 )
-target_link_libraries(age_engine_emit PUBLIC age_engine_analysis age_engine_core)
+target_link_libraries(age_engine_emit PUBLIC age_engine_abi age_engine_analysis age_engine_core)
 
 # Body emitter driver over the frozen group table (not a CTest).
 add_executable(age_engine_body_emit_gen

@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "abi/gpr_liveness.h"
-#include "codegen/decode.h"
-#include "codegen/ir.h"
+#include "analysis/decode.h"
+#include "analysis/ir.h"
 
 namespace {
 

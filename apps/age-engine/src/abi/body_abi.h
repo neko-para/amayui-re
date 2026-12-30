@@ -27,7 +27,7 @@
 
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
-#include "codegen/switch_facts.h"
+#include "analysis/switch_facts.h"
 
 namespace age::engine::abi {
 

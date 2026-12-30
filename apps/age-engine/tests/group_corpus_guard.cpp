@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "abi/body_abi.h"
-#include "codegen/emit/eh_runtime.h"
+#include "emit/eh_runtime.h"
 
 namespace {
 
