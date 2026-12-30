@@ -1,0 +1,1082 @@
+// Synthetic guard for Unified Constraint Dataflow (v2.1) core layer.
+// Zero asset dependency: uses synthetic FakeOracle and hand-built programs.
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "dataflow/unified_constraint.h"
+#include "dataflow/unified_domain.h"
+#include "dataflow/unified_export.h"
+#include "dataflow/unified_extract.h"
+#include "dataflow/unified_solver.h"
+
+using namespace age::engine;
+using namespace age::engine::dataflow::unified;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* msg) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        ++g_failures;
+    }
+}
+
+bool has_diag(const SolverResult& res, DiagnosticCode code) {
+    for (const auto& d : res.diagnostics) {
+        if (d.code == code) return true;
+    }
+    return false;
+}
+
+class FakeOracle final : public GlobalMemoryOracle {
+public:
+    std::map<guest_ea, u32> ro_u32;
+    std::map<guest_ea, u32> rw_u32;
+    std::set<guest_ea> code_entries;
+    guest_ea data_lo = 0x00500000u;
+    guest_ea data_hi = 0x00600000u;
+    mutable std::size_t read_u32_calls = 0;
+    mutable std::size_t read_u16_calls = 0;
+    mutable std::size_t read_u8_calls = 0;
+
+    bool is_readonly(guest_ea addr) const override {
+        return ro_u32.count(addr) != 0;
+    }
+    std::optional<u32> read_u32(guest_ea addr) const override {
+        ++read_u32_calls;
+        if (auto it = ro_u32.find(addr); it != ro_u32.end()) return it->second;
+        if (auto it = rw_u32.find(addr); it != rw_u32.end()) return it->second;
+        return std::nullopt;
+    }
+    std::optional<u16> read_u16(guest_ea addr) const override {
+        ++read_u16_calls;
+        if (auto it = ro_u32.find(addr); it != ro_u32.end()) {
+            return static_cast<u16>(it->second & 0xFFFFu);
+        }
+        if (auto it = rw_u32.find(addr); it != rw_u32.end()) {
+            return static_cast<u16>(it->second & 0xFFFFu);
+        }
+        return std::nullopt;
+    }
+    std::optional<u8> read_u8(guest_ea addr) const override {
+        ++read_u8_calls;
+        if (auto it = ro_u32.find(addr); it != ro_u32.end()) {
+            return static_cast<u8>(it->second & 0xFFu);
+        }
+        if (auto it = rw_u32.find(addr); it != rw_u32.end()) {
+            return static_cast<u8>(it->second & 0xFFu);
+        }
+        return std::nullopt;
+    }
+    bool in_pe_data_range(guest_ea addr) const override {
+        return addr >= data_lo && addr < data_hi;
+    }
+    bool in_code_entries(guest_ea addr) const override {
+        return code_entries.count(addr) != 0;
+    }
+};
+
+// 1. OffsetExpr / AccessOffset algebraic laws, overflow safety, BottomOffset,
+//    decrementing loops & negative indices.
+void test_offset_and_access_lattice() {
+    const auto bot = OffsetExpr::make_bottom();
+    const auto any = OffsetExpr::make_any();
+    const auto c0 = OffsetExpr::make_const(0);
+    const auto c4 = OffsetExpr::make_const(4);
+    const auto cm4 = OffsetExpr::make_const(-4);
+    const auto c8 = OffsetExpr::make_const(8);
+    const auto c6 = OffsetExpr::make_const(6);
+    const auto cmin = OffsetExpr::make_const(std::numeric_limits<std::int64_t>::min());
+    const auto cmax = OffsetExpr::make_const(std::numeric_limits<std::int64_t>::max());
+
+    // Euclidean mod safety for negative values and INT64_MIN.
+    check(emod(-1, 4) == 3, "emod(-1, 4) == 3");
+    check(emod(-4, 4) == 0, "emod(-4, 4) == 0");
+    check(emod(std::numeric_limits<std::int64_t>::min(), 4) == 0, "emod(INT64_MIN, 4) == 0");
+    check(abs_diff_i64(std::numeric_limits<std::int64_t>::max(),
+                       std::numeric_limits<std::int64_t>::min()) ==
+              std::numeric_limits<std::uint64_t>::max(),
+          "abs_diff_i64(INT64_MAX, INT64_MIN) exact unsigned");
+
+    // Idempotence, commutativity, associativity.
+    const std::vector<OffsetExpr> elems = {bot, c0, c4, cm4, c6, c8, any,
+                                           OffsetExpr::make_congruent(0, 4),
+                                           OffsetExpr::make_congruent(2, 4)};
+    for (const auto& a : elems) {
+        check(join_offset(a, a) == a, "join_offset idempotent");
+        check(join_offset(bot, a) == a, "join_offset bot identity");
+        check(join_offset(any, a) == any, "join_offset any absorber");
+        for (const auto& b : elems) {
+            check(join_offset(a, b) == join_offset(b, a), "join_offset commutative");
+            check(leq_offset(a, join_offset(a, b)), "join_offset upper bound");
+            check(leq_offset(b, join_offset(a, b)), "join_offset upper bound rhs");
+            for (const auto& c : elems) {
+                check(join_offset(join_offset(a, b), c) ==
+                          join_offset(a, join_offset(b, c)),
+                      "join_offset associative");
+            }
+        }
+    }
+
+    // Overflow-safe join of INT64_MIN and INT64_MAX.
+    const OffsetExpr j_minmax = join_offset(cmin, cmax);
+    check(j_minmax.kind == OffsetKind::Any || j_minmax.kind == OffsetKind::Congruent,
+          "join_offset(INT64_MIN, INT64_MAX) no UB");
+    check(j_minmax.kind == OffsetKind::Congruent ? j_minmax.s == std::numeric_limits<std::uint64_t>::max() : true,
+          "join_offset(INT64_MIN, INT64_MAX) valid stride");
+
+    // Decrementing loop & negative index converge cleanly.
+    const OffsetExpr dec = join_offset(c8, add_offset(c8, cm4));
+    check(dec.kind == OffsetKind::Congruent && dec.rem == 0 && dec.s == 4,
+          "decrementing step -4 joins to mod(0,4)");
+    check(join_offset(dec, cm4) == dec, "negative index -4 stays in mod(0,4)");
+    check(join_offset(c4, c6) == OffsetExpr::make_congruent(0, 2),
+          "join(4, 6) == mod(0, 2)");
+    check(join_offset(OffsetExpr::make_const(4), OffsetExpr::make_const(5)) == any,
+          "join(4, 5) == Any");
+
+    // add_access_offset: BottomOffset MUST return nullopt.
+    const auto r_acc = AccessOffset::make_strided_range(0x10, 4, true, 0x20);
+    check(!add_access_offset(bot, r_acc).has_value(),
+          "add_access_offset(BottomOffset, ...) == nullopt");
+    const auto shifted = add_access_offset(c4, r_acc);
+    check(shifted.has_value() && shifted->base_c == 0x14 && shifted->max_c == 0x24,
+          "add_access_offset shifts bounded StridedRange");
+
+    // matches symmetry and precision.
+    const auto r1 = AccessOffset::make_strided_range(0, 6, true, 6);
+    const auto r2 = AccessOffset::make_strided_range(4, 4, true, 8);
+    check(!matches(r1, r2), "{0,6} and {4,8} do not intersect");
+    check(!matches(r2, r1), "matches symmetric");
+    check(matches(r_acc, AccessOffset::make_const(0x18)), "StridedRange matches in-bounds const");
+    check(!matches(r_acc, AccessOffset::make_const(0x1A)), "StridedRange rejects unaligned const");
+    check(!matches(r_acc, AccessOffset::make_const(0x24)), "StridedRange rejects out-of-bounds const");
+    check(matches(AccessOffset::make_congruent(2, 4), AccessOffset::make_const(-2)),
+          "Congruent(2,4) matches negative -2");
+}
+
+// 2. PtrSet multi-inheritance zero-merge (Derived+0x14 & BaseB+0 coexist).
+void test_ptrset_multi_inheritance() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+    const RegionId r_derived = RegionId::heap_or_param(1);
+    const RegionId r_baseB = RegionId::heap_or_param(2);
+
+    const VarId v_der = prog.new_var("der", 0x401000,
+                                     AbstractValue::make_ptr(r_derived, OffsetExpr::make_const(0)));
+    const VarId v_sub = prog.new_var("sub", 0x401000);
+    const VarId v_b = prog.new_var("baseB", 0x402000,
+                                   AbstractValue::make_ptr(r_baseB, OffsetExpr::make_const(0)));
+    const VarId v_ecx = prog.new_var("ecx_param", 0x403000);
+
+    prog.add_offset(0x401000, 0x401004, v_sub, v_der, OffsetExpr::make_const(0x14));
+    prog.add_flow(0x401000, 0x401008, v_ecx, v_sub);
+    prog.add_flow(0x402000, 0x402008, v_ecx, v_b);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "multi-inheritance converged");
+    const AbstractValue& ecx_val = res.var_vals[v_ecx];
+    check(ecx_val.kind() == ValueKind::PtrSet && ecx_val.ptrs.size() == 2,
+          "ecx holds 2 distinct regions");
+    check(ecx_val.ptrs.at(r_derived) == OffsetExpr::make_const(0x14),
+          "Derived keeps offset 0x14");
+    check(ecx_val.ptrs.at(r_baseB) == OffsetExpr::make_const(0),
+          "BaseB keeps offset 0");
+}
+
+// 3. ConstVal + Demand zero-pollution promotion.
+void test_zero_pollution_demand_promotion() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00418FC0u);
+
+    const AbstractValue sc = AbstractValue::make_scalar();
+    const AbstractValue p = AbstractValue::make_ptr(
+        RegionId::heap_or_param(1), OffsetExpr::make_const(0x10));
+    const AbstractValue c_fn = AbstractValue::make_const(0x00418FC0u);
+    const AbstractValue c_data = AbstractValue::make_const(0x00501000u);
+    const AbstractValue c_num = AbstractValue::make_const(42u);
+
+    const Demand d_fn = Demand::used_as_fn_ptr();
+    const Demand d_ptr = Demand::used_as_ptr();
+
+    check(promote_value_by_demand(sc, d_fn, oracle, nullptr) == sc,
+          "UsedAsFnPtr does not pollute Scalar");
+    check(promote_value_by_demand(p, d_fn, oracle, nullptr) == p,
+          "UsedAsFnPtr does not pollute PtrSet");
+    check(promote_value_by_demand(sc, d_ptr, oracle, nullptr) == sc,
+          "UsedAsPtr does not pollute Scalar");
+    check(!promote_value_by_demand(c_num, d_fn, oracle, nullptr).has_fn(),
+          "non-code constant 42 not promoted to FnPtr");
+    const AbstractValue prom_fn = promote_value_by_demand(c_fn, d_fn, oracle, nullptr);
+    check(prom_fn.has_fn() && prom_fn.fn_targets.count(0x00418FC0u) == 1,
+          "code entry constant promoted to FnPtr");
+    const AbstractValue prom_ptr = promote_value_by_demand(c_data, d_ptr, oracle, nullptr);
+    check(prom_ptr.has_ptr() &&
+              prom_ptr.ptrs.at(RegionId::global_data()) == OffsetExpr::make_const(0x00501000),
+          "PE data constant promoted to GlobalData PtrSet");
+    // Reverse: FnPtr not polluted by UsedAsPtr.
+    const AbstractValue fp = AbstractValue::make_fn_ptr({0x00418FC0u});
+    check(promote_value_by_demand(fp, d_ptr, oracle, nullptr) == fp,
+          "UsedAsPtr does not pollute FnPtr");
+}
+
+// 4. Order-independent has_partial_write confluence invariant.
+void test_partial_write_order_independence() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00401000u);
+
+    auto run_order = [&](bool partial_first) -> AbstractValue {
+        UnifiedProgram prog;
+        const RegionId r = RegionId::heap_or_param(10);
+        const VarId base = prog.new_var("obj", 0x401000,
+                                        AbstractValue::make_ptr(r, OffsetExpr::make_const(0)));
+        const VarId v_ptr = prog.new_var("ptr", 0x401000,
+                                         AbstractValue::make_fn_ptr({0x00401000u}));
+        const VarId v_byte = prog.new_var("b", 0x401000, AbstractValue::make_scalar());
+        const VarId out = prog.new_var("out", 0x401000);
+        if (partial_first) {
+            prog.add_store(0x401000, 0x401001, base, AccessOffset::make_const(0), v_byte, 1);
+            prog.add_store(0x401000, 0x401002, base, AccessOffset::make_const(0), v_ptr, 4);
+        } else {
+            prog.add_store(0x401000, 0x401001, base, AccessOffset::make_const(0), v_ptr, 4);
+            prog.add_store(0x401000, 0x401002, base, AccessOffset::make_const(0), v_byte, 1);
+        }
+        prog.add_load(0x401000, 0x401003, out, base, AccessOffset::make_const(0), 4);
+        return solve_unified(prog, oracle).var_vals[out];
+    };
+
+    const AbstractValue a = run_order(true);
+    const AbstractValue b = run_order(false);
+    check(a.is_top && b.is_top, "partial write + FnPtr yields Top in both orders");
+
+    // Scalar-only partial write stays Scalar.
+    {
+        UnifiedProgram prog;
+        const RegionId r = RegionId::heap_or_param(11);
+        const VarId base = prog.new_var("obj", 0x401000,
+                                        AbstractValue::make_ptr(r, OffsetExpr::make_const(0)));
+        const VarId v_sc = prog.new_var("sc", 0x401000, AbstractValue::make_scalar());
+        const VarId out = prog.new_var("out", 0x401000);
+        prog.add_store(0x401000, 0x401001, base, AccessOffset::make_const(0), v_sc, 4);
+        prog.add_store(0x401000, 0x401002, base, AccessOffset::make_const(0), v_sc, 1);
+        prog.add_load(0x401000, 0x401003, out, base, AccessOffset::make_const(0), 4);
+        const AbstractValue v = solve_unified(prog, oracle).var_vals[out];
+        check(v.kind() == ValueKind::Scalar, "partial write + Scalar stays Scalar");
+    }
+
+    // Unaligned cross-slot write marks both [0,4) and [4,8).
+    {
+        RegionStorage rs;
+        const auto changed = mark_partial_write_overlapping(rs, 2, 4);
+        check(changed.size() == 2 && changed[0] == 0 && changed[1] == 4,
+              "unaligned [2,6) marks slots 0 and 4");
+        check(rs.fields[0].has_partial_write && rs.fields[4].has_partial_write,
+              "both overlapping slots have has_partial_write");
+    }
+}
+
+// 5. strided_writes isolation (exact slots preserved, Const load merges both).
+void test_strided_writes_isolation() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00401111u);
+    oracle.code_entries.insert(0x00402222u);
+
+    UnifiedProgram prog;
+    const RegionId r = RegionId::heap_or_param(20);
+    const VarId base = prog.new_var("obj", 0x401000,
+                                    AbstractValue::make_ptr(r, OffsetExpr::make_const(0)));
+    const VarId exact_v = prog.new_var("exact", 0x401000, AbstractValue::make_const(0x00401111u));
+    const VarId stride_v = prog.new_var("stride", 0x401000, AbstractValue::make_const(0x00402222u));
+    const VarId out_in = prog.new_var("out_in", 0x401000);
+    const VarId out_out = prog.new_var("out_out", 0x401000);
+
+    prog.add_store(0x401000, 0x401001, base, AccessOffset::make_const(0x04), exact_v, 4);
+    prog.add_store(0x401000, 0x401002, base,
+                   AccessOffset::make_strided_range(0x00, 4, true, 0x10), stride_v, 4);
+    prog.add_store(0x401000, 0x401003, base, AccessOffset::make_const(0x40), exact_v, 4);
+    prog.add_load(0x401000, 0x401004, out_in, base, AccessOffset::make_const(0x04), 4);
+    prog.add_load(0x401000, 0x401005, out_out, base, AccessOffset::make_const(0x40), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.var_vals[out_in].consts.size() == 2,
+          "Const load inside strided range merges exact + strided_writes");
+    check(res.var_vals[out_out].consts.size() == 1 &&
+              res.var_vals[out_out].consts.count(0x00401111u) == 1,
+          "exact slot outside strided range untouched");
+}
+
+// 6. Store(Top, ...) does not pollute written_global_slots; unbounded global
+//    indexed load never calls oracle.read_u32.
+void test_global_top_store_and_unbounded_load() {
+    FakeOracle oracle;
+    oracle.rw_u32[0x00500100u] = 0x12345678u;
+
+    UnifiedProgram prog;
+    const VarId v_top = prog.new_var("top", 0x401000, AbstractValue::make_top());
+    const VarId v_val = prog.new_var("val", 0x401000, AbstractValue::make_const(1u));
+    const VarId v_g = prog.new_var("g", 0x401000,
+                                   AbstractValue::make_ptr(RegionId::global_data(),
+                                                           OffsetExpr::make_const(0x00500100)));
+    const VarId out_c = prog.new_var("out_c", 0x401000);
+    const VarId out_u = prog.new_var("out_u", 0x401000);
+
+    prog.add_store(0x401000, 0x401001, v_top, AccessOffset::make_const(0), v_val, 4);
+    prog.add_load(0x401000, 0x401002, out_c, v_g, AccessOffset::make_const(0), 4);
+
+    const SolverResult res1 = solve_unified(prog, oracle);
+    check(res1.written_global_slots.empty(),
+          "Store(Top, ...) does NOT add Any to written_global_slots");
+    check(res1.var_vals[out_c].consts.count(0x12345678u) == 1,
+          "unwritten .data Const slot still injected despite Store(Top)");
+
+    // Unbounded StridedRange global load must NOT call oracle.read_*.
+    FakeOracle oracle2;
+    oracle2.rw_u32[0x00500200u] = 0xDEADBEEFu;
+    UnifiedProgram prog2;
+    const VarId v_g2 = prog2.new_var("g2", 0x401000,
+                                     AbstractValue::make_ptr(RegionId::global_data(),
+                                                             OffsetExpr::make_const(0x00500200)));
+    const VarId out2 = prog2.new_var("out2", 0x401000);
+    prog2.add_load(0x401000, 0x401001, out2, v_g2,
+                   AccessOffset::make_strided_range(0, 4, false, 0), 4);
+    const SolverResult res2 = solve_unified(prog2, oracle2);
+    check(oracle2.read_u32_calls == 0 && oracle2.read_u16_calls == 0 &&
+              oracle2.read_u8_calls == 0,
+          "unbounded global StridedRange load never scans PE oracle");
+    check(has_diag(res2, DiagnosticCode::IndexedAccessUnknown),
+          "unbounded global load emits indexed_access_unknown");
+}
+
+// 7. Pass 2 retract-and-rerun when a newly discovered pointer writes to an
+//    injected .data slot.
+void test_pass2_retraction() {
+    FakeOracle oracle;
+    // Slot 0x00500010 holds pointer to slot 0x00500020 (only discovered in Pass 2!).
+    oracle.rw_u32[0x00500010u] = 0x00500020u;
+    oracle.rw_u32[0x00500020u] = 0xCAFEBABEu;
+
+    UnifiedProgram prog;
+    const VarId g10 = prog.new_var("g10", 0x401000,
+                                   AbstractValue::make_ptr(RegionId::global_data(),
+                                                           OffsetExpr::make_const(0x00500010)));
+    const VarId g20 = prog.new_var("g20", 0x401000,
+                                   AbstractValue::make_ptr(RegionId::global_data(),
+                                                           OffsetExpr::make_const(0x00500020)));
+    const VarId loaded_ptr = prog.new_var("loaded_ptr", 0x401000);
+    const VarId val_new = prog.new_var("val_new", 0x401000, AbstractValue::make_const(0x99u));
+    const VarId read_20 = prog.new_var("read_20", 0x401000);
+
+    // Read .data[0x500020] BEFORE discovering the indirect write via .data[0x500010],
+    // forcing Pass 2 round 1 to inject 0xCAFEBABE and round 2 to cleanly retract it!
+    prog.add_load(0x401000, 0x401001, read_20, g20, AccessOffset::make_const(0), 4);
+    prog.add_load(0x401000, 0x401002, loaded_ptr, g10, AccessOffset::make_const(0), 4);
+    prog.add_store(0x401000, 0x401003, loaded_ptr, AccessOffset::make_const(0), val_new, 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "Pass 2 retraction converged");
+    check(res.pass2_rounds >= 2, "Pass 2 re-ran after retracting newly written .data slot");
+    check(res.retracted_global_slots.count(0x00500020) == 1,
+          "slot 0x00500020 retracted");
+    check(res.var_vals[read_20].consts.count(0xCAFEBABEu) == 0,
+          "retracted PE initial value 0xCAFEBABE absent after clean re-run");
+    check(has_diag(res, DiagnosticCode::MutableGlobalSlot),
+          "retracted slot emits mutable_global_slot");
+}
+
+// 8. Call ecx reg_arg_mask gating + A -> B -> C tailcall full AbiSummary propagation.
+void test_call_gating_and_tailcall_propagation() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00401000u);  // A
+    oracle.code_entries.insert(0x00402000u);  // B
+    oracle.code_entries.insert(0x00403000u);  // C
+    oracle.code_entries.insert(0x00404000u);  // cdecl callback
+
+    UnifiedProgram prog;
+    AbiSummary c_abi;
+    c_abi.reg_arg_mask = emit::RegArgMask::Ecx | emit::RegArgMask::Edx;
+    c_abi.stack_arg_bytes = StackArgBytes::known(8);
+    c_abi.ret_bytes = RetBytesLat::known(8);
+    c_abi.cleanup = CleanupLat::Callee;
+    c_abi.return_kind = ReturnKindLat::U32;
+    c_abi.noreturn = NoReturnLat::Returns;
+
+    auto& fA = prog.add_function(0x00401000u);
+    auto& fB = prog.add_function(0x00402000u);
+    auto& fC = prog.add_function(0x00403000u, c_abi);
+    auto& fCdecl = prog.add_function(0x00404000u);  // reg_arg_mask == None
+
+    const VarId c_ecx_in = prog.new_var("C_ecx", 0x00403000u);
+    fC.entry_regs[Gpr32::Ecx] = c_ecx_in;
+    const VarId cdecl_ecx_in = prog.new_var("cdecl_ecx", 0x00404000u);
+    fCdecl.entry_regs[Gpr32::Ecx] = cdecl_ecx_in;
+
+    const VarId v_target_B = prog.new_var("tgtB", 0x00401000u,
+                                          AbstractValue::make_fn_ptr({0x00402000u}));
+    const VarId v_target_C = prog.new_var("tgtC", 0x00402000u,
+                                          AbstractValue::make_fn_ptr({0x00403000u}));
+    const VarId v_target_cdecl = prog.new_var("tgtCdecl", 0x00401000u,
+                                              AbstractValue::make_fn_ptr({0x00404000u}));
+    const VarId v_caller_ecx = prog.new_var("caller_ecx", 0x00401000u,
+                                            AbstractValue::make_ptr(RegionId::heap_or_param(99),
+                                                                    OffsetExpr::make_const(0)));
+    (void)fA;
+    (void)fB;
+
+    // A tail-calls B; B tail-calls C.
+    prog.add_call(0x00401000u, 0x00401010u, v_target_B, {}, kInvalidVar, /*is_tail=*/true, "direct");
+    prog.add_call(0x00402000u, 0x00402010u, v_target_C, {}, kInvalidVar, /*is_tail=*/true, "direct");
+    // Call to both C and cdecl with ecx live.
+    prog.add_call(0x00401000u, 0x00401020u, v_target_C,
+                  {{Gpr32::Ecx, std::nullopt, v_caller_ecx}}, kInvalidVar, false, "reg");
+    prog.add_call(0x00401000u, 0x00401030u, v_target_cdecl,
+                  {{Gpr32::Ecx, std::nullopt, v_caller_ecx}}, kInvalidVar, false, "reg");
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.var_vals[c_ecx_in].has_ptr(),
+          "C receives ecx when reg_arg_mask includes Ecx");
+    check(res.var_vals[cdecl_ecx_in].is_bottom(),
+          "cdecl callback does NOT absorb ecx");
+    const AbiSummary& a_abi = res.func_abis.at(0x00401000u);
+    check(emit::has_reg_arg(a_abi.reg_arg_mask, emit::RegArgMask::Ecx) &&
+              emit::has_reg_arg(a_abi.reg_arg_mask, emit::RegArgMask::Edx) &&
+              a_abi.stack_arg_bytes == StackArgBytes::known(8) &&
+              a_abi.ret_bytes == RetBytesLat::known(8) &&
+              a_abi.cleanup == CleanupLat::Callee &&
+              a_abi.return_kind == ReturnKindLat::U32 &&
+              a_abi.noreturn == NoReturnLat::Returns,
+          "A inherits FULL AbiSummary from tail call chain A -> B -> C");
+}
+
+// 9. Offset dual-reg scale==1, Congruent backward UsedAsPtr, FnPtr arithmetic.
+void test_offset_dual_congruent_and_fn_arith() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00401000u);
+
+    const RegionId r1 = RegionId::heap_or_param(1);
+    const RegionId r2 = RegionId::heap_or_param(2);
+    const AbstractValue p1 = AbstractValue::make_ptr(r1, OffsetExpr::make_const(0x10));
+    const AbstractValue p2 = AbstractValue::make_ptr(r2, OffsetExpr::make_const(0x0));
+    const AbstractValue c4 = AbstractValue::make_const(4u);
+    const AbstractValue sc = AbstractValue::make_scalar();
+
+    const AbstractValue d1 = apply_offset_dual(p1, c4, 8);
+    check(d1.ptrs.at(r1) == OffsetExpr::make_const(0x1C),
+          "dual-reg PtrSet + single ConstVal(4) + disp(8) == Const(0x1C)");
+    const AbstractValue d2 = apply_offset_dual(sc, p2, 0);
+    check(d2.ptrs.at(r2) == OffsetExpr::make_any(),
+          "dual-reg Scalar + PtrSet symmetric -> Any offset");
+    const AbstractValue d3 = apply_offset_dual(p1, p2, 0);
+    check(d3.is_top, "dual-reg PtrSet + PtrSet -> Top");
+
+    // Congruent backward UsedAsPtr + FnPtr arithmetic diagnostic.
+    UnifiedProgram prog;
+    const VarId base_c = prog.new_var("base_c", 0x401000u, AbstractValue::make_const(0x00500100u));
+    const VarId derived = prog.new_var("derived", 0x401000u);
+    const VarId sink = prog.new_var("sink", 0x401000u);
+    const VarId fn_v = prog.new_var("fn_v", 0x401000u, AbstractValue::make_fn_ptr({0x00401000u}));
+    const VarId fn_bad = prog.new_var("fn_bad", 0x401000u);
+
+    prog.add_offset(0x401000u, 0x401001u, derived, base_c, OffsetExpr::make_congruent(0, 4));
+    prog.add_load(0x401000u, 0x401002u, sink, derived, AccessOffset::make_const(0), 4);
+    prog.add_arith(0x401000u, 0x401003u, fn_bad, fn_v,
+                   prog.new_var("one", 0x401000u, AbstractValue::make_const(1u)), ArithOp::Add);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.var_dems[base_c].as_ptr,
+          "Congruent Offset propagates UsedAsPtr backward to base");
+    check(res.var_vals[fn_bad].is_top, "FnPtr arithmetic degrades to Top");
+    check(has_diag(res, DiagnosticCode::FnPtrArithmetic),
+          "FnPtr arithmetic emits fn_ptr_arithmetic");
+}
+
+// 10. locked priority & conflict diagnostic.
+void test_locked_priority() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    AbiSummary locked_abi;
+    locked_abi.cleanup = CleanupLat::Callee;
+    locked_abi.locks.cleanup = true;
+    prog.add_function(0x00401000u, locked_abi);
+
+    AbiSummary conflict_abi;
+    conflict_abi.cleanup = CleanupLat::Caller;
+    prog.add_function(0x00402000u, conflict_abi);
+
+    const VarId t2 = prog.new_var("t2", 0x00401000u,
+                                  AbstractValue::make_fn_ptr({0x00402000u}));
+    prog.add_call(0x00401000u, 0x00401010u, t2, {}, kInvalidVar, /*is_tail=*/true, "direct");
+
+    const VarId locked_v = prog.new_var("lv", 0x00401000u);
+    prog.lock_var(locked_v, AbstractValue::make_const(0x777u));
+    const VarId other_v = prog.new_var("ov", 0x00401000u, AbstractValue::make_const(0x888u));
+    prog.add_flow(0x00401000u, 0x00401020u, locked_v, other_v);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.func_abis.at(0x00401000u).cleanup == CleanupLat::Callee,
+          "locked ABI field not overwritten");
+    check(has_diag(res, DiagnosticCode::AbiConflict),
+          "locked ABI conflict emits abi_conflict");
+    check(res.var_vals[locked_v].consts.size() == 1 &&
+              res.var_vals[locked_v].consts.count(0x777u) == 1,
+          "locked var not overwritten by join");
+}
+
+// 11. Synthetic VM dispatch table (rep stosd + const Store + bounded Load + Call
+//     + zero pollution on sibling sub-object at +0xAA514).
+void test_synthetic_vm_dispatch_table() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00418E30u);  // default handler (rep stosd)
+    oracle.code_entries.insert(0x00418FC0u);  // override handler
+    oracle.code_entries.insert(0x004904D0u);  // sibling Reg object vtable
+
+    UnifiedProgram prog;
+    const RegionId esi_r = RegionId::heap_or_param(42);
+    const VarId esi = prog.new_var("esi", 0x00415640u,
+                                   AbstractValue::make_ptr(esi_r, OffsetExpr::make_const(0)));
+    const VarId h_default = prog.new_var("h_default", 0x00415640u,
+                                         AbstractValue::make_const(0x00418E30u));
+    const VarId h_ovr = prog.new_var("h_ovr", 0x00415640u,
+                                     AbstractValue::make_const(0x00418FC0u));
+    const VarId sub_vtbl = prog.new_var("sub_vtbl", 0x00415640u,
+                                        AbstractValue::make_const(0x004904D0u));
+    const VarId fn = prog.new_var("fn", 0x00411900u);
+
+    // rep stosd at [esi+0xA509C..0xA6098]
+    prog.add_store(0x00415640u, 0x00415E06u, esi,
+                   AccessOffset::make_strided_range(0xA509C, 4, true, 0xA6098), h_default, 4);
+    // Const override store at [esi+0xA50A0]
+    prog.add_store(0x00415640u, 0x00415E20u, esi,
+                   AccessOffset::make_const(0xA50A0), h_ovr, 4);
+    // Sibling sub-object at [esi+0xAA514]
+    prog.add_store(0x00415640u, 0x00415E50u, esi,
+                   AccessOffset::make_const(0xAA514), sub_vtbl, 4);
+    // Bounded load + indirect call in sub_411900
+    prog.add_load(0x00411900u, 0x00411A6Fu, fn, esi,
+                  AccessOffset::make_strided_range(0xA509C, 4, true, 0xA6098), 4);
+    prog.add_call(0x00411900u, 0x00411A75u, fn, {}, kInvalidVar, false, "mem");
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "VM dispatch table converged");
+    const AbstractValue& fn_val = res.var_vals[fn];
+    check(fn_val.fn_targets.count(0x00418E30u) == 1 &&
+              fn_val.fn_targets.count(0x00418FC0u) == 1 &&
+              fn_val.fn_targets.count(0x004904D0u) == 0,
+          "VM dispatch recovers exact handlers and excludes sibling +0xAA514");
+    const FieldSlot& sib_slot = res.regions.at(esi_r).fields.at(0xAA514);
+    check(!sib_slot.val.has_fn() && !sib_slot.dem.as_fn_ptr,
+          "sibling sub-object +0xAA514 has zero FnPtr pollution");
+}
+
+// 12. Remaining diagnostics coverage.
+void test_remaining_diagnostics() {
+    FakeOracle oracle;
+
+    // ptrset_overflow & targets_overflow
+    {
+        SolverConfig cfg;
+        cfg.max_ptr_set = 2;
+        cfg.max_fn_targets = 2;
+        UnifiedProgram prog;
+        const VarId p = prog.new_var("p", 0x401000u);
+        for (u32 i = 1; i <= 3; ++i) {
+            const VarId pi = prog.new_var("pi", 0x401000u,
+                                          AbstractValue::make_ptr(RegionId::heap_or_param(i),
+                                                                  OffsetExpr::make_const(0)));
+            prog.add_flow(0x401000u, 0x401000u + i, p, pi);
+        }
+        const VarId f = prog.new_var("f", 0x401000u);
+        for (u32 i = 1; i <= 3; ++i) {
+            const VarId fi = prog.new_var("fi", 0x401000u,
+                                          AbstractValue::make_fn_ptr({0x405000u + i * 0x10u}));
+            prog.add_flow(0x401000u, 0x401010u + i, f, fi);
+        }
+        const SolverResult res = solve_unified(prog, oracle, cfg);
+        check(has_diag(res, DiagnosticCode::PtrSetOverflow), "emits ptrset_overflow");
+        check(has_diag(res, DiagnosticCode::TargetsOverflow), "emits targets_overflow");
+    }
+
+    // strided_ptr_loop & missing_promoted_reg_arg
+    {
+        UnifiedProgram prog;
+        const RegionId r = RegionId::heap_or_param(5);
+        const VarId p = prog.new_var("p", 0x401000u,
+                                     AbstractValue::make_ptr(r, OffsetExpr::make_const(0)));
+        const VarId p_next = prog.new_var("p_next", 0x401000u);
+        prog.add_offset(0x401000u, 0x401001u, p_next, p, OffsetExpr::make_const(-4));
+        prog.add_flow(0x401000u, 0x401002u, p, p_next, /*is_backedge=*/true);
+
+        AbiSummary need_ecx;
+        need_ecx.reg_arg_mask = emit::RegArgMask::Ecx;
+        prog.add_function(0x402000u, need_ecx);
+        const VarId tgt = prog.new_var("tgt", 0x401000u, AbstractValue::make_fn_ptr({0x402000u}));
+        prog.add_call(0x401000u, 0x401010u, tgt, {}, kInvalidVar, false, "direct",
+                      emit::RegArgMask::Eax);  // Ecx missing!
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(has_diag(res, DiagnosticCode::StridedPtrLoop), "emits strided_ptr_loop");
+        check(has_diag(res, DiagnosticCode::MissingPromotedRegArg),
+              "emits missing_promoted_reg_arg");
+    }
+
+    // round_limit_reached
+    {
+        SolverConfig cfg;
+        cfg.max_worklist_iters = 0;
+        UnifiedProgram prog;
+        const VarId a = prog.new_var("a", 0x401000u, AbstractValue::make_const(1u));
+        const VarId b = prog.new_var("b", 0x401000u);
+        prog.add_flow(0x401000u, 0x401001u, b, a);
+        const SolverResult res = solve_unified(prog, oracle, cfg);
+        check(has_diag(res, DiagnosticCode::RoundLimitReached),
+              "emits round_limit_reached");
+    }
+}
+
+// 13. 5 TSV exports headers & byte-for-byte determinism across repeated runs.
+void test_tsv_exports_and_determinism() {
+    FakeOracle oracle;
+    oracle.code_entries.insert(0x00401000u);
+    UnifiedProgram prog;
+    AbiSummary abi;
+    abi.reg_arg_mask = emit::RegArgMask::Ecx;
+    abi.cleanup = CleanupLat::Callee;
+    abi.ret_bytes = RetBytesLat::known(4);
+    abi.stack_arg_bytes = StackArgBytes::known(4);
+    abi.return_kind = ReturnKindLat::U32;
+    abi.noreturn = NoReturnLat::Returns;
+    prog.add_function(0x00401000u, abi);
+    const VarId r_var = prog.new_var("r", 0x00401000u,
+                                     AbstractValue::make_ptr(RegionId::func_stack(0x00401000u),
+                                                             OffsetExpr::make_const(0)));
+    const VarId c_var = prog.new_var("c", 0x00401000u, AbstractValue::make_const(0x00401000u));
+    prog.add_store(0x00401000u, 0x00401004u, r_var, AccessOffset::make_const(0), c_var, 4);
+    const VarId t = prog.new_var("t", 0x00401000u, AbstractValue::make_fn_ptr({0x00401000u}));
+    prog.add_call(0x00401000u, 0x00401008u, t, {}, kInvalidVar, false, "direct");
+
+    const SolverResult r1 = solve_unified(prog, oracle);
+    const SolverResult r2 = solve_unified(prog, oracle);
+
+    const std::string reg1 = export_regions_tsv(r1);
+    const std::string fld1 = export_fields_tsv(r1);
+    const std::string fn1 = export_fn_ptrs_tsv(r1);
+    const std::string abi1 = export_abi_summary_tsv(r1);
+    const std::string diag1 = export_diagnostics_tsv(r1);
+
+    check(reg1.rfind("region_id\tcanonical_id\tkind\tsize_hint\tfield_count\n", 0) == 0,
+          "regions.tsv header exact");
+    check(fld1.rfind("canonical_region\toffset_expr\twidth\tabstract_value\tsources\n", 0) == 0,
+          "fields.tsv header exact");
+    check(fn1.rfind("site_ea\ttarget_kind\ttarget_var\ttargets\tabi_reg_mask\t"
+                    "stack_args\tret_bytes\tcleanup\treturn_kind\tnoreturn\tsource\n", 0) == 0,
+          "fn_ptrs.tsv header exact");
+    check(abi1.rfind("func_ea\treg_arg_mask\tstack_args\tret_bytes\tcleanup\t"
+                     "return_kind\tnoreturn\tsource\n", 0) == 0,
+          "abi_summary.tsv header exact");
+    check(diag1.rfind("code\tfunc_ea\tea\tregion\toffset\tdetail\n", 0) == 0,
+          "diagnostics.tsv header exact");
+
+    check(reg1 == export_regions_tsv(r2) &&
+              fld1 == export_fields_tsv(r2) &&
+              fn1 == export_fn_ptrs_tsv(r2) &&
+              abi1 == export_abi_summary_tsv(r2) &&
+              diag1 == export_diagnostics_tsv(r2),
+          "all 5 TSV exports deterministic across runs");
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1 Extractor Guards (synthetic x86-32 machine code bytes)
+// ---------------------------------------------------------------------------
+
+// 14. fs:[0] SEH read produces zero GlobalData memory access.
+void test_extract_seh_exemption() {
+    // 64 A1 00 00 00 00  = mov eax, fs:[0]
+    // 64 A3 00 00 00 00  = mov fs:[0], eax
+    // C3                 = ret
+    const std::vector<u8> code = {
+        0x64, 0xA1, 0x00, 0x00, 0x00, 0x00,
+        0x64, 0xA3, 0x00, 0x00, 0x00, 0x00,
+        0xC3,
+    };
+    UnifiedProgram prog;
+    const auto stats = extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u);
+    check(stats.seh_exempt_loads == 1 && stats.seh_exempt_stores == 1,
+          "fs:[0] read and write exempted as SEH");
+    bool any_mem = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Load || c.kind == ConstraintKind::Store) {
+            any_mem = true;
+        }
+    }
+    check(!any_mem, "fs:[0] produces zero Load/Store constraints");
+}
+
+// 15. rep stosd with constant ecx = 0x400 produces bounded StridedRange(0, 4, 0xFFC) Store.
+void test_extract_rep_stosd_bounded() {
+    // B9 00 04 00 00  = mov ecx, 0x400
+    // F3 AB           = rep stosd
+    // C3              = ret
+    const std::vector<u8> code = {
+        0xB9, 0x00, 0x04, 0x00, 0x00,
+        0xF3, 0xAB,
+        0xC3,
+    };
+    UnifiedProgram prog;
+    const auto stats = extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u);
+    check(stats.string_stosd == 1, "rep stosd recognized");
+    bool found_bounded = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Store &&
+            c.access_offset.kind == AccessOffsetKind::StridedRange &&
+            c.access_offset.base_c == 0 &&
+            c.access_offset.s == 4 &&
+            c.access_offset.has_max &&
+            c.access_offset.max_c == 0xFFC &&
+            c.width == 4) {
+            found_bounded = true;
+        }
+    }
+    check(found_bounded, "rep stosd (ecx=0x400) emits StridedRange(0,4,0xFFC) Store");
+}
+
+// 16. String rep movsd produces Load + Store; SSE2 movsd xmm0, [eax] is NOT misclassified.
+void test_extract_rep_movsd_vs_sse2() {
+    // F3 A5        = rep movsd (string)
+    // F2 0F 10 00  = movsd xmm0, [eax] (SSE2)
+    // C3           = ret
+    const std::vector<u8> code = {
+        0xF3, 0xA5,
+        0xF2, 0x0F, 0x10, 0x00,
+        0xC3,
+    };
+    UnifiedProgram prog;
+    const auto stats = extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u);
+    check(stats.string_movsd == 1,
+          "only string rep movsd counted; SSE2 movsd xmm0,[eax] not misclassified");
+    std::size_t loads = 0;
+    std::size_t stores = 0;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Load) ++loads;
+        if (c.kind == ConstraintKind::Store) ++stores;
+    }
+    check(loads == 1 && stores == 1,
+          "rep movsd emits 1 Load + 1 Store; SSE2 movsd emits none");
+}
+
+// 17. SwitchTableFact-driven indirect jmp preserves all case blocks in CFG and emits no Call.
+void test_extract_switch_table_in_cfg() {
+    // 0x401000: FF 24 85 00 50 40 00  = jmp dword ptr [eax*4 + 0x405000]  (7 bytes)
+    // 0x401007: B8 01 00 00 00        = mov eax, 1  (case 0, 5 bytes)
+    // 0x40100C: C3                    = ret
+    // 0x40100D: B8 02 00 00 00        = mov eax, 2  (case 1, 5 bytes)
+    // 0x401012: C3                    = ret
+    // 0x401013: 31 C0                 = xor eax, eax (default, 2 bytes)
+    // 0x401015: C3                    = ret
+    const std::vector<u8> code = {
+        0xFF, 0x24, 0x85, 0x00, 0x50, 0x40, 0x00,
+        0xB8, 0x01, 0x00, 0x00, 0x00,
+        0xC3,
+        0xB8, 0x02, 0x00, 0x00, 0x00,
+        0xC3,
+        0x31, 0xC0,
+        0xC3,
+    };
+    codegen::SwitchTableFact sw;
+    sw.site_ea = 0x00401000u;
+    sw.default_ea = 0x00401013u;
+    sw.table_ea = 0x00405000u;
+    sw.cases = {{0, 0x00401007u}, {1, 0x0040100Du}};
+
+    FunctionExtractInput in;
+    in.entry_ea = 0x00401000u;
+    in.normal_ranges.push_back({0x00401000u, 0x00401000u + static_cast<guest_ea>(code.size())});
+    in.switch_tables.push_back(sw);
+    CodeBytesReader reader = [&](guest_ea ea) -> std::span<const u8> {
+        if (ea < 0x00401000u) return {};
+        const std::size_t off = ea - 0x00401000u;
+        if (off >= code.size()) return {};
+        return std::span<const u8>(code.data() + off, code.size() - off);
+    };
+    const ExtractCfg cfg = build_extract_cfg(in, reader);
+    check(cfg.switch_sites_applied == 1, "switch site applied in self-built CFG");
+    check(cfg.blocks.size() == 4, "switch CFG keeps entry + 2 cases + default blocks");
+    check(cfg.blocks[0].succs.size() == 3, "entry block has 3 switch successor edges");
+
+    UnifiedProgram prog;
+    extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u, {sw});
+    bool has_call = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Call) has_call = true;
+    }
+    check(!has_call, "switch indirect jmp does NOT emit Call constraint");
+}
+
+// 18. Range guards: test+js+cmp+jge -> StridedRange(0xA509C, 4, 0xA6098);
+//     and eax, 0xF -> StridedRange(disp, 4, disp + 0x3C).
+void test_extract_range_guards() {
+    // 0x401000: 85 C0                    = test eax, eax (2)
+    // 0x401002: 78 13                    = js +0x13 -> 0x401017 (2)
+    // 0x401004: 3D 00 04 00 00           = cmp eax, 0x400 (5)
+    // 0x401009: 7D 0C                    = jge +0x0C -> 0x401017 (2)
+    // 0x40100B: 8B 8C 86 9C 50 0A 00     = mov ecx, [esi+eax*4+0xA509C] (7)
+    // 0x401012: 83 E0 0F                 = and eax, 0xF (3)
+    // 0x401015: 8B 14 86                 = mov edx, [esi+eax*4] (3) -> wait disp=0x10? let's use disp=0x10
+    // 0x401017: C3                       = ret
+    const std::vector<u8> code = {
+        0x85, 0xC0,
+        0x78, 0x14,                                     // js 0x401018
+        0x3D, 0x00, 0x04, 0x00, 0x00,
+        0x7D, 0x0D,                                     // jge 0x401018
+        0x8B, 0x8C, 0x86, 0x9C, 0x50, 0x0A, 0x00,       // mov ecx, [esi+eax*4+0xA509C]
+        0x83, 0xE0, 0x0F,                               // and eax, 0xF
+        0x8B, 0x54, 0x86, 0x10,                         // mov edx, [esi+eax*4+0x10]
+        0xC3,
+    };
+    UnifiedProgram prog;
+    extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u);
+
+    bool found_vm_range = false;
+    bool found_and_range = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Load &&
+            c.access_offset.kind == AccessOffsetKind::StridedRange &&
+            c.access_offset.has_max &&
+            c.access_offset.s == 4) {
+            if (c.access_offset.base_c == 0xA509C && c.access_offset.max_c == 0xA6098) {
+                found_vm_range = true;
+            }
+            if (c.access_offset.base_c == 0x10 && c.access_offset.max_c == 0x10 + 0x3C) {
+                found_and_range = true;
+            }
+        }
+    }
+    check(found_vm_range,
+          "test+js+cmp 0x400+jge extracts StridedRange(0xA509C, 4, 0xA6098)");
+    check(found_and_range,
+          "and eax, 0xF extracts StridedRange(0x10, 4, 0x4C)");
+}
+
+// 19. push/pop emit Offset(esp', esp, ±4) + Store/Load; lea unconditionally emits Offset.
+void test_extract_push_pop_and_lea() {
+    // 50           = push eax
+    // 5B           = pop ebx
+    // 8D 4E 14     = lea ecx, [esi+0x14]
+    // C3           = ret
+    const std::vector<u8> code = {
+        0x50,
+        0x5B,
+        0x8D, 0x4E, 0x14,
+        0xC3,
+    };
+    UnifiedProgram prog;
+    extract_function_from_bytes(prog, 0x00401000u, code, 0x00401000u);
+
+    bool has_push_off = false;
+    bool has_push_store = false;
+    bool has_pop_load = false;
+    bool has_pop_off = false;
+    bool has_lea_off = false;
+    for (const auto& c : prog.constraints) {
+        if (c.kind == ConstraintKind::Offset && c.offset_expr == OffsetExpr::make_const(-4)) {
+            has_push_off = true;
+        }
+        if (c.kind == ConstraintKind::Store && c.access_offset == AccessOffset::make_const(0) &&
+            c.width == 4) {
+            has_push_store = true;
+        }
+        if (c.kind == ConstraintKind::Load && c.access_offset == AccessOffset::make_const(0) &&
+            c.width == 4) {
+            has_pop_load = true;
+        }
+        if (c.kind == ConstraintKind::Offset && c.offset_expr == OffsetExpr::make_const(4)) {
+            has_pop_off = true;
+        }
+        if (c.kind == ConstraintKind::Offset && c.offset_expr == OffsetExpr::make_const(0x14)) {
+            has_lea_off = true;
+        }
+    }
+    check(has_push_off && has_push_store, "push emits Offset(-4) + Store(0, 4)");
+    check(has_pop_load && has_pop_off, "pop emits Load(0, 4) + Offset(+4)");
+    check(has_lea_off, "lea unconditionally emits Offset(+0x14)");
+}
+
+// 20. import-contracts.tsv stack_slots -> stack_arg_bytes (* 4) & locked IAT FnPtr pre-seed.
+void test_extract_import_contracts_preseed() {
+    const std::string tsv =
+        "# comment\n"
+        "slot_ea\tdll\timport_key\tlisting_name\tproto_conv\tproto_nargs\tvarargs\tstack_slots\tstatus\tprototype\n"
+        "0x0051D000\tADVAPI32.dll\tRegQueryValueExA\tRegQueryValueExA\t__stdcall\t6\t0\t6\tok\tproto\n"
+        "0x0051D004\tUSER32.dll\twsprintfA\twsprintfA\t__cdecl\t2\t1\t2\tok\tproto\n";
+    std::map<guest_ea, ImportContract> contracts;
+    std::string err;
+    check(parse_import_contracts_tsv(tsv, contracts, &err),
+          "parse_import_contracts_tsv succeeds");
+    check(contracts.size() == 2, "parsed 2 import contracts");
+
+    const AbiSummary reg_abi = contracts.at(0x0051D000u).to_abi_summary();
+    check(reg_abi.stack_arg_bytes == StackArgBytes::known(24) &&
+              reg_abi.ret_bytes == RetBytesLat::known(24) &&
+              reg_abi.cleanup == CleanupLat::Callee &&
+              reg_abi.locks.stack_arg_bytes && reg_abi.locks.ret_bytes &&
+              reg_abi.locks.cleanup,
+          "stdcall stack_slots=6 converted to 24 bytes and locked");
+
+    loader::PeImage empty_pe;
+    UnifiedProgram prog;
+    const std::size_t seeded = preseed_iat_imports(prog, empty_pe, contracts);
+    check(seeded == 2, "preseed_iat_imports seeded 2 slots");
+    const auto& slot = prog.initial_regions.at(RegionId::global_data()).fields.at(0x0051D000);
+    check(slot.locked && slot.val.has_fn() &&
+              slot.val.fn_targets.count(0x0051D000u) == 1 &&
+              slot.val.fn_abi.stack_arg_bytes == StackArgBytes::known(24),
+          "IAT slot pre-seeded as locked external FnPtr with 24 stack_arg_bytes");
+}
+
+// 21. Non-const width=1 Store overlapping an existing exact PtrSet/FnPtr slot
+//     sets has_partial_write and widens it to Top.
+void test_nonconst_partial_write_widens_slot() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+    const RegionId heap = RegionId::heap_or_param(100);
+    prog.ensure_region(heap);
+
+    const VarId base_ptr = prog.new_var(
+        "base", 0x1000, AbstractValue::make_ptr(heap, OffsetExpr::make_const(0)));
+    const VarId fn_v = prog.new_var(
+        "fn", 0x1000, AbstractValue::make_fn_ptr({0x00405000u}));
+    const VarId byte_v = prog.new_var(
+        "byte", 0x1000, AbstractValue::make_const(0xABu));
+
+    // Exact 4-byte FnPtr store at [heap + 0x10].
+    prog.add_store(0x1000, 0x1000, base_ptr, AccessOffset::make_const(0x10), fn_v, 4);
+    // Non-const width=1 store at StridedRange(0x11, 4, true, 0x19) overlapping [0x10, 0x14).
+    prog.add_store(0x1000, 0x1004, base_ptr,
+                   AccessOffset::make_strided_range(0x11, 4, true, 0x19), byte_v, 1);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "non-const partial write test converged");
+    const auto& slot = res.regions.at(heap).fields.at(0x10);
+    check(slot.has_partial_write && slot.val.is_top,
+          "non-const width=1 Store overlapping FnPtr slot sets has_partial_write and widens to Top");
+}
+
+// 22. Locked GlobalData slot does not emit mutable_global_slot even when
+//     covered by a Congruent mod(0, 4) global write.
+void test_locked_global_skips_mutable_diag() {
+    FakeOracle oracle;
+    oracle.data_lo = 0x00500000u;
+    oracle.data_hi = 0x00501000u;
+
+    UnifiedProgram prog;
+    prog.lock_global_slot(0x00500100,
+                          AbstractValue::make_fn_ptr({0x00500100u}),
+                          4, "override");
+
+    const VarId gbase_cong = prog.new_var(
+        "gbase_cong", 0x1000,
+        AbstractValue::make_ptr(RegionId::global_data(),
+                                OffsetExpr::make_congruent(0, 4)));
+    const VarId wval = prog.new_var("wval", 0x1000, AbstractValue::make_scalar());
+    prog.add_store(0x1000, 0x1000, gbase_cong, AccessOffset::make_const(0), wval, 4);
+
+    const VarId gbase_slot = prog.new_var(
+        "gbase_slot", 0x1000,
+        AbstractValue::make_ptr(RegionId::global_data(),
+                                OffsetExpr::make_const(0x00500100)));
+    const VarId ld = prog.new_var("ld", 0x1000);
+    prog.add_load(0x1000, 0x1004, ld, gbase_slot, AccessOffset::make_const(0), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "locked global diag test converged");
+    bool found_mutable = false;
+    for (const auto& d : res.diagnostics) {
+        if (d.code == DiagnosticCode::MutableGlobalSlot) {
+            found_mutable = true;
+        }
+    }
+    check(!found_mutable,
+          "locked GlobalData slot does not emit mutable_global_slot under mod(0,4) write");
+}
+
+// 23. Phase 1 synthetic function body AbiSummary extraction.
+void test_extract_initial_abi_summary() {
+    // 53           = push ebx
+    // 31 C0        = xor eax, eax
+    // 89 C8        = mov eax, ecx
+    // 8B 54 24 08  = mov edx, [esp+8]
+    // 5B           = pop ebx
+    // C2 08 00     = ret 8
+    const std::vector<u8> code = {
+        0x53,
+        0x31, 0xC0,
+        0x89, 0xC8,
+        0x8B, 0x54, 0x24, 0x08,
+        0x5B,
+        0xC2, 0x08, 0x00,
+    };
+    UnifiedProgram prog;
+    extract_function_from_bytes(prog, 0x00402000u, code, 0x00402000u);
+
+    const AbiSummary& abi = prog.functions.at(0x00402000u).initial_abi;
+    check(emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Ecx),
+          "initial_abi reg_arg_mask includes Ecx");
+    check(!emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Ebx),
+          "initial_abi reg_arg_mask excludes callee-saved push/pop Ebx");
+    check(!emit::has_reg_arg(abi.reg_arg_mask, emit::RegArgMask::Eax),
+          "initial_abi reg_arg_mask excludes self-zeroed Eax");
+    check(abi.stack_arg_bytes.kind == StackArgKind::Known &&
+              abi.stack_arg_bytes.bytes >= 4,
+          "initial_abi stack_arg_bytes >= 4 for [esp+8] after push ebx");
+    check(abi.ret_bytes == RetBytesLat::known(8),
+          "initial_abi ret_bytes == 8");
+    check(abi.cleanup == CleanupLat::Callee,
+          "initial_abi cleanup == Callee");
+    check(abi.noreturn == NoReturnLat::Returns,
+          "initial_abi noreturn == Returns");
+    check(abi.return_kind == ReturnKindLat::U32,
+          "initial_abi return_kind == U32");
+}
+
+}  // namespace
+
+int main() {
+    test_offset_and_access_lattice();
+    test_ptrset_multi_inheritance();
+    test_zero_pollution_demand_promotion();
+    test_partial_write_order_independence();
+    test_strided_writes_isolation();
+    test_global_top_store_and_unbounded_load();
+    test_pass2_retraction();
+    test_call_gating_and_tailcall_propagation();
+    test_offset_dual_congruent_and_fn_arith();
+    test_locked_priority();
+    test_synthetic_vm_dispatch_table();
+    test_remaining_diagnostics();
+    test_tsv_exports_and_determinism();
+
+    test_extract_seh_exemption();
+    test_extract_rep_stosd_bounded();
+    test_extract_rep_movsd_vs_sse2();
+    test_extract_switch_table_in_cfg();
+    test_extract_range_guards();
+    test_extract_push_pop_and_lea();
+    test_extract_import_contracts_preseed();
+
+    test_nonconst_partial_write_widens_slot();
+    test_locked_global_skips_mutable_diag();
+    test_extract_initial_abi_summary();
+
+    if (g_failures > 0) {
+        std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    std::printf("unified_dataflow_guard: all checks passed\n");
+    return 0;
+}

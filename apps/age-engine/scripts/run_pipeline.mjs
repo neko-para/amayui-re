@@ -34,38 +34,19 @@ function filesEqual(a, b) {
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
-const dataflowOverrides = path.join(ENGINE_DIR, 'abi', 'dataflow-overrides.tsv');
 const pePath = path.resolve(ENGINE_DIR, '..', '..', 'corpus', 'assets', 'age', 'AGE.EXE__dumped.sectfix.EXE');
-const entriesPath = path.join(ENGINE_DIR, 'abi', 'entries-v2.tsv');
-const rangesPath = path.join(ENGINE_DIR, 'abi', 'group-ranges.tsv');
+const abiDir = path.join(ENGINE_DIR, 'abi');
 
-let prevDerived = '-';
-let finalDir = OUT_DIR;
-
-for (let round = 1; round <= MAX_ROUNDS; round++) {
-  const roundDir = path.join(OUT_DIR, `round_${round}`);
-  fs.mkdirSync(roundDir, { recursive: true });
-  console.log(`[pipeline] Layer 2: round ${round}/${MAX_ROUNDS}`);
-  run(exe('age_engine_dataflow_run'), [
-    roundDir,
-    '-',
-    fs.existsSync(dataflowOverrides) ? dataflowOverrides : '-',
-    prevDerived,
-    fs.existsSync(pePath) ? pePath : '-',
-    fs.existsSync(entriesPath) ? entriesPath : '-',
-    fs.existsSync(rangesPath) ? rangesPath : '-',
-  ]);
-  const curDerived = path.join(roundDir, 'derived_facts.auto.tsv');
-  finalDir = roundDir;
-  if (prevDerived !== '-' && filesEqual(prevDerived, curDerived)) {
-    console.log(`[pipeline] Converged on round ${round} (derived_facts unchanged)`);
-    break;
-  }
-  prevDerived = curDerived;
-}
+console.log('[pipeline] Layer 2: unified constraint dataflow');
+run(exe('age_engine_unified_dataflow_run'), [
+  '--pe', pePath,
+  '--abi-dir', abiDir,
+  '--out-dir', OUT_DIR,
+]);
 
 console.log('[pipeline] Final artifacts (ready for Layer 3 / Layer 4):');
-console.log(`  dataflow_targets:  ${path.join(finalDir, 'dataflow_targets.auto.tsv')}`);
-console.log(`  derived_facts:     ${path.join(finalDir, 'derived_facts.auto.tsv')}`);
-console.log(`  types:             ${path.join(finalDir, 'types.auto.tsv')}`);
-console.log(`  dataflow_warnings: ${path.join(finalDir, 'dataflow_warnings.auto.tsv')}`);
+console.log(`  regions:     ${path.join(OUT_DIR, 'regions.tsv')}`);
+console.log(`  fields:      ${path.join(OUT_DIR, 'fields.tsv')}`);
+console.log(`  fn_ptrs:     ${path.join(OUT_DIR, 'fn_ptrs.tsv')}`);
+console.log(`  abi_summary: ${path.join(OUT_DIR, 'abi_summary.tsv')}`);
+console.log(`  diagnostics: ${path.join(OUT_DIR, 'diagnostics.tsv')}`);

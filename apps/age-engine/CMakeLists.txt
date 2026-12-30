@@ -346,48 +346,32 @@ set_target_properties(age_engine_codegen_ir_data_guard PROPERTIES
 add_test(NAME age-engine-codegen-ir-data
          COMMAND $<TARGET_FILE:age_engine_codegen_ir_data_guard>)
 
-# Layer 2: Indirect dataflow library and CLI driver.
+# Layer 2: Unified constraint dataflow library, guard, and CLI driver.
 add_library(age_engine_dataflow STATIC
-    src/dataflow/fn_dataflow.cpp
-    src/dataflow/indirect_dataflow.cpp
-    src/dataflow/type_lattice.cpp
+    src/dataflow/unified_constraint.cpp
+    src/dataflow/unified_domain.cpp
+    src/dataflow/unified_export.cpp
+    src/dataflow/unified_extract.cpp
+    src/dataflow/unified_solver.cpp
 )
 target_include_directories(age_engine_dataflow PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_dataflow PUBLIC age_engine_emit)
 
-add_executable(age_engine_dataflow_run
-    tests/dataflow_run_main.cpp
+add_executable(age_engine_unified_dataflow_guard
+    tests/unified_dataflow_guard.cpp
 )
-target_link_libraries(age_engine_dataflow_run PRIVATE age_engine_dataflow)
-set_target_properties(age_engine_dataflow_run PROPERTIES
+target_link_libraries(age_engine_unified_dataflow_guard PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_unified_dataflow_guard PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+add_test(NAME age-engine-unified-dataflow
+         COMMAND $<TARGET_FILE:age_engine_unified_dataflow_guard>)
 
-add_executable(age_engine_dataflow_lattice_guard
-    tests/dataflow_lattice_guard.cpp
+add_executable(age_engine_unified_dataflow_run
+    tests/unified_dataflow_main.cpp
 )
-target_link_libraries(age_engine_dataflow_lattice_guard PRIVATE age_engine_dataflow)
-set_target_properties(age_engine_dataflow_lattice_guard PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-add_test(NAME age-engine-dataflow-lattice
-         COMMAND $<TARGET_FILE:age_engine_dataflow_lattice_guard>)
-
-add_executable(age_engine_dataflow_cfg_guard
-    tests/dataflow_cfg_guard.cpp
-)
-target_link_libraries(age_engine_dataflow_cfg_guard PRIVATE age_engine_dataflow)
-set_target_properties(age_engine_dataflow_cfg_guard PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-add_test(NAME age-engine-dataflow-cfg
-         COMMAND $<TARGET_FILE:age_engine_dataflow_cfg_guard>)
-
-add_executable(age_engine_dataflow_probe
-    tests/dataflow_probe_main.cpp
-)
-target_link_libraries(age_engine_dataflow_probe PRIVATE age_engine_dataflow)
-set_target_properties(age_engine_dataflow_probe PROPERTIES
+target_link_libraries(age_engine_unified_dataflow_run PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_unified_dataflow_run PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
