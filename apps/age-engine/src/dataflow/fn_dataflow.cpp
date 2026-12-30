@@ -461,6 +461,17 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             record_field(result, state[base].target_type,
                                          state[base].offset + d, state[src_reg],
                                          insn.ea, func_ea);
+                        } else if ((state[src_reg].kind == TypeKind::FnPtr ||
+                                    state[src_reg].kind == TypeKind::Ptr) &&
+                                   base != static_cast<u8>(Gpr32::Esp) &&
+                                   base != static_cast<u8>(Gpr32::Ebp) &&
+                                   (state[base].kind == TypeKind::Unknown ||
+                                    state[base].kind == TypeKind::Bottom)) {
+                            const TypeId rec_id =
+                                alloc_record_id(next_record_id);
+                            state[base] = Type::make_ptr(rec_id, 0);
+                            record_field(result, rec_id, d, state[src_reg],
+                                         insn.ea, func_ea);
                         }
                     }
                 } else if (is_mem(dst) && is_imm(src, &imm)) {
@@ -508,6 +519,17 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         if (state[base].kind == TypeKind::Ptr) {
                             record_field(result, state[base].target_type,
                                          state[base].offset + d, val_t, insn.ea,
+                                         func_ea);
+                        } else if ((val_t.kind == TypeKind::FnPtr ||
+                                    val_t.kind == TypeKind::Ptr) &&
+                                   base != static_cast<u8>(Gpr32::Esp) &&
+                                   base != static_cast<u8>(Gpr32::Ebp) &&
+                                   (state[base].kind == TypeKind::Unknown ||
+                                    state[base].kind == TypeKind::Bottom)) {
+                            const TypeId rec_id =
+                                alloc_record_id(next_record_id);
+                            state[base] = Type::make_ptr(rec_id, 0);
+                            record_field(result, rec_id, d, val_t, insn.ea,
                                          func_ea);
                         }
                     }
@@ -820,6 +842,24 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             st_it->second[base] = req[base];
                         }
                         req[dst_reg] = Type::make_bottom();
+                    }
+                } else if (is_mem(dst)) {
+                    const MemOperand& m = dst.mem;
+                    if (!is_indexed_mem(m) && !is_stack_slot(m) && m.has_base &&
+                        m.base.cls == RegClass::Gpr32 &&
+                        m.base.index < kRegCount &&
+                        m.base.index != static_cast<u8>(Gpr32::Esp) &&
+                        m.base.index != static_cast<u8>(Gpr32::Ebp)) {
+                        const u8 base = m.base.index;
+                        auto st_it = result.insn_states.find(insn.ea);
+                        if (st_it != result.insn_states.end() &&
+                            st_it->second[base].kind == TypeKind::Ptr &&
+                            req[base].kind != TypeKind::Ptr) {
+                            req[base] = join_types(req[base],
+                                                   st_it->second[base],
+                                                   &result.warnings, insn.ea,
+                                                   func_ea);
+                        }
                     }
                 }
             } else if (insn.op == Op::Lea && n >= 2) {
