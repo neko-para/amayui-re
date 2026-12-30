@@ -346,9 +346,11 @@ set_target_properties(age_engine_codegen_ir_data_guard PROPERTIES
 add_test(NAME age-engine-codegen-ir-data
          COMMAND $<TARGET_FILE:age_engine_codegen_ir_data_guard>)
 
-# Layer 2: Indirect dataflow library and CLI driver (no-op stub).
+# Layer 2: Indirect dataflow library and CLI driver.
 add_library(age_engine_dataflow STATIC
+    src/dataflow/fn_dataflow.cpp
     src/dataflow/indirect_dataflow.cpp
+    src/dataflow/type_lattice.cpp
 )
 target_include_directories(age_engine_dataflow PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_dataflow PUBLIC age_engine_emit)
@@ -358,6 +360,34 @@ add_executable(age_engine_dataflow_run
 )
 target_link_libraries(age_engine_dataflow_run PRIVATE age_engine_dataflow)
 set_target_properties(age_engine_dataflow_run PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_dataflow_lattice_guard
+    tests/dataflow_lattice_guard.cpp
+)
+target_link_libraries(age_engine_dataflow_lattice_guard PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_dataflow_lattice_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME age-engine-dataflow-lattice
+         COMMAND $<TARGET_FILE:age_engine_dataflow_lattice_guard>)
+
+add_executable(age_engine_dataflow_cfg_guard
+    tests/dataflow_cfg_guard.cpp
+)
+target_link_libraries(age_engine_dataflow_cfg_guard PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_dataflow_cfg_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME age-engine-dataflow-cfg
+         COMMAND $<TARGET_FILE:age_engine_dataflow_cfg_guard>)
+
+add_executable(age_engine_dataflow_probe
+    tests/dataflow_probe_main.cpp
+)
+target_link_libraries(age_engine_dataflow_probe PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_dataflow_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 

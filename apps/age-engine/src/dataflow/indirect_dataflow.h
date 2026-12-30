@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "dataflow/type_lattice.h"
 #include "emit/codegen_ir_data.h"
 
 namespace age::engine::dataflow {
@@ -31,5 +32,14 @@ struct DataflowResult {
 
 // Runs one Layer 2 dataflow pass (currently a 0-derivation stub).
 DataflowResult run_dataflow_pass(const DataflowOptions& opts);
+
+// Deterministic TSV serializer for dataflow_warnings.auto.tsv.
+// Columns: code\tfunc_ea\tinsn_ea\tdetail
+std::string serialize_dataflow_warnings_tsv(
+    const std::vector<DataflowWarning>& warnings);
+
+// Deterministic TSV serializer for types.auto.tsv.
+// Columns: type_id\toffset\tend_offset\tkind\ttarget
+std::string serialize_types_tsv(const std::vector<Type>& records);
 
 }  // namespace age::engine::dataflow
