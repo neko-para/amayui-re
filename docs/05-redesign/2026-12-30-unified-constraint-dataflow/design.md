@@ -13,6 +13,11 @@
 >   2. **§1.4 记法补全与修正**：为 `Offset(dst, base, off)` 显式标注 `off: OffsetExpr`；将 `push`/`pop` 记法修正为 `Store(esp', Const(0), x, 4)` 与 `Load(x, esp, Const(0), 4)`。
 >   3. **§2.3 `Offset` 细化**：明确 `lea [r1 + r2 + disp]`（`scale == 1`）单常量 `ConstVal({c})` 偏移 `Const(disp + c)`、双 `PtrSet` 降级 `Top`；反向 `UsedAsPtr` 同步支持 `Congruent` 偏移。
 >   4. **§3.2 / §3.3 精确化**：明确 `Store(Top, ...)` 不向 `written_global_slots` 注入 `Any`（由 `ptrset_overflow` / `fn_ptr_arithmetic` 显式兜底）；修正 `stack_arg_bytes` 字节粒度格高上界为 `MAX_STACK_ARG_BYTES + 2`（4 字节对齐时为 `MAX_STACK_ARG_BYTES / 4 + 2`）。
+> - `v2.1 → v2.2 (2026-12-30)`：
+>   1. **callee-saved 排除补全（§1.3(c)）**：除 `push/pop` 成对保存外，同步排除栈槽保存/恢复（`mov [ebp-x], r` / `mov r, [ebp-x]`）及 EH 序言/尾声帧保护，防止非标准序言中的 `ebx`/`esi`/`edi` 被误判为寄存器参数。
+>   2. **全 6 GPR 实参绑定与普通调用透传提升（§1.4 / §2.4 / §3.3）**：明确 `Call.arg_map` 绑定全部 6 个 GPR（`eax/ecx/edx/ebx/esi/edi`）；说明寄存器门控严格由 callee 驱动的理由；将 callee → caller 寄存器实参提升泛化至普通调用（`is_tail == false`）的入口寄存器透传路径，并确认其仅做单调 `|=`、保持终止性与合流性。
+>   3. **预置 `abi/host-overrides.tsv`（§3.1 / §4）**：与 IAT 契约同步预置为 `locked` ABI 事实（如 `__security_check_cookie`），阻断冷异常/中止路径（如 `__report_gsfailure` 将 6 寄存器转存进 `CONTEXT`）向调用方污染 `reg_arg_mask = 0x3F`。
+>   4. **收紧 `missing_promoted_reg_arg` 触发条件（§5.2）**：合法入口透传直接提升 `caller.abi.reg_arg_mask` 而不告警；仅当调用点处所需寄存器已被前置无关调用破坏/未定义，或与 `caller`/`callee` 上的 `locked` 签名冲突时发出。
 
 > **设计原则**：零特判（Zero Special-Case）、零模式匹配（Zero Pattern Matching）、机制与标注彻底分离。
 > 不识别「vtable」「COM」「构造函数」「VM 派发表」，也不为任何特定 EA 编写规则。
@@ -152,8 +157,10 @@ Demand ::=
 ```text
 AbiSummary ::= {
   reg_arg_mask:    uint32,                                // 读前未写寄存器位图（EAX/ECX/EDX/EBX/ESI/EDI）；
-                                                          // 显式排除 callee-saved push/pop 现场保护对（ebx/esi/edi）
-                                                          // 及零读自清惯用法（xor r, r / sub r, r）
+                                                          // 显式排除 callee-saved 现场保护——包括 push/pop 配对、
+                                                          // 栈槽保存/恢复（mov [ebp-x], r / mov r, [ebp-x]）
+                                                          // 及 EH 序言/尾声帧保护（ebx/esi/edi）——
+                                                          // 以及零读自清惯用法（xor r, r / sub r, r）
   stack_arg_bytes: Unset | Known(n >= 0) | Unknown,       // 入口栈参最大字节跨度（单调取 max，上限 MAX_STACK_ARG_BYTES，超限退化为 Unknown）
   ret_bytes:       Unset | Known(n >= 0) | Conflict,      // ret imm16 清栈字节数（两步有限格）
   cleanup:         Unset | Caller | Callee | Conflict,    // 区分 cdecl（ret 0 且带栈参）与 stdcall/thiscall（ret imm16 > 0）
@@ -171,7 +178,7 @@ AbiSummary ::= {
 | `Load` | `Load(dst, base, off, width)` | 任意内存读 `mov dst, [base + idx*s + disp]`（`width ∈ {1, 2, 4, 8}`，`off: AccessOffset`）；`pop`；`rep movsd` 读侧 |
 | `Store` | `Store(base, off, src, width)` | 任意内存写 `mov [base + idx*s + disp], src`（`width ∈ {1, 2, 4, 8}`，`off: AccessOffset`）；`push`；`rep stosd` / `rep movsd` 写侧 |
 | `Offset` | `Offset(dst, base, off)` | **无条件**产生于所有 `lea dst, [base + idx*s + disp]` 与 `add/sub reg, imm`（`off: OffsetExpr`，解耦 Phase 1 与类型先验），含 `scale == 1` 时双寄存器对称基址 |
-| `Call` | `Call(site, target, arg_map, ret_val, is_tail)` | 仅跨过程 `call rel32` / 间接 `call r/m` / 跨过程尾调用 `jmp`（函数内 switch 跳转由 `SwitchTableFact` 留在 CFG 内，不生成 `Call`） |
+| `Call` | `Call(site, target, arg_map, ret_val, is_tail)` | 仅跨过程 `call rel32` / 间接 `call r/m` / 跨过程尾调用 `jmp`（`arg_map` 绑定调用点处**全部 6 个 GPR**：`eax`/`ecx`/`edx`/`ebx`/`esi`/`edi` 的当前 SSA 变量及栈槽实参；函数内 switch 跳转由 `SwitchTableFact` 留在 CFG 内，不生成 `Call`） |
 | `Arith` | `Arith(dst, lhs, rhs, op)` | 除 `Offset` 外的算术、位运算、移位、`imul`/`idiv` |
 
 **闭性声明**：不存在第 7 种约束。所有 x86 指令要么翻译为上述 6 种之一，要么不影响数据流（如 `nop`、纯标志位比较）。
@@ -239,11 +246,12 @@ AbiSummary ::= {
 1. **反向目标确立**：`dem(target) ⊔= UsedAsFnPtr(site_abi_req)`。该需求沿 `Flow`、`Load` 反向传播至写入点的 `ConstVal`，将合法代码入口机械提升为 `FnPtr`。
 2. **正向实参传播（caller → callee，有向 `Flow`）**：
    - 栈参数按 `arg_map` 中的偏移有向流入各候选 `target` 的入口栈槽。
-   - **寄存器参数门控**：对 `ecx`（及 `edx`/`eax` 等寄存器实参），**仅当候选函数满足 `(target.abi.reg_arg_mask & REG_BIT) != 0` 时**才建立有向 `Flow(callee_entry_reg, caller_reg)`。结合 `PtrSet` 与有向 `Flow`，`__cdecl`/`__stdcall` 回调不会误吸 `ecx`，不同调用方的 `Region` 也不会交叉合并。
+   - **寄存器参数门控（严格由 callee 驱动）**：`arg_map` 虽记录全部 6 个 GPR（`eax/ecx/edx/ebx/esi/edi`）的调用点 SSA 变量，但**仅当候选函数满足 `(target.abi.reg_arg_mask & REG_BIT) != 0` 时**才建立有向 `Flow(callee_entry_reg, arg_map[reg])`。门控必须严格由 callee 而非 caller 驱动（“caller 写了 `r` ⇏ callee 需要 `r`”，因为 `eax`/`ecx`/`edx` 常作 caller-saved 临时寄存器，例如 `mov eax, [esi+4]; push eax; call cdecl_fn`）。结合 `PtrSet` 与有向 `Flow`，`__cdecl`/`__stdcall` 回调不会误吸 `ecx`，不同调用方的 `Region` 也不会交叉合并。
    - 返回值按 `Flow(ret_val, callee_ret)` 有向回传调用方；若调用方在返回后读取 `eax`/`edx`/`st0`，反向记录调用方消费证据以协助确定 `return_kind`。
-3. **调用点 ABI 汇聚与尾调用提升**：
+3. **调用点 ABI 汇聚、普通调用透传提升与尾调用提升**：
    - 同一间接 `Call(site)` 的所有候选 `target` 共享调用点 ABI 视图：合并 `AbiSummary`（`reg_arg_mask |=`，其余字段按 §1.3(c) 有限格 `join`）。若 `ret_bytes` / `cleanup` / `return_kind` / `noreturn` 进入 `Conflict`，在后置遍发出 `abi_conflict`。
-   - **尾调用（`is_tail == true`）**：将被调候选的 `reg_arg_mask`、`ret_bytes`、`stack_arg_bytes`、`cleanup`、`return_kind` 与 `noreturn` **全量反向并入**当前调用函数的 `AbiSummary`。沿尾调用链 `A -> B -> C` 自动单调传递。
+   - **普通调用透传提升（`is_tail == false`）**：当任意候选满足 `(callee.abi.reg_arg_mask & r) != 0`，且调用点 `arg_map[r]` 存在从 `caller` 入口寄存器 `entry_r` 直达该调用点的未改写路径（真实透传，且未被排除为 `caller` 自身的 callee-saved 现场保护）时，单调提升 `caller.abi.reg_arg_mask |= r`。
+   - **尾调用（`is_tail == true`）**：将被调候选的完整 `AbiSummary`（`reg_arg_mask`、`ret_bytes`、`stack_arg_bytes`、`cleanup`、`return_kind` 与 `noreturn`）**全量反向并入**当前调用函数的 `AbiSummary`。沿普通透传与尾调用链 `A -> B -> C` 自动单调传递。
 
 ### 2.5 `Arith(dst, lhs, rhs, op)`
 
@@ -259,7 +267,7 @@ AbiSummary ::= {
 
 1. **CFG 构建**：消费 `function_extent` 恢复的 `NormalBody` 区间（合并 `group-ranges.tsv` 中的 `RANGE`/`INSN` 块，如 EH 尾块，与 `entries-v2.tsv`）以及 `switch_facts.h` 提供的 `SwitchTableFact`，送入 `build_cfg`。所有已证实的 switch 间接跳转保留为函数内 CFG 边，不生成 `Call`。
 2. **最小 SSA 与栈帧跟踪**：在每个函数 CFG 上对 GPR32 与 `FuncStack(func_ea)`（基于 `esp`/`ebp` 差值跟踪）执行最小 SSA / 块入口变量降级，机械发射 6 种约束（其中 CFG `phi` 节点展开为多条有向 `Flow(phi_dst, incoming_i)`），并提取局部直接支配的索引范围守卫为 `AccessOffset`。
-3. **IAT 预置（Pre-seed）**：在任何 PE 字节注入之前，将 `PeImage::imports` 与 `abi/import-contracts.tsv` 预置到 `GlobalData` 对应的 IAT 槽位，作为 **`locked` 外部 `FnPtr` 事实**（携带完整 `AbiSummary`）。
+3. **IAT 与宿主覆写预置（Pre-seed）**：在任何 PE 字节注入之前，将 `PeImage::imports`、`abi/import-contracts.tsv` 预置到 `GlobalData` 对应的 IAT 槽位作为 **`locked` 外部 `FnPtr` 事实**（携带完整 `AbiSummary`）；同时将 `abi/host-overrides.tsv`（例如 `0x004E73EB` 处的 `__security_check_cookie`）预置为 **`locked` 函数 ABI 事实**，避免冷异常/中止路径（如 `__report_gsfailure` 将全部 6 个 GPR 转存进 `CONTEXT`）向调用方反向污染 `reg_arg_mask = 0x3F`。
 
 ### 3.2 分层两趟全局不可变公理（Stratified Immutable Global Data Axiom）
 
@@ -286,7 +294,7 @@ AbiSummary ::= {
 3. **`AbstractValue` 与槽位标记有界**：`ConstVal` 大小 `<= M_const`（超限退化为 `Scalar`）；`FnPtr.targets` 大小 `<= M_fn`（默认 2048，超限跃升为 `Top`）；`Union` 至多含 3 个独立分量（标量/常量、指针集、函数指针）；每个精确槽位的 `has_partial_write` 为单调布尔位（`false → true`，格高 1）。
 4. **`Demand` 有界**：`None < {UsedAsPtr, UsedAsFnPtr} < Both`（基础高度 2）与有限高的 `AbiSummary` 乘积。
 5. **`AbiSummary` 逐字段有界**：
-   - `reg_arg_mask`：32 位位图仅做 `|=`（至多 32 步）；
+   - `reg_arg_mask`：32 位位图仅做 `|=`（包括普通调用入口透传提升与尾调用反向提升，均仅对 `caller.abi.reg_arg_mask` 施加单调 `|=`，每函数至多 32 步翻转，保持内层不动点合流性）；
    - `stack_arg_bytes`：`Unset → Known(n)` 单调递增且封顶于 `MAX_STACK_ARG_BYTES → Unknown`（字节粒度格高上界为 `MAX_STACK_ARG_BYTES + 2`；若限定 4 字节对齐则为 `MAX_STACK_ARG_BYTES / 4 + 2`）；
    - `ret_bytes`、`cleanup`、`return_kind`、`noreturn`：均为「`Unset → 具体值 → Conflict`」高度 2 的有限格。
 6. **外层分层回退有界**：Pass 2 每次回退均严格缩小有限的「已注入 `.data` 槽位集」（并设安全轮次上限，触及则发出 `round_limit_reached`）。
@@ -299,7 +307,7 @@ AbiSummary ::= {
 
 ## 4. 人工标注与 `locked` 优先级（可选增强，而非分析前提）
 
-机械求解器不依赖人工标注即可运行并收敛。人工标注（来源：`abi/dataflow-overrides.tsv`）与 IAT 预置（`abi/import-contracts.tsv`）**仅**用于真正不可判定的边界（外部 DLL 回调、逃逸堆容器、或人工裁决的冲突消解）。
+机械求解器不依赖人工标注即可运行并收敛。人工标注（来源：`abi/dataflow-overrides.tsv`）与预置契约（`abi/import-contracts.tsv`、`abi/host-overrides.tsv`）**仅**用于真正不可判定的边界（外部 DLL 回调、运行时/异常冷路径拦截如 `__security_check_cookie`、逃逸堆容器、或人工裁决的冲突消解）。
 
 - **同构性铁律**：人工标注的内部表示与求解器原语完全同构（同为 `Flow` / `PtrSet` / `FnPtr` / `AbiSummary`），求解器核心代码中不许出现针对特定标注模式的特判分支。
 - **`locked` 优先级语义**：
@@ -333,7 +341,7 @@ AbiSummary ::= {
 | `indexed_access_unknown` | `Load` 的合成偏移为 `StridedRange`/`Congruent`/`Any` 且在目标区域无任何匹配槽位（或 `GlobalData` 无界索引读拒绝扫 PE） | 索引访问超出已观察到的字段/表范围 |
 | `abi_conflict` | 同一调用点候选或某函数自身（含与 `locked` 标注）在 `ret_bytes` / `cleanup` / `return_kind` / `noreturn` 上进入 `Conflict` | 调用约定冲突，需审计或标注裁决 |
 | `mutable_global_slot` | `GlobalData` 读命中 `written_global_slots` 且不在只读节（含 Pass 2 回退撤回的槽位） | 全局槽位可变，拒绝注入 PE 初值 |
-| `missing_promoted_reg_arg` | 尾调用链或间接调用提升后的 `callee.reg_arg_mask` 要求某寄存器，但调用点处该寄存器已被 clobber/无定义，或与下游 `locked` 签名不一致 | 寄存器实参链断裂或与锁定签名冲突 |
+| `missing_promoted_reg_arg` | `callee.abi.reg_arg_mask` 要求寄存器 `r`，但在调用点处 `r` 已被前置无关调用 clobber 或为未定义临时值，或提升结果与 `caller`/`callee` 上的 `locked` 签名冲突（注：合法的入口透传会直接提升 `caller.abi.reg_arg_mask`，**不**触发本告警） | 寄存器实参链断裂或与锁定签名冲突 |
 | `ptrset_overflow` | 某变量/槽位的 `PtrSet` 键数超过上限 `K` 并拓宽为 `Top` | 指向集合过宽，需检查多态汇聚点 |
 | `targets_overflow` | 某 `FnPtr.targets` 基数超过上限 `M_fn` 并拓宽为 `Top` | 间接调用候选过多，已保守退化 |
 | `round_limit_reached` | 外层 Pass 2 回退轮次或 worklist 安全上限触顶 | 求解未自然收敛，结果需人工复核 |
