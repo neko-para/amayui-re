@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -22,6 +23,7 @@ namespace age::engine::dataflow {
 inline constexpr std::size_t kMaxFnPtrTargets = 8;
 inline constexpr std::size_t kMaxUnionMembers = 8;
 inline constexpr std::size_t kMaxJoinDepth = 16;
+inline constexpr std::int32_t kOffsetAny = std::numeric_limits<std::int32_t>::min();
 
 using TypeId = u32;
 
@@ -131,6 +133,7 @@ enum class WarningKind : u8 {
     AbiConflict,
     UnionOverflow,
     RoundLimitReached,
+    StridedPtrLoop,
 };
 
 const char* warning_kind_name(WarningKind kind) noexcept;

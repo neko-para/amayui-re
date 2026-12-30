@@ -405,9 +405,22 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             const u8 base = m.base.index;
                             const std::int32_t d = mem_disp(m);
                             if (state[base].kind == TypeKind::Ptr) {
-                                const std::int32_t off = state[base].offset + d;
-                                state[dst_reg] = lookup_field(
-                                    result, state[base].target_type, off);
+                                if (state[base].offset == kOffsetAny) {
+                                    state[dst_reg] = Type::make_unknown();
+                                } else {
+                                    const std::int32_t off =
+                                        state[base].offset + d;
+                                    state[dst_reg] = lookup_field(
+                                        result, state[base].target_type, off);
+                                }
+                            } else if (base != static_cast<u8>(Gpr32::Esp) &&
+                                       base != static_cast<u8>(Gpr32::Ebp) &&
+                                       (state[base].kind == TypeKind::Unknown ||
+                                        state[base].kind == TypeKind::Bottom)) {
+                                const TypeId rec_id =
+                                    alloc_record_id(next_record_id);
+                                state[base] = Type::make_ptr(rec_id, 0);
+                                state[dst_reg] = Type::make_unknown();
                             } else {
                                 state[dst_reg] = Type::make_unknown();
                             }
@@ -458,12 +471,12 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         const u8 base = m.base.index;
                         const std::int32_t d = mem_disp(m);
                         if (state[base].kind == TypeKind::Ptr) {
-                            record_field(result, state[base].target_type,
-                                         state[base].offset + d, state[src_reg],
-                                         insn.ea, func_ea);
-                        } else if ((state[src_reg].kind == TypeKind::FnPtr ||
-                                    state[src_reg].kind == TypeKind::Ptr) &&
-                                   base != static_cast<u8>(Gpr32::Esp) &&
+                            if (state[base].offset != kOffsetAny) {
+                                record_field(result, state[base].target_type,
+                                             state[base].offset + d,
+                                             state[src_reg], insn.ea, func_ea);
+                            }
+                        } else if (base != static_cast<u8>(Gpr32::Esp) &&
                                    base != static_cast<u8>(Gpr32::Ebp) &&
                                    (state[base].kind == TypeKind::Unknown ||
                                     state[base].kind == TypeKind::Bottom)) {
@@ -517,12 +530,12 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         const u8 base = m.base.index;
                         const std::int32_t d = mem_disp(m);
                         if (state[base].kind == TypeKind::Ptr) {
-                            record_field(result, state[base].target_type,
-                                         state[base].offset + d, val_t, insn.ea,
-                                         func_ea);
-                        } else if ((val_t.kind == TypeKind::FnPtr ||
-                                    val_t.kind == TypeKind::Ptr) &&
-                                   base != static_cast<u8>(Gpr32::Esp) &&
+                            if (state[base].offset != kOffsetAny) {
+                                record_field(result, state[base].target_type,
+                                             state[base].offset + d, val_t,
+                                             insn.ea, func_ea);
+                            }
+                        } else if (base != static_cast<u8>(Gpr32::Esp) &&
                                    base != static_cast<u8>(Gpr32::Ebp) &&
                                    (state[base].kind == TypeKind::Unknown ||
                                     state[base].kind == TypeKind::Bottom)) {
@@ -565,9 +578,12 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         const u8 base = m.base.index;
                         const std::int32_t d = mem_disp(m);
                         if (state[base].kind == TypeKind::Ptr) {
-                            state[dst_reg] = Type::make_ptr(
-                                state[base].target_type,
-                                state[base].offset + d);
+                            const std::int32_t new_off =
+                                (state[base].offset == kOffsetAny)
+                                    ? kOffsetAny
+                                    : (state[base].offset + d);
+                            state[dst_reg] =
+                                Type::make_ptr(state[base].target_type, new_off);
                         } else {
                             state[dst_reg] = Type::make_unknown();
                         }
@@ -594,7 +610,20 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                             func_ea);
                     } else if (state[dst_reg].kind == TypeKind::Ptr &&
                                !state[dst_reg].locked) {
-                        state[dst_reg].offset += delta;
+                        if (state[dst_reg].offset == kOffsetAny) {
+                            DataflowWarning w{
+                                insn.ea,
+                                func_ea,
+                                WarningKind::StridedPtrLoop,
+                                std::string("op=") + op_name +
+                                    " on strided ptr(T" +
+                                    std::to_string(state[dst_reg].target_type) +
+                                    "+any)",
+                            };
+                            add_warning_unique(result.warnings, w);
+                        } else {
+                            state[dst_reg].offset += delta;
+                        }
                     }
                 } else if (is_gpr32(dst, &dst_reg) &&
                            codegen::detail::is_zeroing_idiom(insn, dst, src)) {
@@ -654,7 +683,8 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                     } else if (m.has_base && m.base.cls == RegClass::Gpr32 &&
                                m.base.index < kRegCount) {
                         base_reg = static_cast<std::int8_t>(m.base.index);
-                        if (state[m.base.index].kind == TypeKind::Ptr) {
+                        if (state[m.base.index].kind == TypeKind::Ptr &&
+                            state[m.base.index].offset != kOffsetAny) {
                             target_t = lookup_field(
                                 result, state[m.base.index].target_type,
                                 state[m.base.index].offset + disp);
@@ -874,10 +904,13 @@ FnDataflowResult analyze_function_dataflow(const FnDataflowInput& input) {
                         req[dst_reg].kind == TypeKind::Ptr) {
                         const u8 base = m.base.index;
                         const std::int32_t d = mem_disp(m);
+                        const std::int32_t base_off =
+                            (req[dst_reg].offset == kOffsetAny)
+                                ? kOffsetAny
+                                : (req[dst_reg].offset - d);
                         req[base] = join_types(
                             req[base],
-                            Type::make_ptr(req[dst_reg].target_type,
-                                           req[dst_reg].offset - d),
+                            Type::make_ptr(req[dst_reg].target_type, base_off),
                             &result.warnings, insn.ea, func_ea);
                         req[dst_reg] = Type::make_bottom();
                     }

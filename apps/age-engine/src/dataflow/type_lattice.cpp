@@ -106,6 +106,8 @@ const char* warning_kind_name(WarningKind kind) noexcept {
             return "union_overflow";
         case WarningKind::RoundLimitReached:
             return "round_limit_reached";
+        case WarningKind::StridedPtrLoop:
+            return "strided_ptr_loop";
     }
     return "unknown";
 }
@@ -275,8 +277,20 @@ Type join_types(const Type& a, const Type& b, JoinContext& ctx) {
     }
 
     if (a.kind == TypeKind::Ptr && b.kind == TypeKind::Ptr) {
-        if (a.target_type == b.target_type && a.offset == b.offset) {
-            return a;
+        if (a.target_type == b.target_type) {
+            if (a.offset == b.offset) {
+                return a;
+            }
+            if (ctx.warnings != nullptr) {
+                ctx.warnings->push_back(DataflowWarning{
+                    ctx.site_ea,
+                    ctx.func_ea,
+                    WarningKind::StridedPtrLoop,
+                    "widened ptr(T" + std::to_string(a.target_type) +
+                        ") offset to any",
+                });
+            }
+            return Type::make_ptr(a.target_type, kOffsetAny);
         }
         return make_bounded_union({a, b}, ctx);
     }
@@ -392,9 +406,14 @@ std::string format_type_summary(const Type& t) {
         }
         case TypeKind::Ptr: {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "ptr(T%u+%d)",
-                          static_cast<unsigned>(t.target_type),
-                          static_cast<int>(t.offset));
+            if (t.offset == kOffsetAny) {
+                std::snprintf(buf, sizeof(buf), "ptr(T%u+any)",
+                              static_cast<unsigned>(t.target_type));
+            } else {
+                std::snprintf(buf, sizeof(buf), "ptr(T%u+%d)",
+                              static_cast<unsigned>(t.target_type),
+                              static_cast<int>(t.offset));
+            }
             return buf;
         }
         case TypeKind::Record: {
