@@ -111,10 +111,10 @@ bool Lowerer::indirect_target_ok(const DecodedInsn& insn, std::string* expr,
             op.width_bits != 32) {
             return fail("indirect register target form");
         }
-        if (!is_value_gpr(op.reg.index)) {
+        if (!is_value_gpr_index(op.reg.index)) {
             return fail("indirect target register is a frame register");
         }
-        *expr = reg_name(op.reg.index);
+        *expr = detail::value_gpr32_name(op.reg.index);
         return true;
     }
     if (insn.branch == BranchKind::IndirectMem) {
@@ -200,7 +200,7 @@ TargetState Lowerer::apply_target_transfer(TargetState state,
         const Operand& dst = insn.operands[0];
         const Operand& src = insn.operands[1];
         if (dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
-            dst.width_bits == 32 && is_value_gpr(dst.reg.index)) {
+            dst.width_bits == 32 && is_value_gpr_index(dst.reg.index)) {
             TargetValue result = target_unknown();
             if (src.kind == OperandKind::Imm && src.width_bits == 32) {
                 result = target_const(static_cast<u32>(src.imm));
@@ -233,7 +233,7 @@ TargetState Lowerer::apply_target_transfer(TargetState state,
         const Operand& dst = insn.operands[0];
         const Operand& src = insn.operands[1];
         if (dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
-            dst.width_bits == 32 && is_value_gpr(dst.reg.index) &&
+            dst.width_bits == 32 && is_value_gpr_index(dst.reg.index) &&
             src.kind == OperandKind::Mem) {
             const MemOperand& mem = src.mem;
             const bool absolute =
@@ -420,13 +420,13 @@ TargetResolutionInfo Lowerer::resolve_indirect_target_constant(
     if (abi_it != abis.end() && abi_it->ea == value) {
         info.resolution = TargetResolution::GroupFunction;
         info.resolved_ea = value;
-        info.token = "func " + hex_ea(value);
+        info.token = "func " + detail::format_ea_upper(value);
         return info;
     }
     if (target_in_code_range(value)) {
         info.resolution = TargetResolution::CodeOutsideGroups;
         info.resolved_ea = value;
-        info.token = "code " + hex_ea(value);
+        info.token = "code " + detail::format_ea_upper(value);
         return info;
     }
     info.detail = "target value not code";
@@ -719,7 +719,7 @@ std::string Lowerer::target_extra_ignored(std::size_t call_index,
             continue;
         }
         if (!out.empty()) out += ",";
-        out += reg_name(reg);
+        out += detail::value_gpr32_name(reg);
     }
     return out;
 }
@@ -1186,7 +1186,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
         (target_defined & gpr_bit(target_reg)) == 0) {
         ambiguous.push_back(
             {Reason::IndirectTargetAmbiguous,
-             "target register " + std::string(reg_name(target_reg)) +
+             "target register " + std::string(detail::value_gpr32_name(target_reg)) +
                  " inherited (no same-block write)"});
     }
     const bool block_head =
@@ -1265,7 +1265,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                            abs_target)) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
-             "signature conflict at target slot " + hex_ea(abs_target)});
+             "signature conflict at target slot " + detail::format_ea_upper(abs_target)});
     }
     const std::size_t arg_window = non_save_pending_count(pending);
     std::size_t effective_stack_args = arg_window;
@@ -1426,7 +1426,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                     {Reason::IndirectSignatureAmbiguous,
                                      "consecutive unresolved indirect calls: return "
                                      "value flows into next call (next @" +
-                                         hex_ea(next.ea) + ")"});
+                                         detail::format_ea_upper(next.ea) + ")"});
                             }
                             break;
                         }
@@ -1561,7 +1561,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
                                 {Reason::IndirectSignatureAmbiguous,
                                  "consecutive unresolved indirect calls: pending "
                                  "window exceeds local pushes (next @" +
-                                     hex_ea(next.ea) + ")"});
+                                     detail::format_ea_upper(next.ea) + ")"});
                         }
                         break;
                     }
@@ -1607,7 +1607,7 @@ CallSiteSignature Lowerer::infer_call_site_signature(
         if (w != 32) {
             unsupported.push_back(
                 {Reason::IndirectSignatureUnsupported,
-                 "pending push @" + hex_ea(pending_origin_ea(p)) + " width " +
+                 "pending push @" + detail::format_ea_upper(pending_origin_ea(p)) + " width " +
                      std::to_string(w) + " != 32"});
         }
     }
@@ -1758,7 +1758,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                 const u8 w = push_width(p);
                 if (w != 32) {
                     err = "selected stack arg push @" +
-                          hex_ea(pending_origin_ea(p)) + " width " +
+                          detail::format_ea_upper(pending_origin_ea(p)) + " width " +
                           std::to_string(w) + " != 32";
                     break;
                 }
@@ -1771,7 +1771,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                                      : Reason::IndirectTargetUnsupported;
             plan->detail = err;
             plan->note = ov->note.empty() ? err : ov->note + "; " + err;
-            result_.override_errors.push_back("override @" + hex_ea(insn.ea) +
+            result_.override_errors.push_back("override @" + detail::format_ea_upper(insn.ea) +
                                               ": " + err);
             IncompatibleCall rec;
             rec.site_ea = insn.ea;
@@ -1876,7 +1876,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         const auto add_target_slot = [&](std::string* text) {
             if (plan->has_abs_target || !target_info.has_slot) return;
             const std::string prefix =
-                "target_slot=" + hex_ea(target_info.slot_ea);
+                "target_slot=" + detail::format_ea_upper(target_info.slot_ea);
             if (text->empty()) {
                 *text = prefix;
             } else {
@@ -1963,7 +1963,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             const u8 w = push_width(p);
             if (w != 32) {
                 mismatch = true;
-                append("pending push @" + hex_ea(pending_origin_ea(p)) +
+                append("pending push @" + detail::format_ea_upper(pending_origin_ea(p)) +
                        " width " + std::to_string(w) + " != 32");
             }
         }
@@ -1977,10 +1977,10 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             }
             mismatch = true;
             if (target_is_reg && reg == target_reg) {
-                append("target requires " + std::string(reg_name(reg)) +
+                append("target requires " + std::string(detail::value_gpr32_name(reg)) +
                        " (target register)");
             } else {
-                append("target requires " + std::string(reg_name(reg)) +
+                append("target requires " + std::string(detail::value_gpr32_name(reg)) +
                        " (unavailable)");
             }
         }
@@ -2433,7 +2433,7 @@ bool Lowerer::indirect_tail_jump_shape(const DecodedInsn& insn,
         }
         if (mem.has_base &&
             (mem.base.cls != RegClass::Gpr32 ||
-             !is_value_gpr(mem.base.index))) {
+             !is_value_gpr_index(mem.base.index))) {
             return fail(
                 "indirect tail jump memory target base is not a value GPR");
         }
@@ -2447,7 +2447,7 @@ bool Lowerer::indirect_tail_jump_shape(const DecodedInsn& insn,
     }
     if (*has_abs) {
         // Keep the exact expression spelling used by the historical IAT path.
-        *expr = "rt::rd32(" + hex_u32(static_cast<u32>(*abs_ea)) + ")";
+        *expr = "rt::rd32(" + detail::format_u32_literal(static_cast<u32>(*abs_ea)) + ")";
     }
     return true;
 }
@@ -2746,7 +2746,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                 // full 32-bit definition precedes the jmp in this block. The
                 // jmp r32 target register is never an argument by itself.
                 const auto reg_available = [&](u8 reg) -> bool {
-                    if (!is_value_gpr(reg)) return false;
+                    if (!is_value_gpr_index(reg)) return false;
                     if (target_is_reg && reg == target_reg) return false;
                     if (caller_declares(reg)) return true;
                     return register_defined_in_block(i, reg);
@@ -2784,7 +2784,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                             const u8 w = pending_width(p);
                             if (w != 32) {
                                 finish_manual("pending push @" +
-                                              hex_ea(pending_origin_ea(p)) +
+                                              detail::format_ea_upper(pending_origin_ea(p)) +
                                               " width " +
                                               std::to_string(w) + " != 32");
                                 return false;
@@ -2830,7 +2830,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                     std::string err;
                     if (target_is_reg && override_selects(*ov, target_reg)) {
                         err = "override selects target register " +
-                              std::string(reg_name(target_reg)) +
+                              std::string(detail::value_gpr32_name(target_reg)) +
                               " as argument";
                     }
                     // A static Import site's slot holds the real imported
@@ -2870,7 +2870,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                             if (!reg_available(reg)) {
                                 err = std::string(
                                           "override selects unavailable register ") +
-                                      reg_name(reg);
+                                      detail::value_gpr32_name(reg);
                                 break;
                             }
                         }
@@ -2900,7 +2900,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                             ov->note.empty() ? err : ov->note + "; " + err;
                         tail_jump_plans_[i] = plan;
                         result_.override_errors.push_back(
-                            "override @" + hex_ea(insn.ea) + ": " + err);
+                            "override @" + detail::format_ea_upper(insn.ea) + ": " + err);
                     }
                     pending.clear();
                     lost = false;
@@ -2934,7 +2934,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                     if (contract == nullptr) {
                         finish_manual(
                             "import contract not provided for slot " +
-                            hex_ea(import_slot));
+                            detail::format_ea_upper(import_slot));
                     } else if (contract->is_cdecl_varargs) {
                         finish_manual("cdecl varargs tail jmp not supported");
                     } else {
@@ -3039,7 +3039,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                                 if (reg_available(reg)) continue;
                                 reg_err =
                                     std::string("target requires ") +
-                                    reg_name(reg) +
+                                    detail::value_gpr32_name(reg) +
                                     (target_is_reg && reg == target_reg
                                          ? " (target register)"
                                          : " (unavailable)");
@@ -3114,7 +3114,7 @@ void Lowerer::analyze_indirect_tail_jumps() {
                            target_info.detail.find("written") ==
                                std::string::npos) {
                     finish_manual("import contract not provided for slot " +
-                                  hex_ea(plan.slot));
+                                  detail::format_ea_upper(plan.slot));
                 } else if (!target_info.detail.empty()) {
                     finish_manual(
                         "target unresolved (" + target_info.detail +

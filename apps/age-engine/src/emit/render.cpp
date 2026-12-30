@@ -1,4 +1,5 @@
 #include "emit/emit.h"
+#include "analysis/emit_util.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -9,13 +10,6 @@
 namespace age::engine::codegen::emit {
 
 namespace {
-
-std::string hex8(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
 
 struct SignatureParam {
     std::string type;
@@ -102,7 +96,7 @@ std::string render_parameters(const abi::BodyAbiResolution* abi) {
 
 std::string render_signature(guest_ea ea, const abi::BodyAbiResolution* abi) {
     return std::string(return_type_name(abi)) + " guest_fn_" +
-           hex8(static_cast<u32>(ea)) + "(" + render_parameters(abi) + ")";
+           detail::format_ea_bare(static_cast<u32>(ea)) + "(" + render_parameters(abi) + ")";
 }
 
 std::string render_prototype(guest_ea ea,
@@ -374,7 +368,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     for (const ImportUse& use : unique) {
         const std::string name =
             use.shim_name.empty()
-                ? "shim_" + hex8(static_cast<u32>(use.slot_ea))
+                ? "shim_" + detail::format_ea_bare(static_cast<u32>(use.slot_ea))
                 : "shim_" + use.shim_name;
         if (use.is_cdecl_varargs) {
             // cdecl variadic shim (wsprintfA): fixed uint32_t prefix plus a

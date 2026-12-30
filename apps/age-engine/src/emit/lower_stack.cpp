@@ -399,12 +399,12 @@ bool Lowerer::frame_check(Reason* reason, std::string* detail) {
     }
     if (modified) {
         *reason = Reason::FrameModified;
-        *detail = "stack-base register write at " + hex_ea(modified_ea);
+        *detail = "stack-base register write at " + detail::format_ea_upper(modified_ea);
         return false;
     }
     if (read) {
         *reason = Reason::FrameRegisterRead;
-        *detail = "stack-base register read at " + hex_ea(read_ea);
+        *detail = "stack-base register read at " + detail::format_ea_upper(read_ea);
         return false;
     }
     return true;
@@ -416,7 +416,7 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     if (in_.index == nullptr) {
         info.kind = TargetKind::Unknown;
         info.reason = Reason::UnknownTarget;
-        info.detail = "no target index; call target " + hex_ea(target);
+        info.detail = "no target index; call target " + detail::format_ea_upper(target);
         return info;
     }
     const auto& imports = in_.index->imports;
@@ -439,7 +439,7 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     if (abi_it == abis.end() || abi_it->ea != target) {
         info.kind = TargetKind::Unknown;
         info.reason = Reason::UnknownTarget;
-        info.detail = "target " + hex_ea(target) + " is not in the group index";
+        info.detail = "target " + detail::format_ea_upper(target) + " is not in the group index";
         return info;
     }
     info.kind = TargetKind::Unsupported;
@@ -447,15 +447,15 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     info.label_only = abi_it->label_only;
     info.reason = Reason::CalleeAbiUnsupported;
     if (abi_it->label_only) {
-        info.detail = "target " + hex_ea(target) + " is a label-only group";
+        info.detail = "target " + detail::format_ea_upper(target) + " is a label-only group";
         return info;
     }
     if (abi_it->abi == nullptr) {
-        info.detail = "target " + hex_ea(target) + " has no ABI resolution";
+        info.detail = "target " + detail::format_ea_upper(target) + " has no ABI resolution";
         return info;
     }
     if (!abi_it->abi->generated) {
-        info.detail = "target " + hex_ea(target) + " has no generated ABI";
+        info.detail = "target " + detail::format_ea_upper(target) + " has no generated ABI";
         if (!abi_it->abi->unsupported_reason.empty()) {
             info.detail += ": " + abi_it->abi->unsupported_reason;
         }
@@ -463,7 +463,7 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     }
     for (const abi::BodyStackArg& arg : abi_it->abi->stack_params) {
         if (!stack_arg_width_supported(arg)) {
-            info.detail = "target " + hex_ea(target) +
+            info.detail = "target " + detail::format_ea_upper(target) +
                           " has a stack argument wider than 32 bits";
             return info;
         }
@@ -631,7 +631,7 @@ bool Lowerer::check_instruction(std::size_t index) {
     // manual spot (frame_modified) rather than a whole-function failure.
     if (is_unreachable_frame_reset(index)) {
         return fail(Reason::FrameModified,
-                    "stack-base register write at " + hex_ea(insn.ea));
+                    "stack-base register write at " + detail::format_ea_upper(insn.ea));
     }
     // Entry establisher-frame read of an unreachable ___CxxFrameHandler3
     // funclet: dead block ending in the structured trap, no EspRelative spot.

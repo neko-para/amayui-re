@@ -447,18 +447,18 @@ std::string Lowerer::read_address(const MemOperand& mem) const {
         text += part;
     };
     if (mem.has_base) {
-        const char* name = reg_name(mem.base.index);
+        const char* name = detail::value_gpr32_name(mem.base.index);
         append(name);
     }
     if (mem.has_index) {
         const u8 scale = mem.scale == 0 ? 1 : mem.scale;
-        append("(" + std::string(reg_name(mem.index.index)) + " * " +
-               hex_u32(scale) + ")");
+        append("(" + std::string(detail::value_gpr32_name(mem.index.index)) + " * " +
+               detail::format_u32_literal(scale) + ")");
     }
     if (mem.has_disp && mem.disp != 0) {
-        append(hex_u32(static_cast<u32>(mem.disp)));
+        append(detail::format_u32_literal(static_cast<u32>(mem.disp)));
     }
-    if (text.empty()) text = hex_u32(0);
+    if (text.empty()) text = detail::format_u32_literal(0);
     return text;
 }
 
@@ -483,13 +483,13 @@ ReadResult Lowerer::read_reg(const Reg& reg) const {
             return result;
         }
     }
-    if (!is_value_gpr(parent)) {
+    if (!is_value_gpr_index(parent)) {
         result.ok = false;
         result.reason = Reason::FrameRegisterRead;
         result.detail = "stack-base register read";
         return result;
     }
-    const std::string name = reg_name(parent);
+    const std::string name = detail::value_gpr32_name(parent);
     if (width == 32) {
         result.expr = name;
     } else if (width == 16) {
@@ -526,7 +526,7 @@ ReadResult Lowerer::read_operand(const Operand& operand,
                 std::string base = "rt::frame_base()";
                 if (esp_delta != 0) {
                     base = "(rt::frame_base() + " +
-                           hex_u32(static_cast<u32>(esp_delta)) + ")";
+                           detail::format_u32_literal(static_cast<u32>(esp_delta)) + ")";
                 }
                 if (rwidth == 16) {
                     base = "(" + base + " & 0x0000ffffu)";
@@ -538,7 +538,7 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         return read_reg(operand.reg);
     }
     if (operand.kind == OperandKind::Imm) {
-        result.expr = hex_u32(static_cast<u32>(operand.imm));
+        result.expr = detail::format_u32_literal(static_cast<u32>(operand.imm));
         return result;
     }
     if (operand.kind != OperandKind::Mem) {
@@ -621,7 +621,7 @@ ReadResult Lowerer::read_operand(const Operand& operand,
             return result;
         }
         result.expr = "rt::rd" + std::to_string(width) +
-                      "(rt::frame_base() + " + hex_u32(plan.frame_offset) + ")";
+                      "(rt::frame_base() + " + detail::format_u32_literal(plan.frame_offset) + ")";
         return result;
     }
     if (packed_args_active_) {
@@ -649,14 +649,14 @@ ReadResult Lowerer::read_operand(const Operand& operand,
             result.expr = "static_cast<std::uint32_t>(" + name + ")";
         } else if (shift == 0) {
             result.expr = "static_cast<std::uint32_t>(" + name + " & " +
-                          hex_u32(width_mask(width)) + ")";
+                          detail::format_u32_literal(width_mask(width)) + ")";
         } else if (width == 32 && shift == 32) {
             result.expr = "static_cast<std::uint32_t>(" + name + " >> " +
-                          hex_u32(shift) + ")";
+                          detail::format_u32_literal(shift) + ")";
         } else {
             result.expr = "static_cast<std::uint32_t>((" + name + " >> " +
-                          hex_u32(shift) + ") & " +
-                          hex_u32(width_mask(width)) + ")";
+                          detail::format_u32_literal(shift) + ") & " +
+                          detail::format_u32_literal(width_mask(width)) + ")";
         }
         return result;
     }
@@ -664,8 +664,8 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         result.expr = name;
     } else {
         result.expr = "((" + name + " >> " +
-                      hex_u32(static_cast<u32>(plan.byte_offset) * 8u) + ") & " +
-                      hex_u32(width_mask(width)) + ")";
+                      detail::format_u32_literal(static_cast<u32>(plan.byte_offset) * 8u) + ") & " +
+                      detail::format_u32_literal(width_mask(width)) + ")";
     }
     return result;
 }
@@ -681,12 +681,12 @@ bool Lowerer::assign_gpr(const Reg& reg, const std::string& value_expr,
         *fail_detail = "unsupported register write";
         return false;
     }
-    if (!is_value_gpr(parent)) {
+    if (!is_value_gpr_index(parent)) {
         *fail_reason = Reason::FrameModified;
         *fail_detail = "stack-base register write";
         return false;
     }
-    const std::string name = reg_name(parent);
+    const std::string name = detail::value_gpr32_name(parent);
     code += kIndent;
     if (width == 32) {
         code += name + " = " + value_expr + ";\n";
@@ -722,7 +722,7 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
     }
     const u32 mask = width_mask(width);
     const auto masked = [&](const std::string& expr) {
-        return width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+        return width == 32 ? expr : "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
     };
     if (plan.kind == MemPlan::Kind::PendingSlot) {
         if (width != 32 || plan.pending_slot_index >= pending_.size()) {
@@ -828,7 +828,7 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
                         ")";
             } else {
                 code += "(static_cast<std::uint64_t>(" + masked(value_expr) +
-                        ") << " + hex_u32(shift) + ")";
+                        ") << " + detail::format_u32_literal(shift) + ")";
             }
             code += ";\n";
             return true;
@@ -839,19 +839,19 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         }
         const u32 shift = static_cast<u32>(plan.byte_offset) * 8u;
         const u32 keep = ~(mask << shift);
-        code += name + " = (" + name + " & " + hex_u32(keep) + ") | ";
+        code += name + " = (" + name + " & " + detail::format_u32_literal(keep) + ") | ";
         if (shift == 0) {
-            code += "(" + value_expr + " & " + hex_u32(mask) + ")";
+            code += "(" + value_expr + " & " + detail::format_u32_literal(mask) + ")";
         } else {
-            code += "((" + value_expr + " & " + hex_u32(mask) + ") << " +
-                    hex_u32(shift) + ")";
+            code += "((" + value_expr + " & " + detail::format_u32_literal(mask) + ") << " +
+                    detail::format_u32_literal(shift) + ")";
         }
         code += ";\n";
         return true;
     }
     std::string address;
     if (plan.kind == MemPlan::Kind::FrameLocal) {
-        address = "rt::frame_base() + " + hex_u32(plan.frame_offset);
+        address = "rt::frame_base() + " + detail::format_u32_literal(plan.frame_offset);
     } else {
         address = read_address(dst.mem);
     }

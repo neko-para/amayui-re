@@ -5,7 +5,7 @@ namespace lower_detail {
 
 std::string Lowerer::header_comment(EmitStatus status) const {
     std::string text;
-    text += "// " + hex_ea(in_.entry_ea) + " " +
+    text += "// " + detail::format_ea_upper(in_.entry_ea) + " " +
             (in_.symbol.empty() ? std::string("-") : std::string(in_.symbol)) +
             " kind=" +
             (in_.kind.empty() ? std::string("-") : std::string(in_.kind)) +
@@ -170,7 +170,7 @@ EmitResult Lowerer::make_whole(Reason reason, std::string detail,
     text += "    // " + comment_safe("WHOLE_MANUAL: " +
                                     std::string(reason_name(reason))) +
             "\n";
-    text += "    // " + comment_safe("MANUAL @" + hex_ea(in_.entry_ea) +
+    text += "    // " + comment_safe("MANUAL @" + detail::format_ea_upper(in_.entry_ea) +
                                     " -: " + reason_name(reason)) +
             "\n";
     emit_manual_trap(text, in_.entry_ea, "whole_function", reason);
@@ -409,17 +409,17 @@ std::string Lowerer::promoted_local_read(const PromotedLocalSlot& slot,
     if (width == 64) {
         if (slot.bits == 64 && shift_bits == 0) return slot.name;
         return "(static_cast<std::uint64_t>(" + slot.name + ") >> " +
-               hex_u32(shift_bits) + ")";
+               detail::format_u32_literal(shift_bits) + ")";
     }
     if (slot.bits == 32 && width == 32 && shift_bits == 0) {
         return slot.name;
     }
     std::string expr = slot.name;
     if (shift_bits != 0) {
-        expr = "(" + expr + " >> " + hex_u32(shift_bits) + ")";
+        expr = "(" + expr + " >> " + detail::format_u32_literal(shift_bits) + ")";
     }
     return "(static_cast<std::uint32_t>(" + expr + ") & " +
-           hex_u32(width_mask(width)) + ")";
+           detail::format_u32_literal(width_mask(width)) + ")";
 }
 
 std::string Lowerer::promoted_local_write(const PromotedLocalSlot& slot,
@@ -438,7 +438,7 @@ std::string Lowerer::promoted_local_write(const PromotedLocalSlot& slot,
             rhs = "(" + value + " & " + hex_u64(mask) + ")";
         } else {
             rhs = "(static_cast<std::uint64_t>(" + value + " & " +
-                  hex_u64(mask) + ") << " + hex_u32(shift_bits) + ")";
+                  hex_u64(mask) + ") << " + detail::format_u32_literal(shift_bits) + ")";
         }
         return slot.name + " = (" + slot.name + " & " + hex_u64(keep) +
                ") | " + rhs;
@@ -455,12 +455,12 @@ std::string Lowerer::promoted_local_write(const PromotedLocalSlot& slot,
     const u32 keep = ~(mask << shift_bits);
     std::string rhs;
     if (shift_bits == 0) {
-        rhs = "(" + value + " & " + hex_u32(mask) + ")";
+        rhs = "(" + value + " & " + detail::format_u32_literal(mask) + ")";
     } else {
-        rhs = "((" + value + " & " + hex_u32(mask) + ") << " +
-              hex_u32(shift_bits) + ")";
+        rhs = "((" + value + " & " + detail::format_u32_literal(mask) + ") << " +
+              detail::format_u32_literal(shift_bits) + ")";
     }
-    return slot.name + " = (" + slot.name + " & " + hex_u32(keep) + ") | " +
+    return slot.name + " = (" + slot.name + " & " + detail::format_u32_literal(keep) + ") | " +
            rhs;
 }
 
@@ -1186,12 +1186,12 @@ std::string Lowerer::frame_indexed_offset_expr(u8 index_reg,
                                                std::int32_t disp, u32 scale,
                                                u8 width_bits) const {
     return "rt::frame_indexed_offset(" +
-           hex_u32(static_cast<u32>(frame_bytes_)) + ", " +
-           reg_name(index_reg) + ", " +
+           detail::format_u32_literal(static_cast<u32>(frame_bytes_)) + ", " +
+           detail::value_gpr32_name(index_reg) + ", " +
            "static_cast<std::int32_t>(" +
-           hex_u32(static_cast<u32>(disp)) + "), " +
-           hex_u32(scale) + ", " +
-           hex_u32(static_cast<u32>(width_bits / 8u)) + ")";
+           detail::format_u32_literal(static_cast<u32>(disp)) + "), " +
+           detail::format_u32_literal(scale) + ", " +
+           detail::format_u32_literal(static_cast<u32>(width_bits / 8u)) + ")";
 }
 
 std::size_t Lowerer::block_for_start(guest_ea ea) const {
@@ -1372,13 +1372,13 @@ bool Lowerer::decode_ranges() {
                 static_cast<std::size_t>(interval.end - ea),
                 in_.hull.size() - offset);
             if (available == 0) {
-                result_.detail = "decode window empty at " + hex_ea(ea);
+                result_.detail = "decode window empty at " + detail::format_ea_upper(ea);
                 return false;
             }
             const DecodeResult decoded = decode_instruction(
                 std::span<const u8>(in_.hull.data() + offset, available), ea);
             if (!decoded.ok() || decoded.insn->length == 0) {
-                result_.detail = "decode failed at " + hex_ea(ea);
+                result_.detail = "decode failed at " + detail::format_ea_upper(ea);
                 return false;
             }
             const u8 length = decoded.insn->length;
@@ -1440,7 +1440,7 @@ void Lowerer::analyze_switch_jumps() {
         if (mem.address_width_bits != 32 || mem.has_base ||
             !mem.has_index || mem.index.cls != RegClass::Gpr32 ||
             mem.index.index != fact.index_reg ||
-            !is_value_gpr(fact.index_reg) ||
+            !is_value_gpr_index(fact.index_reg) ||
             (mem.scale == 0 ? 1 : mem.scale) != 4 || !mem.has_disp ||
             mem.disp < 0 ||
             mem.disp > static_cast<std::int64_t>(0xFFFFFFFFull) ||
@@ -5354,7 +5354,7 @@ const EmitEhTarget* Lowerer::eh_target_for_site(std::size_t index) const {
 
 void Lowerer::emit_eh_unimplemented(std::string& code, guest_ea target_ea,
                                     std::string_view name) const {
-    code += kIndent + "rt::seh_unimplemented(" + hex_ea(target_ea) + ", " +
+    code += kIndent + "rt::seh_unimplemented(" + detail::format_ea_upper(target_ea) + ", " +
             cpp_string_literal(comment_safe(
                 name.empty() ? std::string("?") : std::string(name))) +
             ");\n";
@@ -5366,9 +5366,9 @@ void Lowerer::record_eh_forbidden(std::size_t site_index,
                                   std::string_view form) {
     const DecodedInsn& insn = insns_[site_index];
     result_.fatal_errors.push_back(
-        "eh_forbidden_reached source=" + hex_ea(in_.entry_ea) +
-        " site=" + hex_ea(insn.ea) +
-        " target=" + hex_ea(target.ea) + " class=" +
+        "eh_forbidden_reached source=" + detail::format_ea_upper(in_.entry_ea) +
+        " site=" + detail::format_ea_upper(insn.ea) +
+        " target=" + detail::format_ea_upper(target.ea) + " class=" +
         std::string(target.eh_class) + " form=" + std::string(form) +
         " forbidden EH target (not_generated)");
 }

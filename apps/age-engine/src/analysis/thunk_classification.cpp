@@ -9,6 +9,7 @@
 
 #include "analysis/decode.h"
 #include "analysis/ir.h"
+#include "core/text_util.h"
 
 namespace age::engine::analysis {
 namespace {
@@ -61,11 +62,6 @@ bool executable_raw_region(const loader::PeImage& image, guest_ea address,
     *offset = static_cast<std::size_t>(file_offset);
     *available = static_cast<std::size_t>(count);
     return true;
-}
-
-u32 read_le32(const u8* p) {
-    return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) |
-           (static_cast<u32>(p[2]) << 16) | (static_cast<u32>(p[3]) << 24);
 }
 
 }  // namespace
@@ -148,7 +144,7 @@ ThunkClassification classify_import_thunk(const loader::PeImage& image,
         return result;
     }
 
-    const u32 disp = read_le32(raw.data() + 2);
+    const u32 disp = util::read_u32_le(raw.data() + 2);
     // The decoder's displacement must agree with the raw disp32 bytes.
     const u32 decoded_disp = static_cast<u32>(mem.disp);
     if (decoded_disp != disp) {

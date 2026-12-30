@@ -15,16 +15,11 @@
 #include <vector>
 
 #include "analysis/decode.h"
+#include "analysis/emit_util.h"
 #include "analysis/result.h"
 
 namespace age::engine::codegen {
 namespace {
-
-std::string format_ea(guest_ea ea) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08x", static_cast<unsigned>(ea));
-    return buffer;
-}
 
 Diagnostic make_diagnostic(std::string phase, std::string code,
                            std::string form, std::string reason,
@@ -104,28 +99,28 @@ bool validate_normal_ranges(std::span<const u8> code, guest_ea function_ea,
         if (range.begin >= range.end) {
             return reject("normal range " + std::to_string(i) +
                           " is empty or reversed [" +
-                          format_ea(range.begin) + ", " +
-                          format_ea(range.end) + ")");
+                          detail::format_ea(range.begin) + ", " +
+                          detail::format_ea(range.end) + ")");
         }
         if (i == 0) {
             if (range.begin != function_ea) {
                 return reject("first normal range begins at " +
-                              format_ea(range.begin) +
+                              detail::format_ea(range.begin) +
                               " but the function hull begins at " +
-                              format_ea(function_ea));
+                              detail::format_ea(function_ea));
             }
         } else if (range.begin < previous_end) {
             return reject("normal ranges are not sorted and disjoint: range " +
                           std::to_string(i) + " begins at " +
-                          format_ea(range.begin) +
+                          detail::format_ea(range.begin) +
                           " before the previous end " +
-                          format_ea(previous_end));
+                          detail::format_ea(previous_end));
         }
         previous_end = range.end;
     }
     const abi::CodeRange& last = normal_ranges.back();
     if (static_cast<u64>(last.end) != expected_end) {
-        return reject("last normal range ends at " + format_ea(last.end) +
+        return reject("last normal range ends at " + detail::format_ea(last.end) +
                       " but the function hull ends at " +
                       std::to_string(expected_end));
     }
@@ -246,10 +241,10 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                 diagnostic,
                 make_diagnostic("analyze", kDiagCodeFormUnsupported,
                                 forms.branch_target,
-                                "branch target " + format_ea(target) +
+                                "branch target " + detail::format_ea(target) +
                                     " is outside the function body [" +
-                                    format_ea(function_ea) + ", " +
-                                    format_ea(end) + ")",
+                                    detail::format_ea(function_ea) + ", " +
+                                    detail::format_ea(end) + ")",
                                 function_ea, insn.ea, mnemonic_of(insn)));
         }
         if (!instruction_index_for_ea(result.insns, target).has_value()) {
@@ -264,7 +259,7 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                 diagnostic,
                 make_diagnostic(
                     "analyze", kDiagCodeFormUnsupported, forms.branch_target,
-                    "branch target " + format_ea(target) +
+                    "branch target " + detail::format_ea(target) +
                         (inside_range
                              ? " is not an instruction boundary"
                              : " is in a gap outside all NormalBody ranges"),
@@ -411,11 +406,11 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                     make_diagnostic(
                         "analyze", kDiagCodeFormUnsupported,
                         forms.branch_fallthrough,
-                        "jcc fallthrough at " + format_ea(last.ea) +
-                            " does not continue at " + format_ea(next_ea) +
+                        "jcc fallthrough at " + detail::format_ea(last.ea) +
+                            " does not continue at " + detail::format_ea(next_ea) +
                             (bi + 1 < result.blocks.size()
                                  ? " (next block begins at " +
-                                       format_ea(result.blocks[bi + 1].begin) +
+                                       detail::format_ea(result.blocks[bi + 1].begin) +
                                        ")"
                                  : " (no next block)"),
                         function_ea, last.ea));
@@ -435,10 +430,10 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                 make_diagnostic(
                     "analyze", kDiagCodeFormUnsupported, forms.terminator,
                     "code does not end in a control transfer and cannot fall "
-                    "through at " + format_ea(next_ea) +
+                    "through at " + detail::format_ea(next_ea) +
                         (bi + 1 < result.blocks.size()
                              ? " (next block begins at " +
-                                   format_ea(result.blocks[bi + 1].begin) + ")"
+                                   detail::format_ea(result.blocks[bi + 1].begin) + ")"
                              : " (no next block)"),
                     function_ea, last.ea));
         }
@@ -467,7 +462,7 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                 make_diagnostic("analyze", kDiagCodeFormUnsupported,
                                 forms.unreachable,
                                 "unreachable basic block at " +
-                                    format_ea(result.blocks[bi].begin),
+                                    detail::format_ea(result.blocks[bi].begin),
                                 function_ea, result.blocks[bi].begin));
         }
     }

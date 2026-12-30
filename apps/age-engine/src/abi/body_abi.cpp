@@ -13,7 +13,9 @@
 #include <utility>
 
 #include "analysis/decode.h"
+#include "analysis/emit_util.h"
 #include "analysis/x87_semantics.h"
+#include "core/text_util.h"
 
 namespace age::engine::abi {
 namespace {
@@ -53,20 +55,6 @@ bool is_eh_prolog3_helper_ea(guest_ea ea) {
         if (ea == helper) return true;
     }
     return false;
-}
-
-std::string hex32(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
-std::string hex8(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
 }
 
 bool is_gpr32(const Operand& operand, Gpr32* out = nullptr) {
@@ -874,20 +862,8 @@ bool same_block_write(const std::vector<DecodedInsn>& insns,
     return false;
 }
 
-std::string_view trim_view(std::string_view text) {
-    while (!text.empty() &&
-           std::isspace(static_cast<unsigned char>(text.front())) != 0) {
-        text.remove_prefix(1);
-    }
-    while (!text.empty() &&
-           std::isspace(static_cast<unsigned char>(text.back())) != 0) {
-        text.remove_suffix(1);
-    }
-    return text;
-}
-
 bool parse_u32_text(std::string_view text, u32* out) {
-    const std::string_view trimmed = trim_view(text);
+    const std::string_view trimmed = util::trim_ascii(text);
     if (trimmed.empty()) {
         return false;
     }
@@ -901,25 +877,10 @@ bool parse_u32_text(std::string_view text, u32* out) {
     return true;
 }
 
-bool parse_bool_text(std::string_view text, bool* out) {
-    std::string s(trim_view(text));
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (s == "1" || s == "true" || s == "yes" || s == "y") {
-        *out = true;
-        return true;
-    }
-    if (s == "0" || s == "false" || s == "no" || s == "n") {
-        *out = false;
-        return true;
-    }
-    return false;
-}
-
 bool parse_stack_offsets(std::string_view text, std::vector<u32>* out,
                          std::string* error) {
     out->clear();
-    const std::string_view trimmed = trim_view(text);
+    const std::string_view trimmed = util::trim_ascii(text);
     if (trimmed.empty() || trimmed == "-" || trimmed == "none") {
         return true;
     }
@@ -930,7 +891,7 @@ bool parse_stack_offsets(std::string_view text, std::vector<u32>* out,
             comma == std::string_view::npos
                 ? trimmed.substr(begin)
                 : trimmed.substr(begin, comma - begin);
-        const std::string_view item = trim_view(piece);
+        const std::string_view item = util::trim_ascii(piece);
         u32 value = 0;
         if (!parse_u32_text(item, &value)) {
             *error = "invalid stack offset: " + std::string(item);
@@ -952,7 +913,7 @@ bool parse_stack_offsets(std::string_view text, std::vector<u32>* out,
 }
 
 bool parse_return_kind(std::string_view text, ReturnKind* out) {
-    std::string s(trim_view(text));
+    std::string s(util::trim_ascii(text));
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
     });
@@ -2582,7 +2543,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
         if (!line.empty() && line.back() == '\r') {
             line.remove_suffix(1);
         }
-        const std::string_view trimmed = trim_view(line);
+        const std::string_view trimmed = util::trim_ascii(line);
         if (!trimmed.empty() && trimmed.front() != '#') {
             std::vector<std::string_view> fields;
             std::size_t field_begin = 0;
@@ -2606,7 +2567,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     return false;
                 }
                 ManualAbiSignature sig;
-                sig.group = std::string(trim_view(fields[1]));
+                sig.group = std::string(util::trim_ascii(fields[1]));
                 if (sig.group.empty()) {
                     if (error != nullptr) {
                         *error = comment_prefix + "GROUP name is empty";
@@ -2619,8 +2580,8 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                if (!parse_bool_text(fields[2], &sig.ecx) ||
-                    !parse_bool_text(fields[3], &sig.edx)) {
+                if (!util::parse_bool_text(fields[2], &sig.ecx) ||
+                    !util::parse_bool_text(fields[3], &sig.edx)) {
                     if (error != nullptr) {
                         *error = comment_prefix + "invalid ecx/edx boolean";
                     }
@@ -2634,7 +2595,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string cleanup(trim_view(fields[5]));
+                const std::string cleanup(util::trim_ascii(fields[5]));
                 if (cleanup == "Caller") {
                     sig.cleanup = CleanupOwner::Caller;
                 } else if (cleanup == "Callee") {
@@ -2656,7 +2617,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     return false;
                 }
                 sig.ret_imm_bytes = static_cast<u16>(ret_imm);
-                if (!parse_bool_text(fields[7], &sig.return_unconfirmed)) {
+                if (!util::parse_bool_text(fields[7], &sig.return_unconfirmed)) {
                     if (error != nullptr) {
                         *error = comment_prefix + "invalid return_unconfirmed";
                     }
@@ -2675,7 +2636,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string group(trim_view(fields[1]));
+                const std::string group(util::trim_ascii(fields[1]));
                 u32 ea_value = 0;
                 if (group.empty() || !parse_u32_text(fields[2], &ea_value) ||
                     ea_value == 0) {
@@ -2694,7 +2655,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string reason(trim_view(fields[1]));
+                const std::string reason(util::trim_ascii(fields[1]));
                 u32 ea_value = 0;
                 if (reason.empty() || !parse_u32_text(fields[2], &ea_value) ||
                     ea_value == 0) {
@@ -2713,8 +2674,8 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string group(trim_view(fields[1]));
-                const std::string_view list = trim_view(fields[2]);
+                const std::string group(util::trim_ascii(fields[1]));
+                const std::string_view list = util::trim_ascii(fields[2]);
                 if (group.empty()) {
                     if (error != nullptr) {
                         *error = comment_prefix + "REGS group is empty";
@@ -2726,7 +2687,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     std::size_t reg_begin = 0;
                     while (reg_begin <= list.size()) {
                         const std::size_t comma = list.find(',', reg_begin);
-                        std::string reg(trim_view(
+                        std::string reg(util::trim_ascii(
                             comma == std::string_view::npos
                                 ? list.substr(reg_begin)
                                 : list.substr(reg_begin, comma - reg_begin)));
@@ -2770,8 +2731,8 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string group(trim_view(fields[1]));
-                const std::string reasons(trim_view(fields[2]));
+                const std::string group(util::trim_ascii(fields[1]));
+                const std::string reasons(util::trim_ascii(fields[2]));
                 if (group.empty() || reasons.empty()) {
                     if (error != nullptr) {
                         *error = comment_prefix +
@@ -2788,14 +2749,14 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     }
                     return false;
                 }
-                const std::string group(trim_view(fields[1]));
+                const std::string group(util::trim_ascii(fields[1]));
                 ReturnKind kind = ReturnKind::Unknown;
                 if (group.empty() ||
                     !parse_return_kind(fields[2], &kind)) {
                     if (error != nullptr) {
                         *error = comment_prefix +
                                  "invalid RET group or return kind '" +
-                                 std::string(trim_view(fields[2])) + "'";
+                                 std::string(util::trim_ascii(fields[2])) + "'";
                     }
                     return false;
                 }
@@ -2815,7 +2776,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     if (error != nullptr) {
                         *error = comment_prefix +
                                  "invalid RETEA EA or return kind '" +
-                                 std::string(trim_view(fields[2])) + "'";
+                                 std::string(util::trim_ascii(fields[2])) + "'";
                     }
                     return false;
                 }
@@ -2858,7 +2819,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
     for (const auto& [ea, group] : pending_members) {
         if (parsed.groups.count(group) == 0) {
             if (error != nullptr) {
-                *error = "member " + hex32(ea) +
+                *error = "member " + detail::format_ea_upper(ea) +
                          " references unknown group '" + group + "'";
             }
             return false;
@@ -2866,7 +2827,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
         const auto existing = parsed.members.find(ea);
         if (existing != parsed.members.end() && existing->second != group) {
             if (error != nullptr) {
-                *error = "EA " + hex32(ea) +
+                *error = "EA " + detail::format_ea_upper(ea) +
                          " is a member of more than one override group";
             }
             return false;
@@ -2877,7 +2838,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
         const auto existing = parsed.denied.find(ea);
         if (existing != parsed.denied.end() && existing->second != reason) {
             if (error != nullptr) {
-                *error = "EA " + hex32(ea) +
+                *error = "EA " + detail::format_ea_upper(ea) +
                          " is denied with more than one reason";
             }
             return false;
@@ -2937,21 +2898,21 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
     for (const auto& [ea, kind] : pending_ea_returns) {
         if (!seen_ea_returns.insert(ea).second) {
             if (error != nullptr) {
-                *error = "duplicate RETEA for " + hex32(ea);
+                *error = "duplicate RETEA for " + detail::format_ea_upper(ea);
             }
             return false;
         }
         const auto member = parsed.members.find(ea);
         if (member == parsed.members.end()) {
             if (error != nullptr) {
-                *error = "RETEA references non-member EA " + hex32(ea);
+                *error = "RETEA references non-member EA " + detail::format_ea_upper(ea);
             }
             return false;
         }
         const auto group = parsed.groups.find(member->second);
         if (group == parsed.groups.end()) {
             if (error != nullptr) {
-                *error = "RETEA EA " + hex32(ea) +
+                *error = "RETEA EA " + detail::format_ea_upper(ea) +
                          " references missing group '" + member->second + "'";
             }
             return false;
@@ -2963,7 +2924,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
     for (const auto& [ea, min_fixed] : pending_varargs) {
         if (!parsed.varargs_min_fixed_slots.emplace(ea, min_fixed).second) {
             if (error != nullptr) {
-                *error = "duplicate VARARGS for " + hex32(ea);
+                *error = "duplicate VARARGS for " + detail::format_ea_upper(ea);
             }
             return false;
         }
@@ -3573,7 +3534,7 @@ std::string render_body_skeleton_definition(
                                      ? "Caller"
                                      : "Unknown");
     std::string text;
-    text += "// " + hex32(static_cast<u32>(ea)) + " " + symbol + "\n";
+    text += "// " + detail::format_ea_upper(static_cast<u32>(ea)) + " " + symbol + "\n";
     text += "// Body ABI skeleton: status=";
     text += manual ? "manual_group" : "auto_body";
     text += " manual=";
@@ -3582,7 +3543,7 @@ std::string render_body_skeleton_definition(
     text += manual ? resolution.manual_group : "none";
     if (resolution.inherited) {
         text += " inherited_from=" +
-                hex32(static_cast<u32>(resolution.inherited_from));
+                detail::format_ea_upper(static_cast<u32>(resolution.inherited_from));
     }
     text += "\n";
     text += "// cleanup=";
@@ -3611,7 +3572,7 @@ std::string render_body_skeleton_definition(
     }
     text += "\n";
     text += "// Placeholder only: return type unconfirmed, no function logic.\n";
-    text += "std::uint32_t guest_fn_" + hex8(static_cast<u32>(ea)) + "(";
+    text += "std::uint32_t guest_fn_" + detail::format_ea_bare(static_cast<u32>(ea)) + "(";
     std::size_t param_index = 0;
     const auto append_param = [&](const char* type, const std::string& name) {
         if (param_index != 0) text += ", ";

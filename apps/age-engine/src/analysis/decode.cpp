@@ -5,6 +5,7 @@
 // Zydis is a build-time dependency only; no Zydis type appears in the IR or in
 // any public header.
 #include "analysis/decode.h"
+#include "analysis/emit_util.h"
 
 #include <Zydis/Zydis.h>
 
@@ -436,20 +437,16 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
         } else if (status == ZYDIS_STATUS_INSTRUCTION_TOO_LONG) {
             kind = DecodeErrorKind::InstructionTooLong;
         }
-        char ea_text[16];
-        std::snprintf(ea_text, sizeof(ea_text), "%08X",
-                      static_cast<unsigned>(ea));
         std::string reason =
-            std::string("instruction decode failed at 0x") + ea_text +
+            std::string("instruction decode failed at 0x") +
+            detail::format_ea_bare(ea) +
             " (kind=" + decode_error_kind_name(kind) +
             "); available bytes are insufficient, invalid, or longer than the x86 maximum";
         DecodeResult result = make_error(kind, ea, bytes, status, std::nullopt,
                                          std::move(reason));
         result.error->reason += " (zydis_status=0x";
-        char status_text[16];
-        std::snprintf(status_text, sizeof(status_text), "%08X",
-                      static_cast<unsigned>(status));
-        result.error->reason += status_text;
+        result.error->reason +=
+            detail::format_ea_bare(static_cast<guest_ea>(status));
         result.error->reason += ")";
         return result;
     }

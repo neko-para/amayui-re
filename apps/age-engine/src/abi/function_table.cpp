@@ -1,4 +1,5 @@
 #include "abi/function_table.h"
+#include "analysis/emit_util.h"
 
 #include <cstdio>
 #include <iterator>
@@ -14,12 +15,6 @@ bool fail(std::string* error, std::string message) {
         *error = std::move(message);
     }
     return false;
-}
-
-std::string hex32(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X", static_cast<unsigned>(value));
-    return buffer;
 }
 
 // Structural ABI identity. These are the fields design 02 §4.1 lists for the
@@ -105,25 +100,25 @@ bool validate_inputs(const ModuleFnDesc& desc, const GuestAbi& abi,
     }
 
     if (ranges.empty()) {
-        return fail(error, "function entry at EA " + hex32(desc.ea) +
+        return fail(error, "function entry at EA " + codegen::detail::format_ea_upper(desc.ea) +
                                " has no CodeRange");
     }
     bool has_entry_range = false;
     for (const CodeRange& range : ranges) {
         if (!(range.begin < range.end)) {
-            return fail(error, "CodeRange for function EA " + hex32(desc.ea) +
-                                   " is empty or inverted: [" + hex32(range.begin) +
-                                   ", " + hex32(range.end) + ")");
+            return fail(error, "CodeRange for function EA " + codegen::detail::format_ea_upper(desc.ea) +
+                                   " is empty or inverted: [" + codegen::detail::format_ea_upper(range.begin) +
+                                   ", " + codegen::detail::format_ea_upper(range.end) + ")");
         }
         if (range.module != desc.module_id) {
-            return fail(error, "CodeRange for function EA " + hex32(desc.ea) +
+            return fail(error, "CodeRange for function EA " + codegen::detail::format_ea_upper(desc.ea) +
                                    " belongs to module " +
                                    std::to_string(range.module) +
                                    " but the root descriptor belongs to module " +
                                    std::to_string(desc.module_id));
         }
         if (range.role != RangeRole::NormalBody) {
-            return fail(error, "CodeRange for function EA " + hex32(desc.ea) +
+            return fail(error, "CodeRange for function EA " + codegen::detail::format_ea_upper(desc.ea) +
                                    " is not a NormalBody range");
         }
         if (range.begin == desc.ea) {
@@ -133,7 +128,7 @@ bool validate_inputs(const ModuleFnDesc& desc, const GuestAbi& abi,
     if (!has_entry_range) {
         return fail(error, "no NormalBody CodeRange starts at the function "
                            "entry EA " +
-                               hex32(desc.ea));
+                               codegen::detail::format_ea_upper(desc.ea));
     }
 
     return validate_abi_shape(abi, error);
@@ -223,7 +218,7 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& abi,
         } else {
             what = "duplicate EA ";
         }
-        return fail(error, what + hex32(desc.ea) + " for function entry");
+        return fail(error, what + codegen::detail::format_ea_upper(desc.ea) + " for function entry");
     }
     if (next_fn_id_ == kInvalidFnId) {
         return fail(error, "FnId space exhausted");
@@ -355,7 +350,7 @@ bool check_function_placement(
     const auto image_it = module_images.find(module_id);
     if (image_it == module_images.end()) {
         return fail(RootIssueCode::RootInvalid,
-                    std::string(role_label) + " EA " + hex32(ea) +
+                    std::string(role_label) + " EA " + codegen::detail::format_ea_upper(ea) +
                         " has no module image window for module " +
                         std::to_string(module_id));
     }
@@ -365,18 +360,18 @@ bool check_function_placement(
     if (static_cast<u64>(ea) < static_cast<u64>(image.base) ||
         static_cast<u64>(ea) >= window_end) {
         return fail(RootIssueCode::RootInvalid,
-                    std::string(role_label) + " EA " + hex32(ea) +
+                    std::string(role_label) + " EA " + codegen::detail::format_ea_upper(ea) +
                         " is outside module " + std::to_string(module_id) +
-                        " image window [" + hex32(image.base) + ", " +
-                        hex32(static_cast<u32>(window_end)) + ")");
+                        " image window [" + codegen::detail::format_ea_upper(image.base) + ", " +
+                        codegen::detail::format_ea_upper(static_cast<u32>(window_end)) + ")");
     }
     if (rva != 0 &&
         static_cast<u64>(ea) !=
             static_cast<u64>(image.base) + static_cast<u64>(rva)) {
         return fail(RootIssueCode::RootInvalid,
-                    std::string(role_label) + " EA " + hex32(ea) +
-                        " does not equal fixed base " + hex32(image.base) +
-                        " + rva " + hex32(rva));
+                    std::string(role_label) + " EA " + codegen::detail::format_ea_upper(ea) +
+                        " does not equal fixed base " + codegen::detail::format_ea_upper(image.base) +
+                        " + rva " + codegen::detail::format_ea_upper(rva));
     }
     *out_code = RootIssueCode::None;
     out_detail->clear();
@@ -398,7 +393,7 @@ bool build_duplicate_issue(const std::map<guest_ea, std::size_t>& by_ea,
         if (issue != nullptr) {
             *issue = RootIssue{
                 RootIssueCode::RootDuplicate, ea, module_id, existing.id,
-                "duplicate " + std::string(role_label) + " EA " + hex32(ea) +
+                "duplicate " + std::string(role_label) + " EA " + codegen::detail::format_ea_upper(ea) +
                     ": existing(" + describe_entry(existing) + ") new(" +
                     new_desc + ")"};
         }
@@ -410,7 +405,7 @@ bool build_duplicate_issue(const std::map<guest_ea, std::size_t>& by_ea,
         if (issue != nullptr) {
             *issue = RootIssue{
                 RootIssueCode::RootDuplicate, ea, module_id, existing.id,
-                "duplicate " + std::string(role_label) + " EA " + hex32(ea) +
+                "duplicate " + std::string(role_label) + " EA " + codegen::detail::format_ea_upper(ea) +
                     " (guest_fn32 duplicate): existing(" +
                     describe_entry(existing) + ") new(" + new_desc + ")"};
         }
@@ -421,7 +416,7 @@ bool build_duplicate_issue(const std::map<guest_ea, std::size_t>& by_ea,
 
 std::string describe_non_root(const NonRootFunctionDesc& desc) {
     return "module=" + std::to_string(desc.module_id) + " ea=" +
-           hex32(desc.ea) + " rva=" + hex32(desc.rva);
+           codegen::detail::format_ea_upper(desc.ea) + " rva=" + codegen::detail::format_ea_upper(desc.rva);
 }
 
 // Shared extent-range validation for deferred entries (root / non-root) and
@@ -452,7 +447,7 @@ bool check_entry_extent_ranges(
         if (!(range.begin < range.end)) {
             set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
                       fn, "extent range is empty or inverted: [" +
-                              hex32(range.begin) + ", " + hex32(range.end) +
+                              codegen::detail::format_ea_upper(range.begin) + ", " + codegen::detail::format_ea_upper(range.end) +
                               ")");
             return false;
         }
@@ -472,18 +467,18 @@ bool check_entry_extent_ranges(
         if (static_cast<u64>(range.begin) < static_cast<u64>(image.base) ||
             static_cast<u64>(range.end) > window_end) {
             set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
-                      fn, "extent range [" + hex32(range.begin) + ", " +
-                              hex32(range.end) +
+                      fn, "extent range [" + codegen::detail::format_ea_upper(range.begin) + ", " +
+                              codegen::detail::format_ea_upper(range.end) +
                               ") is outside the module image window [" +
-                              hex32(image.base) + ", " +
-                              hex32(static_cast<u32>(window_end)) + ")");
+                              codegen::detail::format_ea_upper(image.base) + ", " +
+                              codegen::detail::format_ea_upper(static_cast<u32>(window_end)) + ")");
             return false;
         }
         if (range.begin < entry_ea) {
             set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
-                      fn, "extent range [" + hex32(range.begin) + ", " +
-                              hex32(range.end) + ") begins before the " +
-                              label + " entry EA " + hex32(entry_ea));
+                      fn, "extent range [" + codegen::detail::format_ea_upper(range.begin) + ", " +
+                              codegen::detail::format_ea_upper(range.end) + ") begins before the " +
+                              label + " entry EA " + codegen::detail::format_ea_upper(entry_ea));
             return false;
         }
         if (range.begin == entry_ea) {
@@ -493,7 +488,7 @@ bool check_entry_extent_ranges(
     if (!has_entry_range) {
         set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id, fn,
                   std::string("no NormalBody extent range starts at the ") +
-                      label + " entry EA " + hex32(entry_ea));
+                      label + " entry EA " + codegen::detail::format_ea_upper(entry_ea));
         return false;
     }
     // Self overlap within the attached set.
@@ -504,10 +499,10 @@ bool check_entry_extent_ranges(
                 set_issue(issue, RootIssueCode::CodeOverlap, entry_ea,
                           module_id, fn,
                           std::string("extent ranges overlap within the ") +
-                              label + ": [" + hex32(ranges[i].begin) + ", " +
-                              hex32(ranges[i].end) + ") and [" +
-                              hex32(ranges[j].begin) + ", " +
-                              hex32(ranges[j].end) + ")");
+                              label + ": [" + codegen::detail::format_ea_upper(ranges[i].begin) + ", " +
+                              codegen::detail::format_ea_upper(ranges[i].end) + ") and [" +
+                              codegen::detail::format_ea_upper(ranges[j].begin) + ", " +
+                              codegen::detail::format_ea_upper(ranges[j].end) + ")");
                 return false;
             }
         }
@@ -519,11 +514,11 @@ bool check_entry_extent_ranges(
                 if (range.begin < existing.end && existing.begin < range.end) {
                     set_issue(issue, RootIssueCode::CodeOverlap, entry_ea,
                               module_id, fn,
-                              "extent range [" + hex32(range.begin) + ", " +
-                                  hex32(range.end) + ") overlaps " +
+                              "extent range [" + codegen::detail::format_ea_upper(range.begin) + ", " +
+                                  codegen::detail::format_ea_upper(range.end) + ") overlaps " +
                                   describe_entry(other) + " range [" +
-                                  hex32(existing.begin) + ", " +
-                                  hex32(existing.end) + ")");
+                                  codegen::detail::format_ea_upper(existing.begin) + ", " +
+                                  codegen::detail::format_ea_upper(existing.end) + ")");
                     return false;
                 }
             }
@@ -576,8 +571,8 @@ bool FunctionTable::add_module_image(const ModuleImageRange& image,
     if (end > 0xFFFFFFFFull) {
         set_issue(issue, RootIssueCode::RootInvalid, image.base, image.module,
                   kInvalidFnId,
-                  "module image window [" + hex32(image.base) + ", " +
-                      hex32(static_cast<u32>(end)) +
+                  "module image window [" + codegen::detail::format_ea_upper(image.base) + ", " +
+                      codegen::detail::format_ea_upper(static_cast<u32>(end)) +
                       ") overflows the 32-bit guest space for module " +
                       std::to_string(image.module));
         return false;
@@ -596,11 +591,11 @@ bool FunctionTable::add_module_image(const ModuleImageRange& image,
             static_cast<u64>(existing.base) < end) {
             set_issue(issue, RootIssueCode::ModuleConflict, image.base,
                       image.module, kInvalidFnId,
-                      "module image window [" + hex32(image.base) + ", " +
-                          hex32(static_cast<u32>(end)) +
+                      "module image window [" + codegen::detail::format_ea_upper(image.base) + ", " +
+                          codegen::detail::format_ea_upper(static_cast<u32>(end)) +
                           ") overlaps module " + std::to_string(module) +
-                          " window [" + hex32(existing.base) + ", " +
-                          hex32(static_cast<u32>(existing_end)) + ")");
+                          " window [" + codegen::detail::format_ea_upper(existing.base) + ", " +
+                          codegen::detail::format_ea_upper(static_cast<u32>(existing_end)) + ")");
             return false;
         }
     }
@@ -658,7 +653,7 @@ RootRegistrationResult FunctionTable::register_module_functions(
         if (seen != batch_seen.end()) {
             const ModuleFnDesc& first = descs[seen->second];
             fail_desc(RootIssueCode::RootDuplicate,
-                      "duplicate root EA " + hex32(desc.ea) +
+                      "duplicate root EA " + codegen::detail::format_ea_upper(desc.ea) +
                           " in this batch: existing(" + describe_desc(first) +
                           ") new(" + describe_desc(desc) + ")");
             continue;

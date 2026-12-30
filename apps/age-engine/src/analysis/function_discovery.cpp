@@ -22,6 +22,7 @@
 
 #include "analysis/decode.h"
 #include "analysis/ir.h"
+#include "core/text_util.h"
 
 namespace age::engine::analysis {
 namespace {
@@ -268,11 +269,6 @@ bool classify_address_target(const loader::PeImage& image, guest_ea target,
             break;
     }
     return false;
-}
-
-u32 read_u32_le(const u8* p) {
-    return static_cast<u32>(p[0]) | (static_cast<u32>(p[1]) << 8) |
-           (static_cast<u32>(p[2]) << 16) | (static_cast<u32>(p[3]) << 24);
 }
 
 AddressTakenClassification strongest_classification(
@@ -542,7 +538,7 @@ bool discover_address_taken_targets(const loader::PeImage& image,
             const std::size_t offset =
                 static_cast<std::size_t>(section.raw_offset) +
                 static_cast<std::size_t>(rva64 - section.va);
-            const u32 value = read_u32_le(image.bytes.data() + offset);
+            const u32 value = util::read_u32_le(image.bytes.data() + offset);
             words[i] = value;
             ++result.data_words_scanned;
             const loader::PeSection* target_section = nullptr;
@@ -660,15 +656,6 @@ bool discover_address_taken_targets(const loader::PeImage& image,
 
 namespace {
 
-std::string_view trim_lst_text(std::string_view text) {
-    const std::size_t begin = text.find_first_not_of(" \t\r\n");
-    if (begin == std::string_view::npos) {
-        return {};
-    }
-    const std::size_t end = text.find_last_not_of(" \t\r\n");
-    return text.substr(begin, end - begin + 1);
-}
-
 bool parse_lst_hex(std::string_view digits, u64* out) {
     if (digits.empty() || digits.size() > 8) {
         return false;
@@ -714,7 +701,7 @@ bool parse_lst_ea_prefix(std::string_view line, guest_ea* out_ea,
     *out_ea = static_cast<guest_ea>(value);
     *out_rest = whitespace == std::string_view::npos
                     ? std::string_view{}
-                    : trim_lst_text(line.substr(whitespace + 1));
+                    : util::trim_ascii(line.substr(whitespace + 1));
     return true;
 }
 
@@ -723,7 +710,7 @@ std::string parse_lst_proc_name(std::string_view rest) {
     if (pos == std::string_view::npos) {
         return {};
     }
-    return std::string(trim_lst_text(rest.substr(0, pos)));
+    return std::string(util::trim_ascii(rest.substr(0, pos)));
 }
 
 std::string parse_lst_endp_name(std::string_view rest) {
@@ -731,7 +718,7 @@ std::string parse_lst_endp_name(std::string_view rest) {
     if (pos == std::string_view::npos) {
         return {};
     }
-    return std::string(trim_lst_text(rest.substr(0, pos)));
+    return std::string(util::trim_ascii(rest.substr(0, pos)));
 }
 
 std::string parse_lst_after_marker(std::string_view line,
@@ -740,7 +727,7 @@ std::string parse_lst_after_marker(std::string_view line,
     if (pos == std::string_view::npos) {
         return {};
     }
-    return std::string(trim_lst_text(line.substr(pos + marker.size())));
+    return std::string(util::trim_ascii(line.substr(pos + marker.size())));
 }
 
 std::string parse_lst_collapsed_name(std::string_view line,
@@ -757,7 +744,7 @@ std::string parse_lst_collapsed_name(std::string_view line,
     if (end == std::string_view::npos) {
         end = after.size();
     }
-    return std::string(trim_lst_text(after.substr(0, end)));
+    return std::string(util::trim_ascii(after.substr(0, end)));
 }
 
 bool parse_lst_collapsed_byte_size(std::string_view line, u32* out_size) {
@@ -770,7 +757,7 @@ bool parse_lst_collapsed_byte_size(std::string_view line, u32* out_size) {
         return false;
     }
     const std::string_view digits =
-        trim_lst_text(line.substr(open + 1, bytes - open - 1));
+        util::trim_ascii(line.substr(open + 1, bytes - open - 1));
     u64 value = 0;
     if (!parse_lst_hex(digits, &value) || value > 0xFFFFFFFFull) {
         return false;
@@ -811,7 +798,7 @@ LstLineRole detect_lst_line_role(std::string_view line) {
     if (line.find(" endp") != std::string_view::npos) {
         return LstLineRole::Endp;
     }
-    if (trim_lst_text(line).ends_with(" proc near")) {
+    if (util::trim_ascii(line).ends_with(" proc near")) {
         return LstLineRole::ProcNear;
     }
     return LstLineRole::None;
@@ -998,7 +985,7 @@ bool discover_lst_function_candidates(const loader::PeImage& image,
                                std::string reason) {
         LstParseIssue issue;
         issue.line_no = line_no;
-        issue.source_line = std::string(trim_lst_text(source));
+        issue.source_line = std::string(util::trim_ascii(source));
         issue.reason = std::move(reason);
         result.parse_issues.push_back(std::move(issue));
     };
@@ -1041,7 +1028,7 @@ bool discover_lst_function_candidates(const loader::PeImage& image,
             }
             role = LstLineRole::LocationLabel;
             implicit_loc_name =
-                std::string(trim_lst_text(rest.substr(0, colon)));
+                std::string(util::trim_ascii(rest.substr(0, colon)));
         } else if (!ea_ok) {
             add_parse_issue(
                 line_no, line,
@@ -1053,7 +1040,7 @@ bool discover_lst_function_candidates(const loader::PeImage& image,
             continue;
         }
 
-        const std::string source_line(trim_lst_text(line));
+        const std::string source_line(util::trim_ascii(line));
         switch (role) {
             case LstLineRole::ProcNear: {
                 LstRawMarker marker;

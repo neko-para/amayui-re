@@ -48,13 +48,13 @@ PendingRef Lowerer::pending_ref_from_push(std::size_t push_index) const {
 
 std::string Lowerer::reserve_slot_name(guest_ea reserve_ea,
                                        std::size_t slot) const {
-    return "pr_" + hex8(static_cast<u32>(reserve_ea)) + "_" +
+    return "pr_" + detail::format_ea_bare(static_cast<u32>(reserve_ea)) + "_" +
            std::to_string(slot);
 }
 
 std::string Lowerer::reuse_slot_name(guest_ea write_ea,
                                      std::size_t lane) const {
-    return "prw_" + hex8(static_cast<u32>(write_ea)) + "_" +
+    return "prw_" + detail::format_ea_bare(static_cast<u32>(write_ea)) + "_" +
            std::to_string(lane);
 }
 
@@ -145,7 +145,7 @@ void Lowerer::materialize_reserve_slots(std::size_t sub_index,
 
 std::string Lowerer::pending_phi_name(guest_ea block_start,
                                       std::size_t slot) const {
-    return "pj_" + hex8(static_cast<u32>(block_start)) + "_" +
+    return "pj_" + detail::format_ea_bare(static_cast<u32>(block_start)) + "_" +
            std::to_string(slot);
 }
 
@@ -197,8 +197,8 @@ PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
                 entry.length = insns_[alloc.sub_index].length;
             }
             entry.value = "(rt::frame_base() + " +
-                          hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
-                          ") + " + hex_u32(static_cast<u32>(ref.slot * 4));
+                          detail::format_u32_literal(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                          ") + " + detail::format_u32_literal(static_cast<u32>(ref.slot * 4));
         }
         entry.width_bits = 32;
         entry.origins = ref.origins;
@@ -1671,7 +1671,7 @@ void Lowerer::emit_manual_marker(std::string& code, guest_ea ea,
                                  const std::string& mnemonic,
                                  Reason reason) const {
     code += kIndent +
-            "// " + comment_safe("MANUAL @" + hex_ea(ea) + " " + mnemonic +
+            "// " + comment_safe("MANUAL @" + detail::format_ea_upper(ea) + " " + mnemonic +
                                  ": " + reason_name(reason)) +
             "\n";
 }
@@ -1681,8 +1681,8 @@ void Lowerer::emit_manual_trap(std::string& code, guest_ea spot_ea,
                                Reason reason) const {
     // The trap text is C++ too: apply the same forbidden-identifier filter as
     // comments so no banned token leaks into the generated source.
-    code += kIndent + "rt::manual_trap(" + hex_u32(in_.entry_ea) + ", " +
-            hex_u32(spot_ea) + ", " +
+    code += kIndent + "rt::manual_trap(" + detail::format_u32_literal(in_.entry_ea) + ", " +
+            detail::format_u32_literal(spot_ea) + ", " +
             cpp_string_literal(comment_safe(mnemonic)) + ", " +
             cpp_string_literal(comment_safe(reason_name(reason))) + ");\n";
 }

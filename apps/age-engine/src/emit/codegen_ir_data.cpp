@@ -1,4 +1,6 @@
 #include "emit/codegen_ir_data.h"
+#include "analysis/emit_util.h"
+#include "core/text_util.h"
 
 #include <algorithm>
 #include <charconv>
@@ -9,114 +11,14 @@
 namespace age::engine::codegen::emit {
 namespace {
 
-std::string format_hex_ea(guest_ea ea) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "0x%08X", static_cast<unsigned>(ea));
-    return std::string(buf);
-}
-
-std::string format_hex_u32(u32 v) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "0x%X", static_cast<unsigned>(v));
-    return std::string(buf);
-}
-
-bool parse_hex_u32(std::string_view text, u32& out) noexcept {
-    if (text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
-        text.remove_prefix(2);
-    }
-    if (text.empty()) {
-        return false;
-    }
-    u32 val = 0;
-    const auto* begin = text.data();
-    const auto* end = text.data() + text.size();
-    auto [ptr, ec] = std::from_chars(begin, end, val, 16);
-    if (ec != std::errc{} || ptr != end) {
-        return false;
-    }
-    out = val;
-    return true;
-}
-
-bool parse_i32(std::string_view text, std::int32_t& out) noexcept {
-    if (text.empty()) {
-        return false;
-    }
-    std::int32_t val = 0;
-    const auto* begin = text.data();
-    const auto* end = text.data() + text.size();
-    auto [ptr, ec] = std::from_chars(begin, end, val, 10);
-    if (ec != std::errc{} || ptr != end) {
-        return false;
-    }
-    out = val;
-    return true;
-}
-
-bool parse_u8(std::string_view text, u8& out) noexcept {
-    u32 val = 0;
-    const auto* begin = text.data();
-    const auto* end = text.data() + text.size();
-    auto [ptr, ec] = std::from_chars(begin, end, val, 10);
-    if (ec != std::errc{} || ptr != end || val > 255u) {
-        return false;
-    }
-    out = static_cast<u8>(val);
-    return true;
-}
-
-std::string format_ea_list(std::span<const guest_ea> eas) {
-    if (eas.empty()) {
-        return "-";
-    }
-    std::string out;
-    for (std::size_t i = 0; i < eas.size(); ++i) {
-        if (i != 0) {
-            out.push_back(',');
-        }
-        out += format_hex_ea(eas[i]);
-    }
-    return out;
-}
-
-bool parse_ea_list(std::string_view text, std::vector<guest_ea>& out) {
-    out.clear();
-    if (text.empty() || text == "-") {
-        return true;
-    }
-    std::size_t pos = 0;
-    while (pos < text.size()) {
-        const std::size_t comma = text.find(',', pos);
-        const std::string_view item =
-            (comma == std::string_view::npos) ? text.substr(pos) : text.substr(pos, comma - pos);
-        u32 ea = 0;
-        if (!parse_hex_u32(item, ea)) {
-            return false;
-        }
-        out.push_back(ea);
-        if (comma == std::string_view::npos) {
-            break;
-        }
-        pos = comma + 1;
-    }
-    return true;
-}
-
-std::vector<std::string_view> split_tabs(std::string_view line) {
-    std::vector<std::string_view> cols;
-    std::size_t pos = 0;
-    while (true) {
-        const std::size_t tab = line.find('\t', pos);
-        if (tab == std::string_view::npos) {
-            cols.push_back(line.substr(pos));
-            break;
-        }
-        cols.push_back(line.substr(pos, tab - pos));
-        pos = tab + 1;
-    }
-    return cols;
-}
+using detail::format_ea_list;
+using detail::parse_ea_list;
+using util::parse_hex_u32;
+using util::parse_i32;
+using util::parse_u8;
+using util::sanitize_tsv_field;
+using util::split_tabs;
+using util::trim_cr;
 
 const char* return_kind_to_str(abi::ReturnKind rk) noexcept {
     switch (rk) {
@@ -152,26 +54,6 @@ std::optional<abi::CleanupOwner> parse_cleanup_str(std::string_view s) noexcept 
     if (s == "callee")  return abi::CleanupOwner::Callee;
     if (s == "unknown") return abi::CleanupOwner::Unknown;
     return std::nullopt;
-}
-
-std::string_view trim_cr(std::string_view line) noexcept {
-    if (!line.empty() && line.back() == '\r') {
-        line.remove_suffix(1);
-    }
-    return line;
-}
-
-std::string sanitize_tsv_field(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char ch : s) {
-        if (ch == '\t' || ch == '\r' || ch == '\n') {
-            out.push_back(' ');
-        } else {
-            out.push_back(ch);
-        }
-    }
-    return out;
 }
 
 }  // namespace
@@ -297,7 +179,7 @@ std::string serialize_function_abis_tsv(std::span<const FunctionAbiRecord> recor
     std::ostringstream oss;
     oss << "entry_ea\tsymbol\tgenerated\treg_args\tstack_args\treturn_kind\tcleanup\tnoreturn\tsource\tnote\n";
     for (const auto& r : records) {
-        oss << format_hex_ea(r.entry_ea) << '\t'
+        oss << detail::format_ea_upper(r.entry_ea) << '\t'
             << sanitize_tsv_field(r.symbol) << '\t'
             << (r.generated ? '1' : '0') << '\t'
             << format_reg_args(r.reg_args) << '\t'
@@ -315,9 +197,9 @@ std::string serialize_indirect_abis_tsv(std::span<const IndirectCallAbiRecord> r
     std::ostringstream oss;
     oss << "call_ea\ttarget_kind\ttarget_ea\tcandidates\treg_args\tstack_args\treturn_kind\tcleanup\tsource\tnote\n";
     for (const auto& r : records) {
-        oss << format_hex_ea(r.call_ea) << '\t'
+        oss << detail::format_ea_upper(r.call_ea) << '\t'
             << sanitize_tsv_field(r.target_kind) << '\t'
-            << format_hex_ea(r.target_ea) << '\t'
+            << detail::format_ea_upper(r.target_ea) << '\t'
             << format_ea_list(r.candidates) << '\t'
             << format_reg_args(r.reg_args) << '\t'
             << static_cast<unsigned>(r.stack_args) << '\t'
@@ -333,9 +215,9 @@ std::string serialize_vtable_slots_tsv(std::span<const VTableSlotRecord> records
     std::ostringstream oss;
     oss << "vtable_ea\tslot_off\ttarget_ea\tthis_adjust\tverified_by_ctor\tsource\tnote\n";
     for (const auto& r : records) {
-        oss << format_hex_ea(r.vtable_ea) << '\t'
-            << format_hex_u32(r.slot_off) << '\t'
-            << format_hex_ea(r.target_ea) << '\t'
+        oss << detail::format_ea_upper(r.vtable_ea) << '\t'
+            << detail::format_ea_upper(r.slot_off) << '\t'
+            << detail::format_ea_upper(r.target_ea) << '\t'
             << r.this_adjust << '\t'
             << (r.verified_by_ctor ? '1' : '0') << '\t'
             << record_source_name(r.source) << '\t'
@@ -348,9 +230,9 @@ std::string serialize_dataflow_facts_tsv(std::span<const DataflowFactRecord> rec
     std::ostringstream oss;
     oss << "site_ea\tlocation\tvtable_ea\tcandidates\tsource\tnote\n";
     for (const auto& r : records) {
-        oss << format_hex_ea(r.site_ea) << '\t'
+        oss << detail::format_ea_upper(r.site_ea) << '\t'
             << sanitize_tsv_field(r.location) << '\t'
-            << format_hex_ea(r.vtable_ea) << '\t'
+            << detail::format_ea_upper(r.vtable_ea) << '\t'
             << format_ea_list(r.candidates) << '\t'
             << record_source_name(r.source) << '\t'
             << sanitize_tsv_field(r.note) << '\n';

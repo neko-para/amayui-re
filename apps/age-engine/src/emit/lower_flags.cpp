@@ -7,9 +7,9 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
     FlagBits bits;
     std::string sign;
     if (info.width == 0 || info.width > 32) {
-        sign = hex_u32(0x80000000u);
+        sign = detail::format_u32_literal(0x80000000u);
     } else {
-        sign = hex_u32(1u << (info.width - 1));
+        sign = detail::format_u32_literal(1u << (info.width - 1));
     }
     const std::string& lhs = info.lhs;
     const std::string& rhs = info.rhs;
@@ -93,7 +93,7 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
             if (info.count != 0 && info.count <= info.width) {
                 bits.has_cf = true;
                 bits.cf = "(((" + lhs + " >> " +
-                          hex_u32(info.width - info.count) +
+                          detail::format_u32_literal(info.width - info.count) +
                           ") & 0x00000001u) != 0x00000000u)";
             }
             if (info.count == 1) {
@@ -108,7 +108,7 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
             if (info.count != 0 && info.count <= info.width) {
                 bits.has_cf = true;
                 bits.cf = "(((" + lhs + " >> " +
-                          hex_u32(info.count - 1) +
+                          detail::format_u32_literal(info.count - 1) +
                           ") & 0x00000001u) != 0x00000000u)";
             }
             if (info.count == 1) {
@@ -125,26 +125,26 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
             bits.cf = "((" + result + " & 0x00000001u) != 0x00000000u)";
             if (info.count == 1) {
                 bits.has_of = true;
-                bits.of = "(((" + result + " >> " + hex_u32(info.width - 1) +
+                bits.of = "(((" + result + " >> " + detail::format_u32_literal(info.width - 1) +
                           ") ^ (" + result + " & 0x00000001u)) != 0x00000000u)";
             }
             break;
         case FlagKind::Ror:
             bits.has_cf = true;
-            bits.cf = "(((" + result + " >> " + hex_u32(info.width - 1) +
+            bits.cf = "(((" + result + " >> " + detail::format_u32_literal(info.width - 1) +
                       ") & 0x00000001u) != 0x00000000u)";
             if (info.count == 1) {
                 bits.has_of = true;
                 bits.of = "(((((" + result + " >> " +
-                          hex_u32(info.width - 1) + ") ^ (" + result +
-                          " >> " + hex_u32(info.width - 2) +
+                          detail::format_u32_literal(info.width - 1) + ") ^ (" + result +
+                          " >> " + detail::format_u32_literal(info.width - 2) +
                           ")) & 0x00000001u) != 0x00000000u))";
             }
             break;
         case FlagKind::Shld:
             bits.has_cf = true;
             bits.cf = "(((" + lhs + " >> " +
-                      hex_u32(info.count == 0 ? 0u : 32u - info.count) +
+                      detail::format_u32_literal(info.count == 0 ? 0u : 32u - info.count) +
                       ") & 0x00000001u) != 0x00000000u)";
             if (info.count == 1) {
                 bits.has_of = true;
@@ -156,7 +156,7 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
         case FlagKind::Shrd:
             bits.has_cf = true;
             bits.cf = "(((" + lhs + " >> " +
-                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
+                      detail::format_u32_literal(info.count == 0 ? 0u : info.count - 1) +
                       ") & 0x00000001u) != 0x00000000u)";
             if (info.count == 1) {
                 bits.has_of = true;
@@ -168,7 +168,7 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
         case FlagKind::Rcr:
             bits.has_cf = true;
             bits.cf = "(((" + lhs + " >> " +
-                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
+                      detail::format_u32_literal(info.count == 0 ? 0u : info.count - 1) +
                       ") & 0x00000001u) != 0x00000000u)";
             if (info.count == 1) {
                 bits.has_of = true;
@@ -1204,7 +1204,7 @@ bool Lowerer::resolve_flag_merge(std::size_t consumer_index, u8 required,
         if ((required & bit) == 0) continue;
         if (sources[b].size() != preds.size()) return false;
         const std::string var =
-            "fj_" + hex8(static_cast<u32>(blocks_[cb].start)) + "_" +
+            "fj_" + detail::format_ea_bare(static_cast<u32>(blocks_[cb].start)) + "_" +
             std::to_string(b);
         if (std::find(flag_phi_decls_.begin(), flag_phi_decls_.end(), var) ==
             flag_phi_decls_.end()) {

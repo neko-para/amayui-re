@@ -12,17 +12,12 @@
 #include <vector>
 
 #include "analysis/decode.h"
+#include "analysis/emit_util.h"
+#include "core/text_util.h"
 #include "loader/pe_image.h"
 
 namespace age::engine::codegen {
 namespace {
-
-std::string hex_ea(const guest_ea value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
 
 bool fail(std::string* error, std::string message) {
     if (error != nullptr) {
@@ -231,22 +226,6 @@ bool table_span(const loader::PeImage& image, const guest_ea address,
     return true;
 }
 
-u32 read_u32_le(const std::vector<u8>& bytes, const std::size_t offset) {
-    return static_cast<u32>(bytes[offset]) |
-           (static_cast<u32>(bytes[offset + 1]) << 8) |
-           (static_cast<u32>(bytes[offset + 2]) << 16) |
-           (static_cast<u32>(bytes[offset + 3]) << 24);
-}
-
-bool is_value_index_reg(const u8 index) {
-    return index == static_cast<u8>(Gpr32::Eax) ||
-           index == static_cast<u8>(Gpr32::Ecx) ||
-           index == static_cast<u8>(Gpr32::Edx) ||
-           index == static_cast<u8>(Gpr32::Ebx) ||
-           index == static_cast<u8>(Gpr32::Esi) ||
-           index == static_cast<u8>(Gpr32::Edi);
-}
-
 bool is_plain_legacy_insn(const DecodedInsn& insn) {
     return insn.legacy_prefix_count == 0 && insn.rep == 0 && !insn.lock &&
            insn.seg_override == SegOverride::None &&
@@ -268,13 +247,13 @@ bool decode_table_mem(const MemOperand& mem, const u8 scale, u8* reg,
     if (mem.has_base) {
         if (scale != 1) return false;
         if (mem.base.cls != RegClass::Gpr32 ||
-            !is_value_index_reg(mem.base.index)) {
+            !detail::is_value_gpr_index(mem.base.index)) {
             return false;
         }
         *reg = mem.base.index;
     } else if (mem.has_index) {
         if (mem.index.cls != RegClass::Gpr32 ||
-            !is_value_index_reg(mem.index.index)) {
+            !detail::is_value_gpr_index(mem.index.index)) {
             return false;
         }
         const u8 mem_scale = mem.scale == 0 ? 1 : mem.scale;
@@ -831,8 +810,9 @@ bool build_switch_fact(const loader::PeImage& image, const guest_ea entry_ea,
             return false;
         }
         for (u32 i = 0; i < pattern.count; ++i) {
-            const u32 target = read_u32_le(
-                image.bytes, table.offset + static_cast<std::size_t>(i) * 4u);
+            const u32 target = util::read_u32_le(
+                image.bytes.data() + table.offset +
+                static_cast<std::size_t>(i) * 4u);
             if (!valid_switch_target(image, entry_ea, others, target)) {
                 return false;
             }
@@ -857,7 +837,8 @@ bool build_switch_fact(const loader::PeImage& image, const guest_ea entry_ea,
                 cell.section_index != bytes_table.section_index) {
                 return false;
             }
-            const u32 target = read_u32_le(image.bytes, cell.offset);
+            const u32 target =
+                util::read_u32_le(image.bytes.data() + cell.offset);
             if (!valid_switch_target(image, entry_ea, others, target)) {
                 return false;
             }
@@ -932,8 +913,8 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                                               inputs.non_normal_windows.end());
     for (const FunctionExtentWindow& window : windows) {
         if (window.begin >= window.end) {
-            return fail(error, "non-normal window [" + hex_ea(window.begin) +
-                                   ", " + hex_ea(window.end) +
+            return fail(error, "non-normal window [" + detail::format_ea_upper(window.begin) +
+                                   ", " + detail::format_ea_upper(window.end) +
                                    ") has begin >= end");
         }
     }
@@ -945,13 +926,13 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                   return a.end < b.end;
               });
     if (in_any_window(windows, entry_ea)) {
-        return fail(error, "entry " + hex_ea(entry_ea) +
+        return fail(error, "entry " + detail::format_ea_upper(entry_ea) +
                                " lies inside a non-normal window");
     }
 
     const Region entry_region = executable_region(image, entry_ea);
     if (!entry_region.valid) {
-        return fail(error, "entry " + hex_ea(entry_ea) +
+        return fail(error, "entry " + detail::format_ea_upper(entry_ea) +
                                " is not in an executable raw-backed PE section");
     }
 
@@ -1000,8 +981,8 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
 
         if (in_any_window(windows, target)) {
             add_gap(gaps, FunctionExtentGapKind::EdgeIntoNonNormalWindow, site,
-                    target, "edge from " + hex_ea(site) + " to " +
-                                hex_ea(target) + " enters a non-normal window");
+                    target, "edge from " + detail::format_ea_upper(site) + " to " +
+                                detail::format_ea_upper(target) + " enters a non-normal window");
             continue;
         }
 
@@ -1010,11 +991,11 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
         if (!region.valid) {
             if (branch_edge) {
                 add_gap(gaps, FunctionExtentGapKind::TargetNotExecutable, site,
-                        target, "branch target " + hex_ea(target) +
+                        target, "branch target " + detail::format_ea_upper(target) +
                                     " is not in an executable raw-backed section");
             } else {
                 add_gap(gaps, FunctionExtentGapKind::FallthroughNotExecutable,
-                        site, target, "fallthrough " + hex_ea(target) +
+                        site, target, "fallthrough " + detail::format_ea_upper(target) +
                                           " is not in an executable raw-backed "
                                           "section");
             }
@@ -1026,7 +1007,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                 if (ea_inside_span(spans, target)) {
                     add_gap(gaps,
                             FunctionExtentGapKind::OverlappingInstruction, site,
-                            target, "tail target " + hex_ea(target) +
+                            target, "tail target " + detail::format_ea_upper(target) +
                                         " overlaps an already-decoded instruction");
                 } else {
                     tails.push_back(FunctionTailTarget{site, target});
@@ -1034,14 +1015,14 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
             } else if (edge.kind == EdgeKind::JccTarget) {
                 add_gap(gaps,
                         FunctionExtentGapKind::ConditionalBranchToOtherFunction,
-                        site, target, "jcc at " + hex_ea(site) +
+                        site, target, "jcc at " + detail::format_ea_upper(site) +
                                           " targets other function entry " +
-                                          hex_ea(target));
+                                          detail::format_ea_upper(target));
             } else {
                 add_gap(gaps, FunctionExtentGapKind::FallthroughIntoOtherFunction,
-                        site, target, "fallthrough " + hex_ea(site) +
+                        site, target, "fallthrough " + detail::format_ea_upper(site) +
                                           " enters other function entry " +
-                                          hex_ea(target));
+                                          detail::format_ea_upper(target));
             }
             continue;
         }
@@ -1056,9 +1037,9 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                 continue;
             }
             add_gap(gaps, FunctionExtentGapKind::TargetBeforeEntry, site,
-                    target, "edge from " + hex_ea(site) + " targets " +
-                                hex_ea(target) + " below entry " +
-                                hex_ea(entry_ea));
+                    target, "edge from " + detail::format_ea_upper(site) + " targets " +
+                                detail::format_ea_upper(target) + " below entry " +
+                                detail::format_ea_upper(entry_ea));
             continue;
         }
 
@@ -1066,7 +1047,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
         // even before decoding; fail closed instead of decoding interior bytes.
         if (ea_inside_span(spans, target)) {
             add_gap(gaps, FunctionExtentGapKind::OverlappingInstruction, site,
-                    target, "target " + hex_ea(target) +
+                    target, "target " + detail::format_ea_upper(target) +
                                 " lies inside an already-decoded instruction");
             decode_gap_index[target] = gaps.size() - 1;
             continue;
@@ -1081,11 +1062,11 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                 const std::string reason =
                     decoded.error ? decoded.error->reason : "decode failed";
                 return fail(error,
-                            "entry " + hex_ea(entry_ea) + " failed to decode: " +
+                            "entry " + detail::format_ea_upper(entry_ea) + " failed to decode: " +
                                 reason);
             }
             add_gap(gaps, FunctionExtentGapKind::DecodeFailed, site, target,
-                    "decode failed at " + hex_ea(target) +
+                    "decode failed at " + detail::format_ea_upper(target) +
                         (decoded.error ? ": " + decoded.error->reason : ""));
             decode_gap_index[target] = gaps.size() - 1;
             continue;
@@ -1094,7 +1075,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
         const DecodedInsn& insn = *decoded.insn;
         if (overlaps_spans(spans, target, insn.length)) {
             add_gap(gaps, FunctionExtentGapKind::OverlappingInstruction, site,
-                    target, "instruction at " + hex_ea(target) +
+                    target, "instruction at " + detail::format_ea_upper(target) +
                                 " overlaps an already-decoded instruction");
             decode_gap_index[target] = gaps.size() - 1;
             continue;
@@ -1119,7 +1100,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
             case FlowClass::Unsupported:
                 add_gap(gaps, FunctionExtentGapKind::UnsupportedControlFlow,
                         target, 0, "unsupported control flow '" + insn.mnemonic +
-                                       "' at " + hex_ea(target));
+                                       "' at " + detail::format_ea_upper(target));
                 break;
             case FlowClass::Return:
                 break;
@@ -1194,7 +1175,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                     add_gap(gaps,
                             FunctionExtentGapKind::UnsupportedControlFlow,
                             target, 0, "conditional branch without a direct "
-                                       "target at " + hex_ea(target));
+                                       "target at " + detail::format_ea_upper(target));
                 }
                 // A failed target edge does not cut the fallthrough edge.
                 push_fallthrough();
@@ -1264,7 +1245,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                                 target, 0,
                                 "near jmp with indirect-memory or missing "
                                 "target at " +
-                                    hex_ea(target));
+                                    detail::format_ea_upper(target));
                     }
                 }
                 break;
@@ -1315,7 +1296,7 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
         if (ea_inside_span(spans, tail.target_ea)) {
             add_gap(gaps, FunctionExtentGapKind::OverlappingInstruction,
                     tail.site_ea, tail.target_ea,
-                    "tail target " + hex_ea(tail.target_ea) +
+                    "tail target " + detail::format_ea_upper(tail.target_ea) +
                         " is crossed by an instruction in the recovered ranges");
         } else {
             checked_tails.push_back(tail);

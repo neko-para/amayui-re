@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/text_util.h"
+
 namespace age::engine::abi {
 namespace {
 
@@ -49,22 +51,12 @@ bool fail_error(AbiInferenceError* error, const char* form,
     return false;
 }
 
-void replace_all(std::string& text, const char* needle,
-                 const std::string& value) {
-    const std::string from(needle);
-    std::size_t pos = 0;
-    while ((pos = text.find(from, pos)) != std::string::npos) {
-        text.replace(pos, from.size(), value);
-        pos += value.size();
-    }
-}
-
 // `reason` templates may contain {count} and {ret_imm}; all other text is
 // copied verbatim (the legacy prose).
 std::string format_reason(std::string text, std::size_t count = 0,
                           unsigned ret_imm = 0) {
-    replace_all(text, "{count}", std::to_string(count));
-    replace_all(text, "{ret_imm}", std::to_string(ret_imm));
+    util::replace_all(text, "{count}", std::to_string(count));
+    util::replace_all(text, "{ret_imm}", std::to_string(ret_imm));
     return text;
 }
 

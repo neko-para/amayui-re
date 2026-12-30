@@ -5,6 +5,7 @@
 // moved verbatim from the legacy classifier in R4a-1 so the legacy classifier
 // implementation could be deleted without breaking the main path.
 #include "analysis/result.h"
+#include "analysis/emit_util.h"
 
 #include <array>
 #include <cstdio>
@@ -13,12 +14,6 @@
 
 namespace age::engine::codegen {
 namespace {
-
-std::string format_ea(guest_ea ea) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X", static_cast<unsigned>(ea));
-    return buffer;
-}
 
 std::string hex_bytes(const std::array<u8, kMaxInstructionLength>& bytes,
                       u8 count) {
@@ -63,14 +58,12 @@ Diagnostic diagnostic_from_decode_error(const DecodeError& error,
     diagnostic.mnemonic = error.mnemonic;
     diagnostic.form = std::string("decode_error:") +
                       decode_error_kind_name(error.kind);
-    diagnostic.reason = "decode error at " + format_ea(error.ea) +
+    diagnostic.reason = "decode error at " + detail::format_ea_upper(error.ea) +
                         " (kind=" + decode_error_kind_name(error.kind) +
                         ", bytes=[" + hex_bytes(error.bytes, error.byte_count) +
                         "], zydis_status=0x";
-    char status_text[16];
-    std::snprintf(status_text, sizeof(status_text), "%08X",
-                  static_cast<unsigned>(error.backend_status));
-    diagnostic.reason += status_text;
+    diagnostic.reason +=
+        detail::format_ea_bare(static_cast<guest_ea>(error.backend_status));
     diagnostic.reason += "): ";
     diagnostic.reason += error.reason;
     return diagnostic;

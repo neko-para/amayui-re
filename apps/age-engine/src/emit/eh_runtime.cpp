@@ -1,4 +1,6 @@
 #include "emit/eh_runtime.h"
+#include "analysis/emit_util.h"
+#include "core/text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -10,17 +12,7 @@
 namespace age::engine::codegen::emit {
 namespace {
 
-std::string hex_ea(guest_ea value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
-bool fail(std::string* error, const std::string& message) {
-    if (error != nullptr) *error = message;
-    return false;
-}
+using util::fail;
 
 constexpr const char* kEhClasses[] = {
     "seh_prolog_helper", "seh_epilog_helper", "eh_prolog_helper",
@@ -111,12 +103,7 @@ EhTarget eh_target_for_disposition(EhDisposition disposition) {
 bool parse_eh_runtime(std::string_view text, EhRuntimePlan* out,
                       std::string* error) {
     if (out == nullptr) return fail(error, "eh-runtime output is null");
-    if (text.size() >= 3 &&
-        static_cast<unsigned char>(text[0]) == 0xEF &&
-        static_cast<unsigned char>(text[1]) == 0xBB &&
-        static_cast<unsigned char>(text[2]) == 0xBF) {
-        text.remove_prefix(3);
-    }
+    text = util::strip_utf8_bom(text);
     EhRuntimePlan parsed;
     std::size_t line_number = 0;
     bool first_content = true;
@@ -126,8 +113,7 @@ bool parse_eh_runtime(std::string_view text, EhRuntimePlan* out,
         const bool last = end == std::string_view::npos;
         if (last) end = text.size();
         ++line_number;
-        std::string_view line = text.substr(begin, end - begin);
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        std::string_view line = util::trim_cr(text.substr(begin, end - begin));
         if (line.find('\r') != std::string_view::npos) {
             return fail(error, "eh-runtime line " +
                                    std::to_string(line_number) +
@@ -211,7 +197,7 @@ bool parse_eh_runtime(std::string_view text, EhRuntimePlan* out,
             return fail(error, "eh-runtime line " +
                                    std::to_string(line_number) +
                                    ": duplicate EA " +
-                                   hex_ea(entry.ea));
+                                   detail::format_ea_upper(entry.ea));
         }
         parsed.entries.push_back(std::move(entry));
         if (last) break;
@@ -255,7 +241,7 @@ bool validate_eh_runtime_plan(const EhRuntimePlan& plan,
                                        cross.group_eas.end());
     for (const EhRuntimeEntry& entry : plan.entries) {
         if (group_set.count(entry.ea) == 0) {
-            return fail(error, "eh-runtime EA " + hex_ea(entry.ea) +
+            return fail(error, "eh-runtime EA " + detail::format_ea_upper(entry.ea) +
                                    " is not present in the input group "
                                    "table");
         }
@@ -265,7 +251,7 @@ bool validate_eh_runtime_plan(const EhRuntimePlan& plan,
         if (entry.disposition == EhDisposition::HostOverride) {
             if (!has_host) {
                 return fail(error, "eh-runtime host_override EA " +
-                                       hex_ea(entry.ea) +
+                                       detail::format_ea_upper(entry.ea) +
                                        " has no HOST record in "
                                        "host-overrides.tsv");
             }
@@ -273,14 +259,14 @@ bool validate_eh_runtime_plan(const EhRuntimePlan& plan,
                 cross.host_overrides->entries.at(entry.ea).reason;
             if (reason != "crt_eh_runtime") {
                 return fail(error, "eh-runtime host_override EA " +
-                                       hex_ea(entry.ea) +
+                                       detail::format_ea_upper(entry.ea) +
                                        " has HOST reason '" + reason +
                                        "', expected crt_eh_runtime");
             }
         } else {
             if (has_host) {
                 return fail(error, "eh-runtime not_generated EA " +
-                                       hex_ea(entry.ea) +
+                                       detail::format_ea_upper(entry.ea) +
                                        " must not have a HOST record in "
                                        "host-overrides.tsv");
             }
@@ -288,7 +274,7 @@ bool validate_eh_runtime_plan(const EhRuntimePlan& plan,
         if (cross.manual_overrides != nullptr &&
             cross.manual_overrides->denied.count(entry.ea) != 0) {
             const auto denied = cross.manual_overrides->denied.find(entry.ea);
-            return fail(error, "eh-runtime EA " + hex_ea(entry.ea) +
+            return fail(error, "eh-runtime EA " + detail::format_ea_upper(entry.ea) +
                                    " conflicts with manual DENY (" +
                                    denied->second + ")");
         }
@@ -298,11 +284,11 @@ bool validate_eh_runtime_plan(const EhRuntimePlan& plan,
             if (host.reason != "crt_eh_runtime") continue;
             const EhRuntimeEntry* entry = plan.find(ea);
             if (entry == nullptr) {
-                return fail(error, "HOST crt_eh_runtime EA " + hex_ea(ea) +
+                return fail(error, "HOST crt_eh_runtime EA " + detail::format_ea_upper(ea) +
                                        " is not present in eh-runtime.tsv");
             }
             if (entry->disposition != EhDisposition::HostOverride) {
-                return fail(error, "HOST crt_eh_runtime EA " + hex_ea(ea) +
+                return fail(error, "HOST crt_eh_runtime EA " + detail::format_ea_upper(ea) +
                                        " must be host_override in "
                                        "eh-runtime.tsv");
             }

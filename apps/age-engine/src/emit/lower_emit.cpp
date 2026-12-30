@@ -261,7 +261,7 @@ void Lowerer::emit_pending_merge_edge(std::size_t from, std::size_t to,
                 if (!seen_origins.insert(origin).second) continue;
                 const PendingEntry src = pending_from_index(origin);
                 add_spot(src.push_ea, src.length, src.mnemonic,
-                         Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
+                         Reason::PushCrossBlock, detail + " @" + detail::format_ea_upper(at_ea),
                          src.op_class, src.form, "placeholder");
                 emit_manual_marker(code, src.push_ea, src.mnemonic,
                                    Reason::PushCrossBlock);
@@ -307,7 +307,7 @@ void Lowerer::clear_pending_with_spots(guest_ea at_ea,
             if (!seen_origins.insert(origin).second) continue;
             const PendingEntry src = pending_from_index(origin);
             add_spot(src.push_ea, src.length, src.mnemonic,
-                     Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
+                     Reason::PushCrossBlock, detail + " @" + detail::format_ea_upper(at_ea),
                      src.op_class, src.form, "placeholder");
             emit_manual_marker(code, src.push_ea, src.mnemonic,
                                Reason::PushCrossBlock);
@@ -433,7 +433,7 @@ void Lowerer::record_gate_diagnostics(const TargetInfo& target,
             add_spot(site_ea, site_length, mnemonic, Reason::CallArgMissing,
                      "missing stack argument at offset " +
                          std::to_string(offset) + " for call @" +
-                         hex_ea(site_ea),
+                         detail::format_ea_upper(site_ea),
                      "gp", "call", "placeholder");
             emit_manual_marker(code, site_ea, mnemonic,
                                Reason::CallArgMissing);
@@ -448,7 +448,7 @@ void Lowerer::record_gate_diagnostics(const TargetInfo& target,
                 const PendingEntry src = pending_from_index(origin);
                 add_spot(src.push_ea, src.length, src.mnemonic,
                          Reason::PushSurplus,
-                         "surplus pending push for call @" + hex_ea(site_ea),
+                         "surplus pending push for call @" + detail::format_ea_upper(site_ea),
                          src.op_class, src.form, "placeholder");
                 emit_manual_marker(code, src.push_ea, src.mnemonic,
                                    Reason::PushSurplus);
@@ -639,15 +639,15 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
     const bool saved_note_fallthrough = note_fallthrough_;
 
     const std::string label_prefix =
-        "L_inl_" + hex8(static_cast<u32>(insns_[call_index].ea)) + "_" +
-        hex8(static_cast<u32>(target));
+        "L_inl_" + detail::format_ea_bare(static_cast<u32>(insns_[call_index].ea)) + "_" +
+        detail::format_ea_bare(static_cast<u32>(target));
     const auto label_of = [&](std::size_t i) {
-        return label_prefix + "_" + hex8(static_cast<u32>(insns_[i].ea));
+        return label_prefix + "_" + detail::format_ea_bare(static_cast<u32>(insns_[i].ea));
     };
     const std::string end_label = label_prefix + "_end";
 
     std::string inline_code;
-    inline_code += kIndent + "// local thunk @" + hex_ea(target) +
+    inline_code += kIndent + "// local thunk @" + detail::format_ea_upper(target) +
                    " (same-function helper)\n";
     inline_active_.push_back(target);
     bool emitted_ok = true;
@@ -685,8 +685,8 @@ bool Lowerer::try_inline_intra_function_call(std::size_t call_index,
                 }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
-                    if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
-                        inline_code += kIndent + std::string(reg_name(reg)) +
+                    if (is_value_gpr_index(reg) && !is_abi_param_reg(reg)) {
+                        inline_code += kIndent + std::string(detail::value_gpr32_name(reg)) +
                                        " = 0;\n";
                     }
                 }
@@ -896,7 +896,7 @@ bool Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 args += pending_entry_value_expr(pending_[k]);
             }
             code += kIndent + "eax = rt::shim_" +
-                    hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
+                    detail::format_ea_bare(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
                     ");\n";
             ImportUse use;
             use.slot_ea = gate.target.slot_ea;
@@ -962,7 +962,7 @@ bool Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                             std::to_string(cur_x87_depth_ - st0_in + j);
             }
             const std::string callee = "guest_fn_" +
-                    hex8(static_cast<u32>(gate.target.target_ea));
+                    detail::format_ea_bare(static_cast<u32>(gate.target.target_ea));
             const abi::ReturnKind kind =
                 effective_return_kind(gate.target.abi->return_kind);
             if (!va_setup.empty()) code += va_setup;
@@ -1142,7 +1142,7 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     if (!snapshot_ok) {
         std::string detail = "pending snapshot not materialized";
         if (!plan.has_abs_target && plan.has_target_slot) {
-            detail = "target_slot=" + hex_ea(plan.target_slot) + "; " + detail;
+            detail = "target_slot=" + detail::format_ea_upper(plan.target_slot) + "; " + detail;
         }
         if (plan.has_override) {
             // Overrides fail closed: record the error (driver exits 2); no
@@ -1156,7 +1156,7 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
                 indirect_plans_[index] = plan;
             }
             result_.override_errors.push_back(
-                "override @" + hex_ea(insn.ea) +
+                "override @" + detail::format_ea_upper(insn.ea) +
                 ": pending snapshot not materialized");
             IncompatibleCall rec;
             rec.site_ea = insn.ea;
@@ -1405,7 +1405,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                 args += pending_entry_value_expr(pending_[k]);
             }
             code += kIndent + "return rt::shim_" +
-                    hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
+                    detail::format_ea_bare(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
                     ");\n";
             ImportUse use;
             use.slot_ea = gate.target.slot_ea;
@@ -1639,12 +1639,12 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
             }
             if (gate.target.target_ea == kSecurityCheckCookieEa) {
                 code += kIndent + "(void)guest_fn_" +
-                        hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                        detail::format_ea_bare(static_cast<u32>(gate.target.target_ea)) + "(" +
                         arg_text + ");\n";
                 code += kIndent + "return eax;\n";
             } else {
                 code += kIndent + "return guest_fn_" +
-                        hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                        detail::format_ea_bare(static_cast<u32>(gate.target.target_ea)) + "(" +
                         arg_text + ");\n";
             }
             pending_.clear();
@@ -1698,13 +1698,13 @@ void Lowerer::handle_manual_call(std::size_t index, Reason reason,
         for (const std::size_t origin : origins) {
             if (!first) full_detail += ",";
             first = false;
-            full_detail += hex_ea(insns_[origin].ea);
+            full_detail += detail::format_ea_upper(insns_[origin].ea);
         }
         for (const std::size_t origin : origins) {
             const PendingEntry src = pending_from_index(origin);
             add_spot(src.push_ea, src.length, src.mnemonic,
                      Reason::CallArgsUnconsumed,
-                     "consumed by manual call @" + hex_ea(insn.ea) + " " +
+                     "consumed by manual call @" + detail::format_ea_upper(insn.ea) + " " +
                          insn.mnemonic,
                      src.op_class, src.form, "manual_call_args");
             emit_manual_marker(code, src.push_ea, src.mnemonic,
@@ -1721,7 +1721,7 @@ void Lowerer::handle_manual_call(std::size_t index, Reason reason,
         emit_return_value(code, true);
     } else {
         code += kIndent + "eax = 0x00000000u; // " +
-                comment_safe("placeholder for MANUAL @" + hex_ea(insn.ea)) +
+                comment_safe("placeholder for MANUAL @" + detail::format_ea_upper(insn.ea)) +
                 "\n";
     }
     states_[index].primary_manual = true;
@@ -1741,9 +1741,9 @@ void Lowerer::handle_manual_instruction(std::size_t index, Reason reason,
     emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
     for (const u8 g : kValueGprs) {
         if ((insn.gpr_write_mask & gpr_bit(g)) == 0) continue;
-        code += kIndent + std::string(reg_name(g)) +
+        code += kIndent + std::string(detail::value_gpr32_name(g)) +
                 " = 0x00000000u; // " +
-                comment_safe("placeholder for MANUAL @" + hex_ea(insn.ea)) +
+                comment_safe("placeholder for MANUAL @" + detail::format_ea_upper(insn.ea)) +
                 "\n";
     }
     if (insn.op == Op::Push) {
@@ -1762,7 +1762,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         // int3 is a noreturn guest breakpoint trap. The runtime helper aborts
         // loudly; the placeholder return keeps the non-runtime stub well
         // formed on the unreachable path.
-        code += kIndent + "rt::trap(" + hex_u32(0xCCu) + ");\n";
+        code += kIndent + "rt::trap(" + detail::format_u32_literal(0xCCu) + ");\n";
         emit_return_value(code, true);
         return;
     }
@@ -1778,7 +1778,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         if (index < switch_plans_.size() && switch_plans_[index].valid) {
             const SwitchJumpPlan& plan = switch_plans_[index];
             code += kIndent + "switch (static_cast<std::uint32_t>(" +
-                    reg_name(plan.index_reg) + ")) {\n";
+                    detail::value_gpr32_name(plan.index_reg) + ")) {\n";
             struct CaseGroup {
                 guest_ea target_ea = 0;
                 std::vector<u32> labels;
@@ -1799,7 +1799,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             const std::string body_indent = kIndent + "    ";
             for (const CaseGroup& group : groups) {
                 for (const u32 label : group.labels) {
-                    code += kIndent + "case " + hex_u32(label) + ":\n";
+                    code += kIndent + "case " + detail::format_u32_literal(label) + ":\n";
                 }
                 const std::size_t target_block =
                     block_for_start(group.target_ea);
@@ -1807,8 +1807,8 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                     // Defensive: analyze_switch_jumps proved every target is
                     // a decoded instruction start, hence a block leader.
                     code += body_indent +
-                            "rt::manual_trap(" + hex_u32(in_.entry_ea) +
-                            ", " + hex_u32(insn.ea) +
+                            "rt::manual_trap(" + detail::format_u32_literal(in_.entry_ea) +
+                            ", " + detail::format_u32_literal(insn.ea) +
                             ", \"jmp\", \"indirect_jump\");\n";
                     continue;
                 }
@@ -1821,7 +1821,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             }
             code += kIndent + "default:\n";
             code += body_indent + "rt::manual_trap(" +
-                    hex_u32(in_.entry_ea) + ", " + hex_u32(insn.ea) +
+                    detail::format_u32_literal(in_.entry_ea) + ", " + detail::format_u32_literal(insn.ea) +
                     ", \"jmp\", \"indirect_jump\");\n";
             code += kIndent + "}\n";
             return;
@@ -1857,7 +1857,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                                     ready = false;
                                     fail_detail =
                                         "pending push @" +
-                                        hex_ea(entry.push_ea) + " width " +
+                                        detail::format_ea_upper(entry.push_ea) + " width " +
                                         std::to_string(entry.width_bits) +
                                         " != 32";
                                     break;
@@ -2006,7 +2006,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                             // import-thunk EA, which resolve_fn cannot
                             // dispatch).
                             target_expr = "rt::rd32(" +
-                                          hex_u32(static_cast<u32>(
+                                          detail::format_u32_literal(static_cast<u32>(
                                               plan.resolved_ea)) +
                                           ")";
                         }
@@ -2074,8 +2074,8 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             }
         }
         if (is_cxx_frame_handler3_funclet_tail(index)) {
-            code += kIndent + "rt::manual_trap(" + hex_u32(in_.entry_ea) +
-                    ", " + hex_u32(insn.ea) + ", \"jmp\", "
+            code += kIndent + "rt::manual_trap(" + detail::format_u32_literal(in_.entry_ea) +
+                    ", " + detail::format_u32_literal(insn.ea) + ", \"jmp\", "
                     "\"seh_cxx_frame_handler3\");\n";
             emit_return_value(code);
             return;
@@ -2123,7 +2123,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
     if (!target_valid) {
         reason = Reason::UnknownTarget;
         detail = insn.branch_target
-                     ? "conditional target " + hex_ea(*insn.branch_target) +
+                     ? "conditional target " + detail::format_ea_upper(*insn.branch_target) +
                            " is not a decoded block"
                      : std::string("conditional branch has no target");
     } else {
@@ -2211,14 +2211,14 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
     };
     if (insn.flow == FlowClass::Unsupported) {
         return fail(Reason::UnsupportedControlFlow,
-                    "unsupported control flow at " + hex_ea(insn.ea));
+                    "unsupported control flow at " + detail::format_ea_upper(insn.ea));
     }
     if ((insn.op == Op::Call || insn.op == Op::Jmp) &&
         insn.branch == BranchKind::Direct && insn.branch_target &&
         (*insn.branch_target == kAllocaProbeEa ||
          *insn.branch_target == kAllocaProbe8Ea)) {
         return fail(Reason::FrameModified,
-                    "dynamic frame allocation call at " + hex_ea(insn.ea));
+                    "dynamic frame allocation call at " + detail::format_ea_upper(insn.ea));
     }
     const auto assign_temp = [&](const std::string& name,
                                  const std::string& expr) {
@@ -2481,7 +2481,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         }
         const std::string width_text = std::to_string(string_plan.width);
         const std::string step =
-            hex_u32(static_cast<u32>(string_plan.width / 8u));
+            detail::format_u32_literal(static_cast<u32>(string_plan.width / 8u));
         const bool rep = string_plan.rep == 0xF3;
         const auto emit_step = [&](const std::string& indent) {
             if (string_plan.kind == StringOpKind::Movs) {
@@ -2530,9 +2530,9 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                         ? std::string("dyn_esp")
                         : (delta > 0
                                ? "(dyn_esp + " +
-                                     hex_u32(static_cast<u32>(delta)) + ")"
+                                     detail::format_u32_literal(static_cast<u32>(delta)) + ")"
                                : "(dyn_esp - " +
-                                     hex_u32(static_cast<u32>(-delta)) + ")");
+                                     detail::format_u32_literal(static_cast<u32>(-delta)) + ")");
                 const Operand& dst = insn.operands[0];
                 if (dst.kind == OperandKind::Reg) {
                     if (!assign_gpr(dst.reg, expr, code, fail_reason,
@@ -2596,7 +2596,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 const EspSlotAlloc& alloc = esp_slot_allocs_[slot_it->second];
                 const std::string slot_expr =
                     "(rt::frame_base() + " +
-                    hex_u32(static_cast<u32>(0u - alloc.frame_neg_offset)) +
+                    detail::format_u32_literal(static_cast<u32>(0u - alloc.frame_neg_offset)) +
                     ")";
                 if (!assign_gpr(insn.operands[0].reg, slot_expr, code,
                                 fail_reason, fail_detail)) {
@@ -2631,7 +2631,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             ReadResult value = read_operand(src, insn, false);
             if (!value.ok) return fail(value.reason, value.detail);
             const std::string masked =
-                "(" + value.expr + " & " + hex_u32(width_mask(src.width_bits)) +
+                "(" + value.expr + " & " + detail::format_u32_literal(width_mask(src.width_bits)) +
                 ")";
             if (!assign_gpr(dst.reg, masked, code, fail_reason, fail_detail)) {
                 temp_counter_ = saved_counter;
@@ -2648,7 +2648,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             const std::string lhs_val = mask_expr(old.expr, width);
             const std::string expr = "(~" + lhs_val + ")";
             const std::string result_expr =
-                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+                width == 32 ? expr : "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
             if (dst.kind == OperandKind::Reg) {
                 if (!assign_gpr(dst.reg, result_expr, code, fail_reason,
                                 fail_detail)) {
@@ -2730,11 +2730,11 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                         address = "rt::addr32(&" + slot->name + ")";
                         if (shift_bits != 0) {
                             address = "(" + address + " + " +
-                                      hex_u32(shift_bits / 8u) + ")";
+                                      detail::format_u32_literal(shift_bits / 8u) + ")";
                         }
                     } else {
                         address = "(rt::frame_base() + " +
-                                  hex_u32(plan.frame_offset) + ")";
+                                  detail::format_u32_literal(plan.frame_offset) + ")";
                     }
                 }
             } else if (plan.kind == MemPlan::Kind::StackParam) {
@@ -2769,7 +2769,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     }
                     if (plan.byte_offset != 0) {
                         address = "(" + address + " + " +
-                                  hex_u32(plan.byte_offset) + ")";
+                                  detail::format_u32_literal(plan.byte_offset) + ")";
                     }
                 }
             } else {
@@ -2815,7 +2815,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                         ? "(" + lhs_val + " - " + rhs_val + ")"
                         : "(" + lhs_val + " & " + rhs_val + ")";
                 if (width != 32) {
-                    expr = "(" + expr + " & " + hex_u32(mask) + ")";
+                    expr = "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
                 }
                 assign_temp(plan.result_temp, expr);
                 result = plan.result_temp;
@@ -2884,7 +2884,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 default: break;
             }
             std::string result_expr =
-                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+                width == 32 ? expr : "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
             std::string result;
             if (plan.need_result) {
                 assign_temp(plan.result_temp, result_expr);
@@ -2939,7 +2939,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 expr = "(0x00000000u - " + lhs_val + ")";
             }
             std::string result_expr =
-                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+                width == 32 ? expr : "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
             std::string result;
             if (plan.need_result) {
                 assign_temp(plan.result_temp, result_expr);
@@ -2998,7 +2998,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 lhs_val = plan.lhs_temp;
             }
             const std::string shift_expr =
-                variable ? "(ecx & 0x0000001fu)" : hex_u32(count);
+                variable ? "(ecx & 0x0000001fu)" : detail::format_u32_literal(count);
             std::string expr;
             if (insn.op == Op::Shl) {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + ") << " +
@@ -3040,16 +3040,16 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     expr = lhs_val;
                 } else if (insn.op == Op::Ror) {
                     expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
-                           hex_u32(eff_count) + ") | (" + lhs_val + " << " +
-                           hex_u32(width - eff_count) + "))";
+                           detail::format_u32_literal(eff_count) + ") | (" + lhs_val + " << " +
+                           detail::format_u32_literal(width - eff_count) + "))";
                 } else {
                     expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
-                           hex_u32(eff_count) + ") | (" + lhs_val + " >> " +
-                           hex_u32(width - eff_count) + "))";
+                           detail::format_u32_literal(eff_count) + ") | (" + lhs_val + " >> " +
+                           detail::format_u32_literal(width - eff_count) + "))";
                 }
             }
             if (width != 32) {
-                expr = "(" + expr + " & " + hex_u32(mask) + ")";
+                expr = "(" + expr + " & " + detail::format_u32_literal(mask) + ")";
             }
             std::string result;
             if (plan.need_result) {
@@ -3125,12 +3125,12 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 }
             } else if (insn.op == Op::Shld) {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
-                       hex_u32(count) + ") | (" + rhs_val + " >> " +
-                       hex_u32(32u - count) + "))";
+                       detail::format_u32_literal(count) + ") | (" + rhs_val + " >> " +
+                       detail::format_u32_literal(32u - count) + "))";
             } else {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + " >> " +
-                       hex_u32(count) + ") | (" + rhs_val + " << " +
-                       hex_u32(32u - count) + "))";
+                       detail::format_u32_literal(count) + ") | (" + rhs_val + " << " +
+                       detail::format_u32_literal(32u - count) + "))";
             }
             std::string result;
             if (plan.need_result) {
@@ -3184,9 +3184,9 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             const std::string rotated = new_temp();
             const u64 low_mask = (u64{1} << count) - 1u;
             code += kIndent + "std::uint64_t " + rotated + " = (" +
-                    shifted + " >> " + hex_u32(count) + ") | ((" + shifted +
+                    shifted + " >> " + detail::format_u32_literal(count) + ") | ((" + shifted +
                     " & " + hex_u64(low_mask) + ") << " +
-                    hex_u32(33u - count) + ");\n";
+                    detail::format_u32_literal(33u - count) + ");\n";
             const std::string result_expr =
                 "static_cast<std::uint32_t>(" + rotated + ")";
             std::string result;
@@ -3241,7 +3241,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             const Operand& bit_op = insn.operands[1];
             std::string index;
             if (bit_op.kind == OperandKind::Imm) {
-                index = hex_u32(static_cast<u32>(bit_op.imm));
+                index = detail::format_u32_literal(static_cast<u32>(bit_op.imm));
             } else {
                 ReadResult bit_reg = read_reg(bit_op.reg);
                 if (!bit_reg.ok) return fail(bit_reg.reason, bit_reg.detail);
@@ -3434,7 +3434,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                 ReadResult lhs = read_operand(src, insn, false);
                 if (!lhs.ok) return fail(lhs.reason, lhs.detail);
                 lhs_val = mask_expr(lhs.expr, width);
-                rhs_val = hex_u32(
+                rhs_val = detail::format_u32_literal(
                     static_cast<u32>(insn.operands[2].imm) & width_mask(width));
             }
             if (plan.need_lhs) {
@@ -3542,7 +3542,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             const Operand& src = insn.operands[0];
             std::string value;
             if (src.kind == OperandKind::Imm) {
-                value = hex_u32(static_cast<u32>(src.imm));
+                value = detail::format_u32_literal(static_cast<u32>(src.imm));
             } else {
                 ReadResult read = read_operand(src, insn, false);
                 if (!read.ok) return fail(read.reason, read.detail);
@@ -3571,7 +3571,7 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     code += kIndent + "// " +
                             comment_safe("caller-cleanup discard: " +
                                          insn.mnemonic + " @" +
-                                         hex_ea(insn.ea)) +
+                                         detail::format_ea_upper(insn.ea)) +
                             "\n";
                     break;
                 }
@@ -3672,13 +3672,13 @@ void Lowerer::emit_body(std::string* body) {
                 // live in the guest frame stack via FrameScope rather than host
                 // stack frame_buf[] or promoted 4-byte scalars.
                 *body += kIndent + "rt::FrameScope frame_scope(" +
-                         hex_u32(static_cast<u32>(buf_size)) + ");\n";
+                         detail::format_u32_literal(static_cast<u32>(buf_size)) + ");\n";
                 *body += kIndent +
                          "std::uint8_t* const frame_buf = " +
                          (legacy_frame_buffer_mode_
                               ? std::string("rt::frame_buf_ptr(")
                               : std::string("rt::frame_buf_ptr_uninit(")) +
-                         hex_u32(static_cast<u32>(buf_size)) + ");\n";
+                         detail::format_u32_literal(static_cast<u32>(buf_size)) + ");\n";
             }
         }
         for (const auto& [stack_off, slot] : fuzzy_sp_arg_buf_off_) {
@@ -3715,7 +3715,7 @@ void Lowerer::emit_body(std::string* body) {
     // function parameters themselves (same names). No flag variables exist.
     for (const u8 g : kValueGprs) {
         if (!is_abi_param_reg(g)) {
-            *body += kIndent + "std::uint32_t " + reg_name(g) + " = 0;\n";
+            *body += kIndent + "std::uint32_t " + detail::value_gpr32_name(g) + " = 0;\n";
         }
     }
     // P0.1/P1.6: pN is declared at function scope ONLY when its snapshot is
@@ -3926,8 +3926,8 @@ void Lowerer::emit_body(std::string* body) {
                 }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;
-                    if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
-                        block_text += kIndent + std::string(reg_name(reg)) +
+                    if (is_value_gpr_index(reg) && !is_abi_param_reg(reg)) {
+                        block_text += kIndent + std::string(detail::value_gpr32_name(reg)) +
                                       " = 0;\n";
                     }
                 }
@@ -4417,7 +4417,7 @@ EmitResult Lowerer::run() {
         std::string old_detail = plan.note;
         if (plan.has_abs_target) {
             const std::string abs =
-                "target_abs=" + hex_ea(plan.abs_target);
+                "target_abs=" + detail::format_ea_upper(plan.abs_target);
             old_detail = old_detail.empty() ? abs : abs + "; " + old_detail;
         }
         if (in_.target_index == nullptr) {
@@ -4541,12 +4541,12 @@ EmitResult Lowerer::run() {
             // previously lived in a non-zeroed FrameScope stays uninitialized.
             const u32 buf_bytes = static_cast<u32>(frame_bytes_);
             text += kIndent + "rt::FrameScope frame_scope(" +
-                    hex_u32(buf_bytes) + ");\n";
+                    detail::format_u32_literal(buf_bytes) + ");\n";
             text += kIndent + "std::uint8_t* const frame_buf = " +
                     (legacy_frame_buffer_mode_
                          ? std::string("rt::frame_buf_ptr(")
                          : std::string("rt::frame_buf_ptr_uninit(")) +
-                    hex_u32(buf_bytes) + ");\n";
+                    detail::format_u32_literal(buf_bytes) + ");\n";
             text += kIndent + "std::uint32_t dyn_esp = 0;\n";
         } else if (!uses_dyn_alloca_16_ && frame_buffer_mode_) {
             // Large non-dyn frame image: emit_body already declared the single
@@ -4554,7 +4554,7 @@ EmitResult Lowerer::run() {
             // the body is valid (FrameScope keeps EBP == frame_base()).
         } else {
             text += kIndent + "rt::FrameScope frame_scope(" +
-                    hex_u32(frame_usage.frame_bytes) + ");\n";
+                    detail::format_u32_literal(frame_usage.frame_bytes) + ");\n";
             if (uses_dyn_alloca_16_) {
                 text += kIndent + "std::uint32_t dyn_esp = 0;\n";
             }

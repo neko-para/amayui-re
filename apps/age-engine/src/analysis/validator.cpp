@@ -278,12 +278,6 @@ namespace {
 constexpr FlagsMask kUnionTrackedFlags =
     kFlagCf | kFlagZf | kFlagSf | kFlagOf;
 
-std::string union_format_ea(guest_ea ea) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08x", static_cast<unsigned>(ea));
-    return buffer;
-}
-
 Diagnostic make_union_insn_diag(const DecodedInsn& insn, const char* code,
                                 const char* form, std::string reason,
                                 std::optional<guest_ea> fn_ea,
@@ -301,7 +295,7 @@ Diagnostic make_union_insn_diag(const DecodedInsn& insn, const char* code,
     }
     diagnostic.form = form;
     diagnostic.reason =
-        "[" + union_format_ea(insn.ea) + "] " + std::move(reason);
+        "[" + detail::format_ea(insn.ea) + "] " + std::move(reason);
     return diagnostic;
 }
 
@@ -344,13 +338,6 @@ bool union_is_gpr32(const Operand& op, u8* index = nullptr) {
         *index = op.reg.index;
     }
     return true;
-}
-
-bool union_is_value_gpr32(const Operand& op, u8* index = nullptr) {
-    if (!union_is_gpr32(op, index)) {
-        return false;
-    }
-    return !union_is_esp(op.reg) && !union_is_ebp(op.reg);
 }
 
 bool union_is_gpr8(const Operand& op, u8* parent = nullptr,
@@ -855,7 +842,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                 if (dst.kind == OperandKind::Mem &&
                     src.kind == OperandKind::Reg) {
                     u8 reg = 0;
-                    if (!union_is_value_gpr32(src, &reg)) {
+                    if (!detail::is_value_gpr32(src, &reg)) {
                         return fail_parse(kDiagCodeFormUnsupported,
                                           "mov fs:[0],r requires a non-frame "
                                           "32-bit GPR source");
@@ -882,7 +869,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                 if (dst.kind == OperandKind::Reg &&
                     src.kind == OperandKind::Mem) {
                     u8 reg = 0;
-                    if (!union_is_value_gpr32(dst, &reg)) {
+                    if (!detail::is_value_gpr32(dst, &reg)) {
                         return fail_parse(kDiagCodeFormUnsupported,
                                           "mov r,fs:[0] requires a non-frame "
                                           "32-bit GPR destination");
@@ -1146,7 +1133,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                     break;
                 }
             }
-            if (!union_is_value_gpr32(insn.operands[0], &dst32)) {
+            if (!detail::is_value_gpr32(insn.operands[0], &dst32)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "lea destination must be a non-frame 32-bit "
                                   "GPR");
@@ -1276,7 +1263,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             u8 dst_offset = 0;
             u8 dst32 = 0;
             if (dst.kind == OperandKind::Reg) {
-                if (union_is_value_gpr32(dst, &dst32)) {
+                if (detail::is_value_gpr32(dst, &dst32)) {
                     width = 32;
                     dst_is_reg = true;
                     dst_parent = dst32;
@@ -1410,7 +1397,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
             u8 dst32 = 0;
-            if (!union_is_value_gpr32(dst, &dst32)) {
+            if (!detail::is_value_gpr32(dst, &dst32)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "sbb destination must be a non-frame 32-bit "
                                   "GPR");
@@ -1418,7 +1405,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             union_add_effect(result, dst32, 32, 0, true, true);
             if (src.kind == OperandKind::Reg) {
                 u8 src32 = 0;
-                if (!union_is_value_gpr32(src, &src32)) {
+                if (!detail::is_value_gpr32(src, &src32)) {
                     return fail_parse(kDiagCodeFormUnsupported,
                                       "sbb source must be a non-frame 32-bit "
                                       "GPR");
@@ -1462,7 +1449,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "idiv requires exactly one operand");
             }
             u8 src = 0;
-            if (!union_is_value_gpr32(insn.operands[0], &src)) {
+            if (!detail::is_value_gpr32(insn.operands[0], &src)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "idiv source must be a non-frame 32-bit GPR "
                                   "(memory, 8/16-bit and imul forms are outside "
@@ -1495,7 +1482,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "mul requires exactly one operand");
             }
             u8 src = 0;
-            if (!union_is_value_gpr32(insn.operands[0], &src)) {
+            if (!detail::is_value_gpr32(insn.operands[0], &src)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "mul source must be a non-frame 32-bit GPR "
                                   "(memory, 16-bit and imul forms are outside "
@@ -1549,7 +1536,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "neg requires exactly one operand");
             }
             u8 idx = 0;
-            if (!union_is_value_gpr32(insn.operands[0], &idx)) {
+            if (!detail::is_value_gpr32(insn.operands[0], &idx)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "neg requires a non-frame 32-bit GPR operand");
             }
@@ -1566,7 +1553,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             }
             if (insn.operands[0].kind == OperandKind::Reg) {
                 u8 idx = 0;
-                if (!union_is_value_gpr32(insn.operands[0], &idx)) {
+                if (!detail::is_value_gpr32(insn.operands[0], &idx)) {
                     return fail_parse(kDiagCodeFormUnsupported,
                                       "inc/dec requires a non-frame 32-bit "
                                       "GPR");
@@ -1593,7 +1580,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
         case Op::Shr:
         case Op::Shl: {
             if (insn.operand_count != 2 ||
-                !union_is_value_gpr32(insn.operands[0])) {
+                !detail::is_value_gpr32(insn.operands[0], nullptr)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "shift requires a non-frame 32-bit GPR "
                                   "destination and an imm8 count");
@@ -1605,7 +1592,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "shift count must be an 8-bit immediate");
             }
             u8 idx = 0;
-            union_is_value_gpr32(insn.operands[0], &idx);
+            detail::is_value_gpr32(insn.operands[0], &idx);
             union_add_effect(result, idx, 32, 0, true, true);
             const u32 masked = static_cast<u32>(count.imm) & 0x1Fu;
             if (masked != 0) {
@@ -1617,7 +1604,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
         }
         case Op::Rol: {
             if (insn.operand_count != 2 ||
-                !union_is_value_gpr32(insn.operands[0])) {
+                !detail::is_value_gpr32(insn.operands[0], nullptr)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "rol requires a non-frame 32-bit GPR "
                                   "destination and an imm8 count");
@@ -1629,7 +1616,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "rol count must be an 8-bit immediate");
             }
             u8 idx = 0;
-            union_is_value_gpr32(insn.operands[0], &idx);
+            detail::is_value_gpr32(insn.operands[0], &idx);
             union_add_effect(result, idx, 32, 0, true, true);
             // 32-bit rotate counts are masked to 5 bits. CF is defined for any
             // nonzero count; OF is defined only for count 1 and undefined for
@@ -1656,7 +1643,7 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                 insn.operand_count == 1 &&
                 insn.operands[0].kind == OperandKind::Reg) {
                 u8 reg = 0;
-                if (union_is_value_gpr32(insn.operands[0], &reg)) {
+                if (detail::is_value_gpr32(insn.operands[0], &reg)) {
                     // Indirect register tail jump (virtual dispatch). The
                     // analyzer treats it as a terminal tail return; Action
                     // lowering rejects it until a dynamic tail-call form exists.
@@ -2006,7 +1993,7 @@ bool unified_is_ecx_setup(const DecodedInsn& insn, const InsnEffects& eff) {
             return false;
         }
         u8 src = 0;
-        if (!union_is_value_gpr32(insn.operands[1], &src) ||
+        if (!detail::is_value_gpr32(insn.operands[1], &src) ||
             eff.regs.size() != 2) {
             return false;
         }
@@ -2776,7 +2763,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 return fail_at(
                     cfg->insns[source_index].insn, prologue_form,
                     "control flow enters the function prologue region at " +
-                        union_format_ea(cfg->insns[target_index].insn.ea));
+                        detail::format_ea(cfg->insns[target_index].insn.ea));
             }
         }
     }
@@ -3312,8 +3299,8 @@ bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
         if (exclusion.begin >= exclusion.end) {
             return fail(
                 kDiagCodeLayoutMismatch, "gen_function_range",
-                "non-normal range [" + union_format_ea(exclusion.begin) +
-                    ", " + union_format_ea(exclusion.end) +
+                "non-normal range [" + detail::format_ea(exclusion.begin) +
+                    ", " + detail::format_ea(exclusion.end) +
                     ") is empty or reversed");
         }
         result.excluded_ranges.push_back(exclusion);
@@ -3353,11 +3340,11 @@ bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
                     return fail(
                         kDiagCodeLayoutMismatch, "gen_function_range",
                         "non-normal range [" +
-                            union_format_ea(exclusion.begin) + ", " +
-                            union_format_ea(exclusion.end) +
+                            detail::format_ea(exclusion.begin) + ", " +
+                            detail::format_ea(exclusion.end) +
                             ") intersects normal window [" +
-                            union_format_ea(range.begin) + ", " +
-                            union_format_ea(range.end) + ")");
+                            detail::format_ea(range.begin) + ", " +
+                            detail::format_ea(range.end) + ")");
                 }
             }
         }
@@ -3389,7 +3376,7 @@ bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
                 return fail(
                     kDiagCodeLayoutMismatch, "gen_function_range",
                     "non-normal ranges cover the function entry " +
-                        union_format_ea(function_ea));
+                        detail::format_ea(function_ea));
             }
         }
         u64 cursor = function_ea;
@@ -4413,7 +4400,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         "cfg_join",
                         "CFG paths join with different frame/callee-saved "
                         "state at " +
-                            union_format_ea(
+                            detail::format_ea(
                                 result.cfg.blocks[successor].begin));
                 }
                 if (!same_state(merged, *in_states[successor])) {
@@ -4434,7 +4421,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         if (!in_states[block_index].has_value()) {
             return fail_function(kDiagCodeFormUnsupported, "cfg_state",
                                  "reachable block has no dataflow state at " +
-                                     union_format_ea(
+                                     detail::format_ea(
                                          result.cfg.blocks[block_index].begin));
         }
         Diagnostic error;
@@ -4464,7 +4451,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             return fail_function(kDiagCodeFormUnsupported,
                 "insn_definedness",
                 "CFG instruction at " +
-                    union_format_ea(result.insns[i].insn.ea) +
+                    detail::format_ea(result.insns[i].insn.ea) +
                     " has no definedness fact");
         }
     }
@@ -5098,7 +5085,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 "callee-saved register " +
                     std::string(detail::gpr32_name(
                         static_cast<u8>(saved.reg))) +
-                    " is saved at " + union_format_ea(saved.save_ea) +
+                    " is saved at " + detail::format_ea(saved.save_ea) +
                     " but never restored on a path to a normal return");
         }
         restored.restore_eas = sites;
@@ -5375,7 +5362,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             return fail_function(kDiagCodeFormUnsupported, "normal_returns",
                                  "no dataflow state recorded for normal "
                                  "return at " +
-                                     union_format_ea(normal_return.ea));
+                                     detail::format_ea(normal_return.ea));
         }
         const State& state = found->second;
         for (u8 gpr : kReturnRegs) {

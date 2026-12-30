@@ -98,11 +98,8 @@ inline constexpr bool is_divmod64_helper(guest_ea ea) {
 // Host-resource safety cap for emitted static frame storage.
 inline constexpr std::uint64_t kMaxFrameBytes = 64u * 1024u;
 
-const char* reg_name(u8 index);
-
-bool is_value_gpr(u8 index);
-
-bool is_save_reg(u8 index);
+using detail::is_save_reg;
+using detail::is_value_gpr_index;
 
 bool is_push_imm_insn(const DecodedInsn& insn, bool want_imm32);
 
@@ -134,11 +131,8 @@ bool is_seh_epilog4_tail(const std::vector<DecodedInsn>& insns,
 // for the unreachable-block local-manual downgrade in frame_check().
 bool is_mov_esp_from_ebp_disp(const DecodedInsn& insn);
 
-u8 gpr_bit(u8 index);
-
-u32 width_mask(u8 bits);
-
-std::string hex_u32(u32 value);
+using detail::gpr_bit;
+using detail::width_mask;
 
 // Compact literal used for frame_buf sizes/offsets (the array size is a
 // plain constant like `0x30`, not the padded `0x00000030u` form).
@@ -160,14 +154,10 @@ FrameUsage scan_frame_usage(const std::string& body);
 
 std::string hex_u64(u64 value);
 
-std::string hex_ea(guest_ea value);
-
 // Unknown and U32 share the std::uint32_t emission form.
 abi::ReturnKind effective_return_kind(abi::ReturnKind kind);
 
 u8 resolution_st0_inputs(const abi::BodyAbiResolution& abi);
-
-std::string hex8(u32 value);
 
 std::string label_for(guest_ea value);
 

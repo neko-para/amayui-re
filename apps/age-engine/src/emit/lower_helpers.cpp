@@ -1,3 +1,4 @@
+#include "analysis/emit_util.h"
 #include "emit/lower_internal.h"
 
 namespace age::engine::codegen::emit {
@@ -64,23 +65,6 @@ bool is_known_noreturn_symbol(std::string_view symbol) {
 // TerminateProcess; its trailing `pop esi; retn` is unreachable.
 bool is_known_noreturn_address(guest_ea ea) {
     return ea == 0x004F1557u;
-}
-
-const char* reg_name(u8 index) {
-    static constexpr const char* kNames[8] = {
-        "eax", "ecx", "edx", "ebx", nullptr, nullptr, "esi", "edi",
-    };
-    if (index >= 8) return "";
-    const char* name = kNames[index];
-    return name == nullptr ? "" : name;
-}
-
-bool is_value_gpr(u8 index) {
-    return index < 8 && index != 4 && index != 5;
-}
-
-bool is_save_reg(u8 index) {
-    return index == 3 || index == 5 || index == 6 || index == 7;
 }
 
 bool is_push_imm_insn(const DecodedInsn& insn, bool want_imm32) {
@@ -213,23 +197,6 @@ bool is_mov_esp_from_ebp_disp(const DecodedInsn& insn) {
     return true;
 }
 
-u8 gpr_bit(u8 index) {
-    return static_cast<u8>(1u << index);
-}
-
-u32 width_mask(u8 bits) {
-    if (bits == 32) return 0xFFFFFFFFu;
-    if (bits == 0 || bits >= 32) return 0u;
-    return (1u << bits) - 1u;
-}
-
-std::string hex_u32(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08xu",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
 // Compact literal used for frame_buf sizes/offsets (the array size is a
 // plain constant like `0x30`, not the padded `0x00000030u` form).
 std::string hex_compact(std::uint64_t value) {
@@ -302,13 +269,6 @@ std::string hex_u64(u64 value) {
     return buffer;
 }
 
-std::string hex_ea(guest_ea value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
 // Unknown and U32 share the std::uint32_t emission form.
 abi::ReturnKind effective_return_kind(abi::ReturnKind kind) {
     return kind == abi::ReturnKind::Unknown ? abi::ReturnKind::U32 : kind;
@@ -319,20 +279,13 @@ u8 resolution_st0_inputs(const abi::BodyAbiResolution& abi) {
     return abi.st0 ? static_cast<u8>(1u) : static_cast<u8>(0u);
 }
 
-std::string hex8(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
 std::string label_for(guest_ea value) {
-    return "L_" + hex8(static_cast<u32>(value));
+    return "L_" + detail::format_ea_bare(static_cast<u32>(value));
 }
 
 std::string mask_expr(const std::string& expr, u8 width) {
     if (width == 32) return expr;
-    return "(" + expr + " & " + hex_u32(width_mask(width)) + ")";
+    return "(" + expr + " & " + detail::format_u32_literal(width_mask(width)) + ")";
 }
 
 // Even parity of the low byte (x86 PF).
@@ -1240,7 +1193,7 @@ bool is_atomic_like(const DecodedInsn& insn) {
 bool is_atomic_reg32(const Operand& op) {
     return op.kind == OperandKind::Reg && op.width_bits == 32 &&
            op.reg.cls == RegClass::Gpr32 && op.reg.index < 8 &&
-           is_value_gpr(op.reg.index);
+           is_value_gpr_index(op.reg.index);
 }
 
 bool is_atomic_mem32(const DecodedInsn& insn, const Operand& op) {

@@ -949,10 +949,10 @@ std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
     std::string expr = name;
     if (plan.shift_bits != 0) {
         expr = "(" + name + " >> " +
-               hex_u32(static_cast<u32>(plan.shift_bits)) + ")";
+               detail::format_u32_literal(static_cast<u32>(plan.shift_bits)) + ")";
     }
     if (!(width == 32 && plan.shift_bits == 0)) {
-        expr = "(" + expr + " & " + hex_u32(width_mask(width)) + ")";
+        expr = "(" + expr + " & " + detail::format_u32_literal(width_mask(width)) + ")";
     }
     if (arg64) {
         expr = "static_cast<std::uint32_t>(" + expr + ")";
@@ -995,23 +995,23 @@ std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
         std::string rhs;
         if (shift == 0) {
             rhs = "(" + value + " & " +
-                  hex_u32(static_cast<u32>(mask)) + ")";
+                  detail::format_u32_literal(static_cast<u32>(mask)) + ")";
         } else {
             rhs = "(static_cast<std::uint64_t>(" + value + " & " +
-                  hex_u32(static_cast<u32>(mask)) + ") << " +
-                  hex_u32(shift) + ")";
+                  detail::format_u32_literal(static_cast<u32>(mask)) + ") << " +
+                  detail::format_u32_literal(shift) + ")";
         }
         return name + " = (" + name + " & " + hex_u64(keep) + ") | " + rhs;
     }
     const u32 keep = ~(static_cast<u32>(mask) << shift);
     std::string rhs;
     if (shift == 0) {
-        rhs = "(" + value + " & " + hex_u32(static_cast<u32>(mask)) + ")";
+        rhs = "(" + value + " & " + detail::format_u32_literal(static_cast<u32>(mask)) + ")";
     } else {
-        rhs = "((" + value + " & " + hex_u32(static_cast<u32>(mask)) +
-              ") << " + hex_u32(shift) + ")";
+        rhs = "((" + value + " & " + detail::format_u32_literal(static_cast<u32>(mask)) +
+              ") << " + detail::format_u32_literal(shift) + ")";
     }
-    return name + " = (" + name + " & " + hex_u32(keep) + ") | " + rhs;
+    return name + " = (" + name + " & " + detail::format_u32_literal(keep) + ") | " + rhs;
 }
 
 std::string Lowerer::x87_memory_address(const X87MemPlan& plan,
@@ -1030,7 +1030,7 @@ std::string Lowerer::x87_memory_address(const X87MemPlan& plan,
                 return "rt::addr32(&frame_buf[" + hex_compact(*off) + "])";
             }
         }
-        return "rt::frame_base() + " + hex_u32(plan.frame_offset);
+        return "rt::frame_base() + " + detail::format_u32_literal(plan.frame_offset);
     }
     return read_address(mem);
 }
@@ -1768,7 +1768,7 @@ std::string Lowerer::read_mmx64(const DecodedInsn& insn,
             return promoted_local_read(*slot, shift_bits, 64);
         }
         const std::string address =
-            "rt::frame_base() + " + hex_u32(plan.frame_offset);
+            "rt::frame_base() + " + detail::format_u32_literal(plan.frame_offset);
         return combine("rt::rd32(" + address + ")",
                        "rt::rd32((" + address + ") + 4u)");
     }
@@ -1843,7 +1843,7 @@ bool Lowerer::write_mmx64(const Operand& dst,
     }
     std::string address;
     if (plan.kind == MemPlan::Kind::FrameLocal) {
-        address = "rt::frame_base() + " + hex_u32(plan.frame_offset);
+        address = "rt::frame_base() + " + detail::format_u32_literal(plan.frame_offset);
     } else {
         address = read_address(dst.mem);
     }

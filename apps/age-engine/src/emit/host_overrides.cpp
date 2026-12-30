@@ -1,4 +1,6 @@
 #include "emit/host_overrides.h"
+#include "analysis/emit_util.h"
+#include "core/text_util.h"
 
 #include <array>
 #include <cstdio>
@@ -8,66 +10,14 @@
 namespace age::engine::codegen::emit {
 namespace {
 
-constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 32;
-
-std::string hex_ea(guest_ea value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08X",
-                  static_cast<unsigned>(value));
-    return buffer;
-}
-
-bool parse_host_ea(std::string_view text, guest_ea* out) {
-    if (text.size() > 2 && text[0] == '0' &&
-        (text[1] == 'x' || text[1] == 'X')) {
-        text.remove_prefix(2);
-    }
-    if (text.empty()) return false;
-    std::uint64_t value = 0;
-    for (const char ch : text) {
-        unsigned digit = 0;
-        if (ch >= '0' && ch <= '9') {
-            digit = static_cast<unsigned>(ch - '0');
-        } else if (ch >= 'a' && ch <= 'f') {
-            digit = static_cast<unsigned>(ch - 'a' + 10);
-        } else if (ch >= 'A' && ch <= 'F') {
-            digit = static_cast<unsigned>(ch - 'A' + 10);
-        } else {
-            return false;
-        }
-        value = value * 16u + digit;
-        if (value >= kAddressSpaceEnd) return false;
-    }
-    if (value == 0) return false;
-    *out = static_cast<guest_ea>(value);
-    return true;
-}
-
-std::string comment_safe(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (const char ch : text) {
-        out.push_back(ch == '\t' || ch == '\n' || ch == '\r' ? ' ' : ch);
-    }
-    return out;
-}
-
-bool fail(std::string* error, const std::string& message) {
-    if (error != nullptr) *error = message;
-    return false;
-}
+using util::fail;
 
 }  // namespace
 
 bool parse_host_overrides(std::string_view text, HostBodyOverrides* out,
                           std::string* error) {
     if (out == nullptr) return fail(error, "host overrides output is null");
-    if (text.size() >= 3 &&
-        static_cast<unsigned char>(text[0]) == 0xEF &&
-        static_cast<unsigned char>(text[1]) == 0xBB &&
-        static_cast<unsigned char>(text[2]) == 0xBF) {
-        text.remove_prefix(3);
-    }
+    text = util::strip_utf8_bom(text);
     HostBodyOverrides parsed;
     std::size_t line_number = 0;
     std::size_t begin = 0;
@@ -76,8 +26,7 @@ bool parse_host_overrides(std::string_view text, HostBodyOverrides* out,
         const bool last = end == std::string_view::npos;
         if (last) end = text.size();
         ++line_number;
-        std::string_view line = text.substr(begin, end - begin);
-        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        std::string_view line = util::trim_cr(text.substr(begin, end - begin));
         if (line.find('\r') != std::string_view::npos) {
             return fail(error, "host overrides line " +
                                    std::to_string(line_number) +
@@ -119,7 +68,7 @@ bool parse_host_overrides(std::string_view text, HostBodyOverrides* out,
                                    std::string(fields[0]) + "'");
         }
         HostBodyOverride entry;
-        if (!parse_host_ea(fields[1], &entry.ea)) {
+        if (!util::parse_hex_u32(fields[1], entry.ea) || entry.ea == 0) {
             return fail(error, "host overrides line " +
                                    std::to_string(line_number) +
                                    ": invalid or zero EA '" +
@@ -141,7 +90,7 @@ bool parse_host_overrides(std::string_view text, HostBodyOverrides* out,
             return fail(error, "host overrides line " +
                                    std::to_string(line_number) +
                                    ": duplicate host override EA " +
-                                   hex_ea(entry.ea));
+                                   detail::format_ea_upper(entry.ea));
         }
         parsed.entries.emplace(entry.ea, std::move(entry));
         if (last) break;
@@ -173,9 +122,9 @@ bool load_host_overrides_file(const std::string& path,
 EmitResult make_host_override_result(const HostBodyOverride& entry) {
     EmitResult result;
     result.status = EmitStatus::HostOverride;
-    result.definition = "// host-implemented: " + hex_ea(entry.ea) + " " +
-                        comment_safe(entry.reason) + " - " +
-                        comment_safe(entry.note) + "\n";
+    result.definition = "// host-implemented: " + detail::format_ea_upper(entry.ea) + " " +
+                        util::sanitize_tsv_field(entry.reason) + " - " +
+                        util::sanitize_tsv_field(entry.note) + "\n";
     result.detail = entry.note;
     return result;
 }
@@ -185,7 +134,7 @@ bool validate_host_override_abi(const HostBodyOverride& entry,
                                 std::string* error) {
     if (resolution.generated) return true;
     return fail(error,
-                "host override " + hex_ea(entry.ea) +
+                "host override " + detail::format_ea_upper(entry.ea) +
                     " has no generated ABI; provide a confirmed ABI in "
                     "manual-overrides.tsv (GROUP/MEMBER plus RET/RETEA)");
 }

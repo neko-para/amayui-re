@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "analysis/emit_util.h"
+
 namespace age::engine::abi {
 namespace {
 
@@ -12,11 +14,8 @@ using codegen::Op;
 using codegen::Operand;
 using codegen::OperandKind;
 using codegen::Reg;
+using codegen::detail::gpr_bit;
 using codegen::RegClass;
-
-constexpr std::uint8_t gpr_bit(Gpr32 gpr) noexcept {
-    return static_cast<std::uint8_t>(1u << static_cast<unsigned>(gpr));
-}
 
 std::uint8_t reg_mask_bit(Reg reg) noexcept {
     switch (reg.cls) {
@@ -99,26 +98,26 @@ GprRW gpr_rw_of(const codegen::DecodedInsn& insn) noexcept {
             return rw;
 
         case Op::Pop:
-            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Esp));
+            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             if (insn.operand_count >= 1) add_write_dest(rw, op0);
-            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(Gpr32::Esp));
+            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             return rw;
 
         case Op::Push:
-            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Esp));
+            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             if (insn.operand_count >= 1) add_read_operand(rw, op0);
-            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(Gpr32::Esp));
+            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             return rw;
 
         case Op::Leave:
-            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Ebp));
+            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Ebp)));
             rw.write = static_cast<std::uint8_t>(
-                rw.write | gpr_bit(Gpr32::Esp) | gpr_bit(Gpr32::Ebp));
+                rw.write | gpr_bit(static_cast<u8>(Gpr32::Esp)) | gpr_bit(static_cast<u8>(Gpr32::Ebp)));
             return rw;
 
         case Op::Ret:
-            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Esp));
-            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(Gpr32::Esp));
+            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Esp)));
+            rw.write = static_cast<std::uint8_t>(rw.write | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             return rw;
 
         // Self-zeroing idioms: xor r32, r32 / sub r32, r32 -> pure write.
@@ -193,46 +192,46 @@ GprRW gpr_rw_of(const codegen::DecodedInsn& insn) noexcept {
             return rw;
 
         case Op::Cdq:
-            rw.read = gpr_bit(Gpr32::Eax);
-            rw.write = gpr_bit(Gpr32::Edx);
+            rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
+            rw.write = gpr_bit(static_cast<u8>(Gpr32::Edx));
             return rw;
 
         case Op::Cwde:
-            rw.read = gpr_bit(Gpr32::Eax);
-            rw.write = gpr_bit(Gpr32::Eax);
+            rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
+            rw.write = gpr_bit(static_cast<u8>(Gpr32::Eax));
             return rw;
 
         case Op::Cbw:
         case Op::Cwd:
             // Partial 16-bit write: preserve upper bits, do not kill.
-            rw.read = gpr_bit(Gpr32::Eax);
+            rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
             if (insn.op == Op::Cwd) {
-                rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Edx));
+                rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Edx)));
             }
             return rw;
 
         case Op::Mul:
-            rw.read = gpr_bit(Gpr32::Eax);
+            rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
             if (insn.operand_count >= 1) add_read_operand(rw, op0);
             if (insn.operand_width_bits == 32) {
                 rw.write = static_cast<std::uint8_t>(
-                    gpr_bit(Gpr32::Eax) | gpr_bit(Gpr32::Edx));
+                    gpr_bit(static_cast<u8>(Gpr32::Eax)) | gpr_bit(static_cast<u8>(Gpr32::Edx)));
             } else {
                 rw.read = static_cast<std::uint8_t>(
-                    rw.read | gpr_bit(Gpr32::Edx));
+                    rw.read | gpr_bit(static_cast<u8>(Gpr32::Edx)));
             }
             return rw;
 
         case Op::Imul:
             if (insn.operand_count == 1) {
-                rw.read = gpr_bit(Gpr32::Eax);
+                rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
                 add_read_operand(rw, op0);
                 if (insn.operand_width_bits == 32) {
                     rw.write = static_cast<std::uint8_t>(
-                        gpr_bit(Gpr32::Eax) | gpr_bit(Gpr32::Edx));
+                        gpr_bit(static_cast<u8>(Gpr32::Eax)) | gpr_bit(static_cast<u8>(Gpr32::Edx)));
                 } else {
                     rw.read = static_cast<std::uint8_t>(
-                        rw.read | gpr_bit(Gpr32::Edx));
+                        rw.read | gpr_bit(static_cast<u8>(Gpr32::Edx)));
                 }
             } else if (insn.operand_count == 2) {
                 add_read_operand(rw, op0);
@@ -250,7 +249,7 @@ GprRW gpr_rw_of(const codegen::DecodedInsn& insn) noexcept {
             // May trap (#DE) mid-instruction: conservatively read all inputs
             // and do not kill.
             rw.read = static_cast<std::uint8_t>(
-                gpr_bit(Gpr32::Eax) | gpr_bit(Gpr32::Edx));
+                gpr_bit(static_cast<u8>(Gpr32::Eax)) | gpr_bit(static_cast<u8>(Gpr32::Edx)));
             if (insn.operand_count >= 1) add_read_operand(rw, op0);
             return rw;
 
@@ -260,18 +259,18 @@ GprRW gpr_rw_of(const codegen::DecodedInsn& insn) noexcept {
             return rw;
 
         case Op::Sahf:
-            rw.read = gpr_bit(Gpr32::Eax);
+            rw.read = gpr_bit(static_cast<u8>(Gpr32::Eax));
             return rw;
 
         case Op::Xlat:
             rw.read = static_cast<std::uint8_t>(
-                gpr_bit(Gpr32::Eax) | gpr_bit(Gpr32::Ebx));
+                gpr_bit(static_cast<u8>(Gpr32::Eax)) | gpr_bit(static_cast<u8>(Gpr32::Ebx)));
             return rw;
 
         case Op::Stosd:
             rw.read = static_cast<std::uint8_t>(
-                gpr_bit(Gpr32::Eax) | gpr_bit(Gpr32::Edi) |
-                (insn.rep != 0 ? gpr_bit(Gpr32::Ecx) : 0u));
+                gpr_bit(static_cast<u8>(Gpr32::Eax)) | gpr_bit(static_cast<u8>(Gpr32::Edi)) |
+                (insn.rep != 0 ? gpr_bit(static_cast<u8>(Gpr32::Ecx)) : 0u));
             return rw;
 
         case Op::Jcc:
@@ -282,7 +281,7 @@ GprRW gpr_rw_of(const codegen::DecodedInsn& insn) noexcept {
             return rw;
 
         case Op::Call:
-            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(Gpr32::Esp));
+            rw.read = static_cast<std::uint8_t>(rw.read | gpr_bit(static_cast<u8>(Gpr32::Esp)));
             if (insn.operand_count >= 1) add_read_operand(rw, op0);
             // Caller-saved registers are conservatively treated as read at a
             // call boundary (we do not assume callee ABI here).
