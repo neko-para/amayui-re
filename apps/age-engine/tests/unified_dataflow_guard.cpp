@@ -1332,6 +1332,209 @@ void test_v22b_nonsequential_block_passthrough() {
           "v2.2b #30: no missing_promoted_reg_arg on legal late-predecessor passthrough");
 }
 
+// 31. v2.3: ret_var return value propagation + tail-call passthrough +
+//     demand-driven HeapOrParam allocation from external alloc().
+//     Chain: Caller -> B (normal call C) -> C (normal call alloc)
+//            Caller -> A (tail call C) -> C (normal call alloc)
+//     Caller stores returned pointers into global g1 / g2 and dereferences +4.
+//     Backward UsedAsPtr drives alloc() to allocate a single HeapOrParam(alloc_site)
+//     that flows all the way back through ret_var to g1 and g2.
+void test_v23_ret_var_and_tailcall_heap_param() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea alloc_ea = 0x0040B000u;   // external (no body / no ret_var)
+    const guest_ea func_C   = 0x0040B100u;   // calls alloc(), returns eax
+    const guest_ea func_B   = 0x0040B200u;   // calls C(), returns eax
+    const guest_ea func_A   = 0x0040B300u;   // tail-calls C()
+    const guest_ea caller   = 0x0040B400u;   // calls B and A, stores to g1/g2, loads +4
+    const std::int64_t g1_addr = 0x00550010;
+    const std::int64_t g2_addr = 0x00550014;
+
+    prog.add_function(alloc_ea);  // no ret_var -> external stub
+    auto& fC = prog.add_function(func_C);
+    fC.ret_var = prog.new_var("C_ret", func_C);
+    auto& fB = prog.add_function(func_B);
+    fB.ret_var = prog.new_var("B_ret", func_B);
+    auto& fA = prog.add_function(func_A);
+    fA.ret_var = prog.new_var("A_ret", func_A);
+    prog.add_function(caller);
+
+    // C: ret_c = call alloc(); return ret_c;
+    const VarId t_alloc = prog.new_var("t_alloc", func_C, AbstractValue::make_fn_ptr({alloc_ea}));
+    const VarId c_ret_v = prog.new_var("c_call_ret", func_C);
+    prog.add_call(func_C, 0x0040B110u, t_alloc, {}, c_ret_v, false, "direct");
+    prog.add_flow(func_C, 0x0040B118u, fC.ret_var, c_ret_v);
+
+    // B: ret_b = call C(); return ret_b;
+    const VarId t_C_in_B = prog.new_var("t_C_in_B", func_B, AbstractValue::make_fn_ptr({func_C}));
+    const VarId b_ret_v = prog.new_var("b_call_ret", func_B);
+    prog.add_call(func_B, 0x0040B210u, t_C_in_B, {}, b_ret_v, false, "direct");
+    prog.add_flow(func_B, 0x0040B218u, fB.ret_var, b_ret_v);
+
+    // A: tail-call C() (ret_val = kInvalidVar -> connects fC.ret_var <-> fA.ret_var)
+    const VarId t_C_in_A = prog.new_var("t_C_in_A", func_A, AbstractValue::make_fn_ptr({func_C}));
+    prog.add_call(func_A, 0x0040B310u, t_C_in_A, {}, kInvalidVar, /*is_tail=*/true, "direct");
+
+    // Caller: r1 = call B(); *g1 = r1; load [r1+4]
+    //         r2 = call A(); *g2 = r2; load [r2+4]
+    const VarId t_B = prog.new_var("t_B", caller, AbstractValue::make_fn_ptr({func_B}));
+    const VarId r1 = prog.new_var("r1", caller);
+    prog.add_call(caller, 0x0040B410u, t_B, {}, r1, false, "direct");
+    const VarId g1_ptr = prog.new_var("g1_ptr", caller,
+                                      AbstractValue::make_ptr(RegionId::global_data(),
+                                                              OffsetExpr::make_const(g1_addr)));
+    prog.add_store(caller, 0x0040B418u, g1_ptr, AccessOffset::make_const(0), r1, 4);
+    const VarId ld1 = prog.new_var("ld1", caller);
+    prog.add_load(caller, 0x0040B41Cu, ld1, r1, AccessOffset::make_const(4), 4);
+
+    const VarId t_A = prog.new_var("t_A", caller, AbstractValue::make_fn_ptr({func_A}));
+    const VarId r2 = prog.new_var("r2", caller);
+    prog.add_call(caller, 0x0040B430u, t_A, {}, r2, false, "direct");
+    const VarId g2_ptr = prog.new_var("g2_ptr", caller,
+                                      AbstractValue::make_ptr(RegionId::global_data(),
+                                                              OffsetExpr::make_const(g2_addr)));
+    prog.add_store(caller, 0x0040B438u, g2_ptr, AccessOffset::make_const(0), r2, 4);
+    const VarId ld2 = prog.new_var("ld2", caller);
+    prog.add_load(caller, 0x0040B43Cu, ld2, r2, AccessOffset::make_const(4), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "v2.3 #31 converged");
+
+    const RegionId expected_heap = RegionId::heap_or_param(0x0040B110u);
+    auto git = res.regions.find(RegionId::global_data());
+    check(git != res.regions.end(), "v2.3 #31 global region exists");
+    if (git != res.regions.end()) {
+        auto f1 = git->second.fields.find(g1_addr);
+        check(f1 != git->second.fields.end() && f1->second.val.ptrs.size() == 1 &&
+                  f1->second.val.ptrs.count(expected_heap) == 1 &&
+                  f1->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
+              "v2.3 #31: g1 receives exact single HeapOrParam(0x0040B110)+0 via B->C->alloc");
+        auto f2 = git->second.fields.find(g2_addr);
+        check(f2 != git->second.fields.end() && f2->second.val.ptrs.size() == 1 &&
+                  f2->second.val.ptrs.count(expected_heap) == 1 &&
+                  f2->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
+              "v2.3 #31: g2 receives exact single HeapOrParam(0x0040B110)+0 via tail-call A->C->alloc");
+    }
+}
+
+// 32. v2.3: Function entry parameter that receives a known caller PtrSet
+//     is NOT polluted with a spurious extra HeapOrParam region.
+void test_v23_known_caller_param_not_polluted() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea alloc_ea = 0x0040C000u;
+    const guest_ea ctor_ea  = 0x0040C100u;
+    const guest_ea caller   = 0x0040C200u;
+
+    prog.add_function(alloc_ea);  // external stub (no ret_var)
+    AbiSummary ctor_abi;
+    ctor_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+    auto& fCtor = prog.add_function(ctor_ea, ctor_abi);
+    const VarId ctor_ecx = prog.new_var("ctor_in_ecx", ctor_ea);
+    fCtor.entry_regs[Gpr32::Ecx] = ctor_ecx;
+    fCtor.ret_var = prog.new_var("ctor_ret", ctor_ea);
+    prog.add_function(caller);
+
+    // ctor: [ecx + 0] = 0x1234; return ecx;
+    const VarId val_c = prog.new_var("val_c", ctor_ea, AbstractValue::make_const(0x1234u));
+    prog.add_store(ctor_ea, 0x0040C104u, ctor_ecx, AccessOffset::make_const(0), val_c, 4);
+    prog.add_flow(ctor_ea, 0x0040C10Au, fCtor.ret_var, ctor_ecx);
+
+    // caller: p = call alloc(); call ctor(ecx=p); load [p + 0]
+    const VarId t_alloc = prog.new_var("t_alloc", caller, AbstractValue::make_fn_ptr({alloc_ea}));
+    const VarId p = prog.new_var("p", caller);
+    prog.add_call(caller, 0x0040C210u, t_alloc, {}, p, false, "direct");
+    const VarId t_ctor = prog.new_var("t_ctor", caller, AbstractValue::make_fn_ptr({ctor_ea}));
+    const VarId ctor_ret = prog.new_var("ctor_ret_v", caller);
+    prog.add_call(caller, 0x0040C220u, t_ctor,
+                  {{Gpr32::Ecx, std::nullopt, p}}, ctor_ret, false, "direct");
+    const VarId ld = prog.new_var("ld", caller);
+    prog.add_load(caller, 0x0040C228u, ld, ctor_ret, AccessOffset::make_const(0), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "v2.3 #32 converged");
+    const RegionId expected_heap = RegionId::heap_or_param(0x0040C210u);
+    check(res.var_vals[ctor_ecx].ptrs.size() == 1 &&
+              res.var_vals[ctor_ecx].ptrs.count(expected_heap) == 1,
+          "v2.3 #32: ctor ecx contains ONLY caller's HeapOrParam, no spurious extra region");
+    check(res.var_vals[ctor_ret].ptrs.size() == 1 &&
+              res.var_vals[ctor_ret].ptrs.count(expected_heap) == 1,
+          "v2.3 #32: ctor return preserves single HeapOrParam");
+}
+
+// 33. v2.3: (1) extract_function_from_bytes wires Op::Ret -> Flow(fmeta.ret_var, eax)
+//     and propagates eax end-to-end back to caller; (2) tail call with tval.is_top
+//     propagates Top to caller.ret_var.
+void test_v23_extract_ret_var_and_tail_top() {
+    // Subcase A: real extraction of Op::Ret -> Flow(fmeta.ret_var, eax) end-to-end.
+    {
+        FakeOracle oracle;
+        UnifiedProgram prog;
+
+        const guest_ea callee_ea = 0x0040D000u;
+        const guest_ea caller_ea = 0x0040D100u;
+        const std::set<guest_ea> known = {callee_ea, caller_ea};
+
+        // callee: mov eax, 0x12345678; ret
+        const std::vector<u8> callee_code = {
+            0xB8, 0x78, 0x56, 0x34, 0x12,
+            0xC3,
+        };
+        extract_function_from_bytes(prog, callee_ea, callee_code, callee_ea, {}, {}, &known);
+
+        // caller: call 0x0040D000; ret
+        const std::vector<u8> caller_code = {
+            0xE8, 0xFB, 0xFE, 0xFF, 0xFF,
+            0xC3,
+        };
+        extract_function_from_bytes(prog, caller_ea, caller_code, caller_ea, {}, {}, &known);
+
+        const auto& callee_meta = prog.functions.at(callee_ea);
+        const auto& caller_meta = prog.functions.at(caller_ea);
+        check(callee_meta.ret_var != kInvalidVar,
+              "v2.3 #33A: extracted callee has valid ret_var");
+
+        bool has_ret_flow = false;
+        for (const auto& c : prog.constraints) {
+            if (c.kind == ConstraintKind::Flow && c.dst == callee_meta.ret_var &&
+                c.src != kInvalidVar) {
+                has_ret_flow = true;
+            }
+        }
+        check(has_ret_flow,
+              "v2.3 #33A: Op::Ret emits Flow(fmeta.ret_var, eax)");
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "v2.3 #33A converged");
+        check(res.var_vals[callee_meta.ret_var].consts.count(0x12345678u) == 1,
+              "v2.3 #33A: callee ret_var holds 0x12345678");
+        check(caller_meta.ret_var != kInvalidVar &&
+                  res.var_vals[caller_meta.ret_var].consts.count(0x12345678u) == 1,
+              "v2.3 #33A: caller receives 0x12345678 end-to-end via callee ret_var");
+    }
+
+    // Subcase B: tail call with tval.is_top propagates Top to caller.ret_var.
+    {
+        FakeOracle oracle;
+        UnifiedProgram prog;
+
+        const guest_ea caller_ea = 0x0040D200u;
+        auto& fCaller = prog.add_function(caller_ea);
+        fCaller.ret_var = prog.new_var("caller_ret", caller_ea);
+
+        const VarId t_top = prog.new_var("t_top", caller_ea, AbstractValue::make_top());
+        prog.add_call(caller_ea, 0x0040D210u, t_top, {}, kInvalidVar,
+                      /*is_tail=*/true, "indirect");
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "v2.3 #33B converged");
+        check(res.var_vals[fCaller.ret_var].is_top,
+              "v2.3 #33B: tail call tval.is_top propagates Top to caller.ret_var");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1369,6 +1572,10 @@ int main() {
     test_v22b_leave_and_ebp_param_slot_not_exempt();
     test_v22b_esp_normalized_slot_save();
     test_v22b_nonsequential_block_passthrough();
+
+    test_v23_ret_var_and_tailcall_heap_param();
+    test_v23_known_caller_param_not_polluted();
+    test_v23_extract_ret_var_and_tail_top();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);

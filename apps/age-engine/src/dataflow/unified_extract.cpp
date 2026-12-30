@@ -1602,6 +1602,9 @@ FunctionExtractStats extract_function_into_program(
     const std::size_t c_before = program.constraints.size();
 
     FunctionMeta& fmeta = program.add_function(func_ea);
+    if (fmeta.ret_var == kInvalidVar) {
+        fmeta.ret_var = program.new_var(format_hex(func_ea) + "_ret", func_ea);
+    }
     const RegionId stack_region = RegionId::func_stack(func_ea);
     program.ensure_region(stack_region);
 
@@ -2207,6 +2210,14 @@ FunctionExtractStats extract_function_into_program(
                         continue;
                     }
                 }
+                last_cmp.kind = FlagCompareFact::Kind::None;
+                continue;
+            }
+
+            // --- ret: directed flow fmeta.ret_var <- eax ---
+            if (insn.op == Op::Ret) {
+                program.add_flow(func_ea, ea, fmeta.ret_var,
+                                 st.regs[static_cast<u8>(Gpr32::Eax)]);
                 last_cmp.kind = FlagCompareFact::Kind::None;
                 continue;
             }

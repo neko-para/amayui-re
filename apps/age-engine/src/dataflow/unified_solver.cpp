@@ -169,6 +169,14 @@ PassOutcome run_fixpoint_pass(
         add_user(c.opt_base2, ci);
         add_user(c.target, ci);
         add_user(c.ret_val, ci);
+        if (c.kind == ConstraintKind::Call && c.is_tail &&
+            c.ret_val == kInvalidVar && c.func_ea != 0) {
+            if (auto caller_it = program.functions.find(c.func_ea);
+                caller_it != program.functions.end() &&
+                caller_it->second.ret_var != kInvalidVar) {
+                add_user(caller_it->second.ret_var, ci);
+            }
+        }
         for (const auto& ab : c.arg_map) {
             add_user(ab.src_var, ci);
         }
@@ -655,10 +663,20 @@ PassOutcome run_fixpoint_pass(
             }
             update_var_dem(c.target, Demand::used_as_fn_ptr(site_req));
 
+            // Effective return var: for normal calls this is c.ret_val; for
+            // tail calls with ret_val == kInvalidVar it is caller's ret_var.
+            VarId eff_ret_var = c.ret_val;
+            if (eff_ret_var == kInvalidVar && c.is_tail && c.func_ea != 0) {
+                if (auto caller_it = program.functions.find(c.func_ea);
+                    caller_it != program.functions.end()) {
+                    eff_ret_var = caller_it->second.ret_var;
+                }
+            }
+
             const AbstractValue& tval = st.vals[c.target];
             if (tval.is_top) {
-                if (c.ret_val != kInvalidVar) {
-                    update_var_val(c.ret_val, AbstractValue::make_top());
+                if (eff_ret_var != kInvalidVar) {
+                    update_var_val(eff_ret_var, AbstractValue::make_top());
                 }
                 break;
             }
@@ -666,6 +684,7 @@ PassOutcome run_fixpoint_pass(
             // Collect candidate ABI view & dynamically register calls_by_callee.
             AbiSummary call_abi;
             emit::RegArgMask callee_req_mask = emit::RegArgMask::None;
+            bool any_external_or_nobody = false;
             for (guest_ea callee_ea : tval.fn_targets) {
                 calls_by_callee[callee_ea].add(ci);
                 const AbiSummary callee_abi = abi_lookup(callee_ea);
@@ -698,11 +717,34 @@ PassOutcome run_fixpoint_pass(
                         }
                     }
                     // Directed callee -> caller return value propagation.
-                    if (c.ret_val != kInvalidVar && fmeta.ret_var != kInvalidVar) {
-                        update_var_val(c.ret_val, st.vals[fmeta.ret_var]);
-                        update_var_dem(fmeta.ret_var, st.dems[c.ret_val]);
+                    if (fmeta.ret_var != kInvalidVar) {
+                        if (eff_ret_var != kInvalidVar) {
+                            update_var_val(eff_ret_var, st.vals[fmeta.ret_var]);
+                            update_var_dem(fmeta.ret_var, st.dems[eff_ret_var]);
+                        }
+                    } else {
+                        // External/IAT/host-override stub (added to program.functions
+                        // without a body or ret_var).
+                        any_external_or_nobody = true;
                     }
+                } else {
+                    any_external_or_nobody = true;
                 }
+            }
+
+            // v2.3 (§2.2): Demand-driven HeapOrParam(site_id) allocation for
+            // external / no-body call return values used as pointers.
+            if (any_external_or_nobody && eff_ret_var != kInvalidVar &&
+                st.dems[eff_ret_var].as_ptr) {
+                const std::uint64_t site_id =
+                    (c.ea != 0)
+                        ? static_cast<std::uint64_t>(c.ea)
+                        : ((std::uint64_t{1} << 48) |
+                           static_cast<std::uint64_t>(eff_ret_var));
+                update_var_val(
+                    eff_ret_var,
+                    AbstractValue::make_ptr(RegionId::heap_or_param(site_id),
+                                            OffsetExpr::make_const(0)));
             }
 
             // v2.2: Normal-call entry-register passthrough promotion (is_tail == false):
