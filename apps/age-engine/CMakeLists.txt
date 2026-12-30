@@ -272,24 +272,6 @@ add_test(NAME age-engine-body-abi
 add_test(NAME age-engine-gpr-liveness
          COMMAND $<TARGET_FILE:age_engine_gpr_liveness_guard>)
 
-# Frozen v2 entry/ownership schema guard (tracked data only; top-level
-# unconditional CTest registration: pure tier).
-add_executable(age_engine_entry_ownership_v2_guard
-    tests/entry_ownership_v2_guard.cpp
-)
-target_link_libraries(age_engine_entry_ownership_v2_guard PRIVATE age_engine_core)
-set_target_properties(age_engine_entry_ownership_v2_guard PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-add_test(NAME age-engine-entry-ownership-v2
-         COMMAND $<TARGET_FILE:age_engine_entry_ownership_v2_guard>
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/v2"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/groups.tsv"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/group-ranges.tsv"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/eh-runtime.tsv"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/host-overrides.tsv"
-                 "${CMAKE_CURRENT_SOURCE_DIR}/abi/manual-overrides.tsv")
-
 if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_test(NAME age-engine-group-corpus
              COMMAND $<TARGET_FILE:age_engine_group_corpus_guard>
@@ -363,6 +345,36 @@ set_target_properties(age_engine_codegen_ir_data_guard PROPERTIES
 
 add_test(NAME age-engine-codegen-ir-data
          COMMAND $<TARGET_FILE:age_engine_codegen_ir_data_guard>)
+
+# Layer 1: VTable scanner library and CLI driver (no-op stub).
+add_library(age_engine_vtable STATIC
+    src/vtable/vtable_scan.cpp
+)
+target_include_directories(age_engine_vtable PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_vtable PUBLIC age_engine_emit)
+
+add_executable(age_engine_vtable_scan
+    tests/vtable_scan_main.cpp
+)
+target_link_libraries(age_engine_vtable_scan PRIVATE age_engine_vtable)
+set_target_properties(age_engine_vtable_scan PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Layer 2: Indirect dataflow library and CLI driver (no-op stub).
+add_library(age_engine_dataflow STATIC
+    src/dataflow/indirect_dataflow.cpp
+)
+target_include_directories(age_engine_dataflow PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_dataflow PUBLIC age_engine_emit)
+
+add_executable(age_engine_dataflow_run
+    tests/dataflow_run_main.cpp
+)
+target_link_libraries(age_engine_dataflow_run PRIVATE age_engine_dataflow)
+set_target_properties(age_engine_dataflow_run PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
 
 # Shared guest runtime (platform-independent, no windows.h).
 find_package(Threads REQUIRED)

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Scan generated functions_*.cpp for direct cross-function entry absorption
 // (a function containing L_XXXXXXXX: or rt::manual_trap(..., 0xXXXXXXXX, ...)
-// belonging to another entry in abi/v2/entries-v2.tsv).
+// belonging to another entry in abi/entries-v2.tsv).
 //
 // Zero external dependencies. Read-only.
 import fs from 'node:fs';
@@ -114,7 +114,7 @@ function classify(target, hostOverrides) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const groupsPath = path.join(APP_DIR, 'abi', 'v2', 'entries-v2.tsv');
+  const groupsPath = path.join(APP_DIR, 'abi', 'entries-v2.tsv');
   const hostPath = path.join(APP_DIR, 'abi', 'host-overrides.tsv');
   const genDir = path.join(APP_DIR, 'generated');
 

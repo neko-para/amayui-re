@@ -16,7 +16,7 @@
 # The EH runtime classification table (abi/eh-runtime.tsv) is passed as
 # driver argv[10]; it enables the SEH/EH trigger rule and the not_generated
 # filtering.
-# The entry/ownership v2 table (abi/v2/entries-v2.tsv) is passed as the new
+# The entry/ownership v2 table (abi/entries-v2.tsv) is passed as the new
 # final positional arg (driver argv[11]); Stage 3 reads only its `fence`
 # column as the body extent fence set.
 #
@@ -68,4 +68,4 @@ apps/age-engine/out/bin/age_engine_body_emit_gen \
   apps/age-engine/shim/generated/manifest.tsv \
   apps/age-engine/abi/host-overrides.tsv \
   apps/age-engine/abi/eh-runtime.tsv \
-  apps/age-engine/abi/v2/entries-v2.tsv
+  apps/age-engine/abi/entries-v2.tsv
