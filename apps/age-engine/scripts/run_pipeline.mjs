@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Cross-platform iterative analysis pipeline driver (Layer 1 -> Layer 2 loop).
-// Fixed output directory: apps/age-engine/out/analysis (no arbitrary out paths).
+// Cross-platform iterative analysis pipeline driver (Layer 2 loop).
+// Fixed output directory: apps/age-engine/generated/analysis (no arbitrary out paths).
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,7 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ENGINE_DIR = path.resolve(__dirname, '..');
 const BIN_DIR = path.join(ENGINE_DIR, 'out', 'bin');
-const OUT_DIR = path.join(ENGINE_DIR, 'out', 'analysis');
+const OUT_DIR = path.join(ENGINE_DIR, 'generated', 'analysis');
 const MAX_ROUNDS = 3;
 
 const exe = (name) => path.join(BIN_DIR, process.platform === 'win32' ? `${name}.exe` : name);
@@ -34,15 +34,7 @@ function filesEqual(a, b) {
 
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
-const vtablesOut = path.join(OUT_DIR, 'vtables.auto.tsv');
-const vtableOverrides = path.join(ENGINE_DIR, 'abi', 'vtable-overrides.tsv');
 const dataflowOverrides = path.join(ENGINE_DIR, 'abi', 'dataflow-overrides.tsv');
-
-console.log('[pipeline] Layer 1: vtable scan');
-run(exe('age_engine_vtable_scan'), [
-  vtablesOut,
-  fs.existsSync(vtableOverrides) ? vtableOverrides : '-',
-]);
 
 let prevDerived = '-';
 let finalDir = OUT_DIR;
@@ -53,7 +45,7 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
   console.log(`[pipeline] Layer 2: round ${round}/${MAX_ROUNDS}`);
   run(exe('age_engine_dataflow_run'), [
     roundDir,
-    vtablesOut,
+    '-',
     fs.existsSync(dataflowOverrides) ? dataflowOverrides : '-',
     prevDerived,
   ]);
@@ -67,6 +59,5 @@ for (let round = 1; round <= MAX_ROUNDS; round++) {
 }
 
 console.log('[pipeline] Final artifacts (ready for Layer 3 / Layer 4):');
-console.log(`  vtables:          ${vtablesOut}`);
 console.log(`  dataflow_targets: ${path.join(finalDir, 'dataflow_targets.auto.tsv')}`);
 console.log(`  derived_facts:    ${path.join(finalDir, 'derived_facts.auto.tsv')}`);

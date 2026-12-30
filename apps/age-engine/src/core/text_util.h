@@ -6,6 +6,8 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -149,6 +151,18 @@ inline bool parse_bool_text(std::string_view text, bool* out) noexcept {
         return true;
     }
     return false;
+}
+
+inline bool read_file_text(const std::string& path, std::string& out, std::string& error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        error = "failed to open file: " + path;
+        return false;
+    }
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
 }
 
 inline bool fail(std::string* error, const std::string& message) {

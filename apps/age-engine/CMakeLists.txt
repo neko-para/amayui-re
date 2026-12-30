@@ -346,21 +346,6 @@ set_target_properties(age_engine_codegen_ir_data_guard PROPERTIES
 add_test(NAME age-engine-codegen-ir-data
          COMMAND $<TARGET_FILE:age_engine_codegen_ir_data_guard>)
 
-# Layer 1: VTable scanner library and CLI driver (no-op stub).
-add_library(age_engine_vtable STATIC
-    src/vtable/vtable_scan.cpp
-)
-target_include_directories(age_engine_vtable PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(age_engine_vtable PUBLIC age_engine_emit)
-
-add_executable(age_engine_vtable_scan
-    tests/vtable_scan_main.cpp
-)
-target_link_libraries(age_engine_vtable_scan PRIVATE age_engine_vtable)
-set_target_properties(age_engine_vtable_scan PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
 # Layer 2: Indirect dataflow library and CLI driver (no-op stub).
 add_library(age_engine_dataflow STATIC
     src/dataflow/indirect_dataflow.cpp
