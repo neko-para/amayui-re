@@ -440,8 +440,15 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
         block.successors.push_back(bi + 1);
     }
 
-    // Every block must be reachable from entry; unreachable code/padding is
-    // outside the closed scope (never silently skipped).
+    // Prune unreachable basic blocks (e.g., trailing alignment padding after
+    // ret/jmp) and compact block indices in successors.
+    if (result.blocks.empty()) {
+        return fail(diagnostic,
+                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
+                                    forms.unreachable,
+                                    "entry basic block is empty",
+                                    function_ea, function_ea));
+    }
     std::vector<bool> reachable(result.blocks.size(), false);
     std::vector<std::size_t> worklist{0};
     reachable[0] = true;
@@ -455,19 +462,23 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
             }
         }
     }
+    std::vector<std::size_t> remap(result.blocks.size(), result.blocks.size());
+    std::vector<CfgBlock> kept;
+    kept.reserve(result.blocks.size());
     for (std::size_t bi = 0; bi < result.blocks.size(); ++bi) {
         if (!reachable[bi]) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                forms.unreachable,
-                                "unreachable basic block at " +
-                                    detail::format_ea(result.blocks[bi].begin),
-                                function_ea, result.blocks[bi].begin));
+            continue;
+        }
+        remap[bi] = kept.size();
+        kept.push_back(std::move(result.blocks[bi]));
+    }
+    for (CfgBlock& block : kept) {
+        for (std::size_t& successor : block.successors) {
+            successor = remap[successor];
         }
     }
-
-    result.entry_block = 0;
+    result.blocks = std::move(kept);
+    result.entry_block = remap[0];
     *out = std::move(result);
     return true;
 }
