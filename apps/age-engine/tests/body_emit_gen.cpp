@@ -50,6 +50,7 @@
 #include "age/contracts/types.h"
 #include "analysis/thunk_classification.h"
 #include "codegen/decode.h"
+#include "codegen/emit/codegen_ir_data.h"
 #include "codegen/emit/emit.h"
 #include "codegen/emit/eh_runtime.h"
 #include "codegen/emit/host_overrides.h"
@@ -3270,6 +3271,92 @@ int main(int argc, char** argv) {
     files.push_back({"manual.tsv", manual});
     files.push_back({"incompatible.tsv", incompatible});
     files.push_back({"indirect_calls.tsv", indirect_calls});
+    {
+        auto reg_mask_from_bools = [](bool eax, bool ecx, bool edx, bool ebx,
+                                      bool esi, bool edi) noexcept {
+            RegArgMask mask = RegArgMask::None;
+            if (eax) mask = mask | RegArgMask::Eax;
+            if (ecx) mask = mask | RegArgMask::Ecx;
+            if (edx) mask = mask | RegArgMask::Edx;
+            if (ebx) mask = mask | RegArgMask::Ebx;
+            if (esi) mask = mask | RegArgMask::Esi;
+            if (edi) mask = mask | RegArgMask::Edi;
+            return mask;
+        };
+
+        std::vector<FunctionAbiRecord> fn_abi_records;
+        fn_abi_records.reserve(prepared.size());
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const BodyAbiResolution& res = entries[i].resolution;
+            FunctionAbiRecord rec;
+            rec.entry_ea = prepared[i].input.ea;
+            rec.symbol = prepared[i].input.symbol;
+            rec.generated = res.generated;
+            rec.reg_args = reg_mask_from_bools(res.eax, res.ecx, res.edx,
+                                               res.ebx, res.esi, res.edi);
+            rec.stack_args = static_cast<u8>(
+                std::min<std::size_t>(res.stack_offsets.size(), 255));
+            rec.return_kind = res.return_kind;
+            rec.cleanup = res.cleanup;
+            rec.noreturn = res.no_ret;
+            rec.source = res.manual
+                             ? RecordSource::Override
+                             : (res.inherited ? RecordSource::Derived
+                                              : RecordSource::Auto);
+            rec.note = res.manual
+                           ? res.manual_group
+                           : (res.generated ? std::string()
+                                            : res.unsupported_reason);
+            fn_abi_records.push_back(std::move(rec));
+        }
+        std::sort(fn_abi_records.begin(), fn_abi_records.end(),
+                  [](const FunctionAbiRecord& a, const FunctionAbiRecord& b) {
+                      return a.entry_ea < b.entry_ea;
+                  });
+
+        std::vector<IndirectCallAbiRecord> indirect_abi_records;
+        auto push_indirect_abi = [&](const IndirectCallRecord& src) {
+            IndirectCallAbiRecord rec;
+            rec.call_ea = src.call_ea;
+            rec.target_kind = src.target_kind;
+            rec.target_ea =
+                src.resolved_ea != 0
+                    ? src.resolved_ea
+                    : (src.has_abs_target ? src.target_ea : guest_ea{0});
+            if (rec.target_ea != 0) rec.candidates.push_back(rec.target_ea);
+            rec.reg_args = reg_mask_from_bools(src.eax, src.ecx, src.edx,
+                                               src.ebx, src.esi, src.edi);
+            rec.stack_args = src.stack_args;
+            if (src.status == IndirectStatus::AutoOverride) {
+                rec.source = RecordSource::Override;
+            } else if (src.status == IndirectStatus::ManualAmbiguous ||
+                       src.status == IndirectStatus::ManualUnsupported) {
+                rec.source = RecordSource::Conflict;
+            } else {
+                rec.source = RecordSource::Auto;
+            }
+            rec.note = src.note;
+            indirect_abi_records.push_back(std::move(rec));
+        };
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            for (const IndirectCallRecord& rec : results[i].indirect) {
+                push_indirect_abi(rec);
+            }
+            for (const IndirectCallRecord& rec : results[i].indirect_jumps) {
+                push_indirect_abi(rec);
+            }
+        }
+        std::sort(indirect_abi_records.begin(), indirect_abi_records.end(),
+                  [](const IndirectCallAbiRecord& a,
+                     const IndirectCallAbiRecord& b) {
+                      return a.call_ea < b.call_ea;
+                  });
+
+        files.push_back({"function_abi.auto.tsv",
+                         serialize_function_abis_tsv(fn_abi_records)});
+        files.push_back({"indirect_abi.auto.tsv",
+                         serialize_indirect_abis_tsv(indirect_abi_records)});
+    }
     {
         std::size_t refs = 0;
         std::size_t pos = 0;

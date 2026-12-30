@@ -295,10 +295,19 @@ endif()
 # Body C++ emitter (S1a): mechanical per-instruction lowering of a decoded
 # function body. Public API in src/codegen/emit/emit.h.
 add_library(age_engine_emit STATIC
+    src/codegen/emit/codegen_ir_data.cpp
     src/codegen/emit/eh_runtime.cpp
     src/codegen/emit/emit.cpp
     src/codegen/emit/host_overrides.cpp
-    src/codegen/emit/lower.cpp
+    src/codegen/emit/lower_emit.cpp
+    src/codegen/emit/lower_flags.cpp
+    src/codegen/emit/lower_frame_cfg.cpp
+    src/codegen/emit/lower_helpers.cpp
+    src/codegen/emit/lower_indirect.cpp
+    src/codegen/emit/lower_memory.cpp
+    src/codegen/emit/lower_pending.cpp
+    src/codegen/emit/lower_stack.cpp
+    src/codegen/emit/lower_x87_mmx.cpp
     src/codegen/emit/render.cpp
     src/codegen/emit/tables.cpp
 )
@@ -325,6 +334,19 @@ set_target_properties(age_engine_body_emit_guard PROPERTIES
 
 add_test(NAME age-engine-body-emit
          COMMAND $<TARGET_FILE:age_engine_body_emit_guard>)
+
+# Synthetic codegen IR data guard (no corpus asset). Top-level unconditional
+# CTest registration: pure tier.
+add_executable(age_engine_codegen_ir_data_guard
+    tests/codegen_ir_data_guard.cpp
+)
+target_link_libraries(age_engine_codegen_ir_data_guard PRIVATE age_engine_emit)
+set_target_properties(age_engine_codegen_ir_data_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_test(NAME age-engine-codegen-ir-data
+         COMMAND $<TARGET_FILE:age_engine_codegen_ir_data_guard>)
 
 # Shared guest runtime (platform-independent, no windows.h).
 find_package(Threads REQUIRED)
