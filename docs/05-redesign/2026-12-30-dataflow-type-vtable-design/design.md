@@ -16,6 +16,10 @@
 
 - **不写** C++ vtable、COM 接口表、构造函数 / 析构函数惯用法、RTTI COL 或 `mov [ecx], offset` 等模式规则。
 - **不区分**“这是 vtable 还是函数指针结构体还是普通数组”——在 x86 语义里，“函数表”仅仅是一个 `Record`，其中若干偏移槽位存放了 `FnPtr`。
+- **指针/布局推导与调用/ABI 标注完全解耦**：
+  - 任何非栈帧寄存器（排除 `esp` / `ebp`）的 `[base + disp]` 解引用（读或写）即独立建立 `base : Ptr(T, 0)` 及其 `disp` 偏移字段，**完全不依赖**是否存在 `call` 或 `FnPtr`；
+  - `call` / `mov ..., fn_ea` 仅负责为已有的 `(T, disp)` 槽位**附加标注** `FnPtr(ABI / targets)`；
+  - 即使零个调用点被分析，别名/类型图 `T` 及其字段偏移布局依然能被干净地推导出来。
 - **唯一公理 / 输入**：
   1. 已知函数 EA 及其 ABI（`func_ea -> ABI`，来自既有函数发现与 ABI 事实表）；
   2. 可选的人工标注覆盖层（`abi/dataflow-overrides.tsv`，优先级最高）。
@@ -51,7 +55,7 @@ Type ::= Bottom
        | Unknown
        | Scalar
        | FnPtr(abi_id, targets: BoundedSet<ea, kMaxFnPtrTargets>)
-       | Ptr(target: TypeId, offset: int32)
+       | Ptr(target: TypeId, offset: int32 | kOffsetStride(stride) | kOffsetAny)
        | Record(type_id: TypeId, fields: map<offset: int32, { end_offset: int32, type: Type }>)
        | BoundedUnion(members: set<Type>, |members| <= K)
 ```
@@ -62,7 +66,7 @@ Type ::= Bottom
 - **`Unknown`**：不可判定或信息超限退化（格顶元，`join(Unknown, T) = Unknown`）。
 - **`Scalar`**：普通整数 / 标量值（不作为指针或函数指针使用）。
 - **`FnPtr(abi, targets)`**：函数指针。`targets` 为有界函数 EA 集合（上界常量 `kMaxFnPtrTargets`，与 `K` 同级配置化，防止集合无界膨胀）；`abi` 为已知或反推出的调用约定标识。
-- **`Ptr(target_type, offset)`**：指向某个 `Record`、函数表指针数组或标量对象的指针，并携带当前相对于对象起始位置的字节偏移 `offset`。
+- **`Ptr(target_type, offset)`**：指向某个 `Record`、函数表指针数组或标量对象的指针，并携带当前相对于对象起始位置的字节偏移 `offset`；在循环步长场景下，允许宽化为有限的步长/模糊偏移表示 `kOffsetStride(stride)` 或 `kOffsetAny`（见 §3.5）。
 - **`Record(fields: map<offset, { end_offset, type }>)`**：结构化布局映射。
   - 每个字段显式携带 `end_offset`，直接对应 `types.auto.tsv` 的区间列：若 `offA..offB` 范围表现为嵌入子结构，则记录为 `{ end_offset: offB, type: T2 }`；
   - 若 `offC` 槽位存放的是 `Ptr(T3, 0)`，则自然表达指针成员；
@@ -81,8 +85,9 @@ Type ::= Bottom
      - 若 `a1` 与 `a2` 兼容（其一为空或相等），取非空者；
      - 若 `a1 != a2`（皆非空），记录 **`abi_conflict`** 警告并退化为 `BoundedUnion` 或 `Unknown`。
    - `join(Ptr(t1, o1), Ptr(t2, o2))`：
-     - 同目标且同偏移：`Ptr(t1, o1)`；
-     - 否则进入 `BoundedUnion`。
+     - 同目标且同精确偏移：`Ptr(t1, o1)`；
+     - 同目标但偏移不同（`t1 == t2` 且 `o1 != o2`）：若来自循环回边的常量步长迭代（delta 为非零常量 `stride`），宽化为 `Ptr(t1, kOffsetStride(stride))`（若步长不一致则宽化为 `Ptr(t1, kOffsetAny)`），并发出 **`strided_ptr_loop`** 警告（见 §3.5）；
+     - 其他情况进入 `BoundedUnion`。
    - `join(Record(id1, F1), Record(id2, F2))`：
      - 递归合并时维护已访问的 `(id1, id2)` 集合（并设最大展开深度），遇到环时直接返回当前占位，防止自引用/互引用结构导致栈溢出；
      - 对每个偏移 `off` 递归执行 `join(F1[off], F2[off])`；
@@ -119,7 +124,8 @@ Type ::= Bottom
 
 | 使用点约束 | 反向推导 |
 |---|---|
-| `call r`（`r` 为寄存器） | 强制约束 `r : FnPtr(ABI_at_call)`（若 `ABI` 已知则携带具体 ABI，否则携带空/待定 ABI）。 |
+| 任意 `[base+disp]` 解引用（读或写） | 只要 `base` 不是栈帧寄存器（排除 `esp` / `ebp`），即独立建立 `base : Ptr(T, 0)` 并登记 `T.fields[disp]` 槽位——**完全不依赖**后续是否存在 `call` 或 `FnPtr`。 |
+| `call r`（`r` 为寄存器） | 强制约束 `r : FnPtr(ABI_at_call)`（若 `ABI` 已知则携带具体 ABI，否则携带空/待定 ABI）；若 `r` 来自 `[base+disp]`，则仅**附加标注**已有的 `(T, disp)` 槽位为 `FnPtr(ABI_at_call)`。 |
 | `mov r, [base+disp]; ...; call r` | 从 `r : FnPtr(ABI)` 反向穿过 `mov`，约束 `base : Ptr(T, off)` 且 `T.fields[off + disp] : join(prev, FnPtr(ABI))`。 |
 | `call [base+disp]` | 直接约束 `base : Ptr(T, off)` 且 `T.fields[off + disp] : FnPtr(ABI)`。 |
 | `mov dst, [base+disp]`（`dst` 已被后继约束为 `T_use`） | 反向约束 `T.fields[off + disp] := join(prev, T_use)`。 |
@@ -140,6 +146,19 @@ Type ::= Bottom
 1. **常量索引折叠**：若 `idx` 在当前状态下可求值为常量，直接折算为固定偏移 `off = idx * scale + disp`，按普通 `[base + off]` 规则读写 `Record.fields`。
 2. **动态索引保守退化**：若 `idx` 为动态值（如循环变量），读取结果保守降级为 `Unknown`，发出 **`indexed_access_unknown`** 警告；**不得污染** `base` 已推导出的固定偏移字段。
 3. **人工覆盖**：支持在 `abi/dataflow-overrides.tsv` 中为对应指令或字段槽位提供人工标注覆盖。
+
+### 3.5 循环步长子对象指针（Loop-Optimized / Strided Subobject Pointers）
+
+典型模式如 `p = &arr[0].field; for (...) { use(*p); p += sizeof(SubObj); }`。分析必须严格区分以下两种情形：
+
+1. **无环常量偏移（Acyclic Constant Offset）**：
+   - `lea r, [base+8]` 或不在循环回边上的 `add r, 8`，得到精确的 `Ptr(T, off + 8)`。
+2. **循环回边步长偏移（Loop-Carried Strided Offset）**：
+   - 当 `Ptr(T, off)` 沿 CFG 循环回边流动且携带非零常量增量 `stride`（即同一 `Record` `T` 上发生 `join(Ptr(T, off1), Ptr(T, off2))` 且 `off1 != off2`）时：
+     - **严禁**无限展开 `off, off+stride, off+2*stride, ...`，也**不得**伪装成 `T` 的单个固定偏移字段；
+     - 干净地宽化为有限的步长/模糊偏移表示：`Ptr(T, kOffsetStride(stride))`（若多个步长不一致则宽化为 `Ptr(T, kOffsetAny)`），同时**保持** `T` 已知的固定偏移字段不受影响；
+     - 发出显式诊断警告 **`strided_ptr_loop`**，记录 `func_ea`、`insn_ea`、`record_id`、`base_off` 与 `stride`，供人工复核或在 `abi/dataflow-overrides.tsv` 中标注；
+     - 解引用步长指针 `[p + d]` 时，**不得污染**固定字段 `T+d`，读取结果保守置为 `Unknown`（除非存在人工覆盖）。
 
 ---
 
@@ -189,6 +208,7 @@ Type ::= Bottom
 - `abi_conflict`：同一 `FnPtr` 或调用点汇合出不兼容的 ABI；
 - `union_overflow`：`BoundedUnion` 超出上限 `K` 退化为 `Unknown`；
 - `indexed_access_unknown`：`[base + idx*scale + disp]` 的 `idx` 为动态值，保守降级为 `Unknown`；
+- `strided_ptr_loop`：循环回边上的指针步长迭代（记录 `func_ea`、`insn_ea`、`record_id`、`base_off`、`stride`），宽化为 `kOffsetStride`/`kOffsetAny` 且不污染固定字段；
 - `missing_promoted_reg_arg`：单调 ABI 提升后，调用者缺少对应的活跃/已定义寄存器；
 - `round_limit_reached`：跨函数迭代达到 `MAX_ROUNDS` 未完全收敛。
 
