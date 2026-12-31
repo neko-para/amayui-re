@@ -38,7 +38,7 @@ bool write_text_file(const std::filesystem::path& path, const std::string& conte
 void print_usage(const char* argv0) {
     std::fprintf(
         stderr,
-        "Usage: %s --pe <path> --abi-dir <dir> --out-dir <dir> [--max-funcs <N>] [--max-iters <N>]\n",
+        "Usage: %s --pe <path> --abi-dir <dir> --out-dir <dir> [--max-funcs <N>] [--max-iters <N>] [--allow-congruent-pe-data]\n",
         argv0);
 }
 
@@ -51,6 +51,7 @@ int main(int argc, char** argv) {
     std::string dump_summaries_path;
     std::size_t max_funcs = 0;
     std::size_t max_iters = 0;
+    bool allow_congruent_pe_data = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -73,6 +74,8 @@ int main(int argc, char** argv) {
             max_funcs = static_cast<std::size_t>(std::strtoull(next_val().c_str(), nullptr, 10));
         } else if (arg == "--max-iters") {
             max_iters = static_cast<std::size_t>(std::strtoull(next_val().c_str(), nullptr, 10));
+        } else if (arg == "--allow-congruent-pe-data") {
+            allow_congruent_pe_data = true;
         } else if (arg == "--help" || arg == "-h") {
             print_usage(argv[0]);
             return 0;
@@ -111,6 +114,7 @@ int main(int argc, char** argv) {
 
     PeGlobalMemoryOracle oracle(image, ex_sum.code_entries);
     SolverConfig cfg;
+    cfg.ignore_unbounded_for_pe_data = allow_congruent_pe_data;
     if (max_iters > 0) {
         cfg.max_worklist_iters = max_iters;
     } else {

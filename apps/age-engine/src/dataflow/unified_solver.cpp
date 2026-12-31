@@ -33,8 +33,15 @@ std::string format_hex_u32(u32 v) {
 }
 
 bool is_offset_written(const std::vector<AccessOffset>& written,
-                       const AccessOffset& query) noexcept {
+                       const AccessOffset& query,
+                       bool ignore_unbounded = false) noexcept {
     for (const auto& w : written) {
+        if (ignore_unbounded &&
+            (w.kind == AccessOffsetKind::Any ||
+             w.kind == AccessOffsetKind::Congruent ||
+             (w.kind == AccessOffsetKind::StridedRange && !w.has_max))) {
+            continue;
+        }
         if (matches(query, w)) return true;
     }
     return false;
@@ -552,7 +559,8 @@ PassOutcome run_fixpoint_pass(
         if (!ro) {
             if (!is_pass2) return;
             if (retracted_global_slots.count(addr_i64)) return;
-            if (is_offset_written(written_global_slots, AccessOffset::make_const(addr_i64))) {
+            if (is_offset_written(written_global_slots, AccessOffset::make_const(addr_i64),
+                                  cfg.ignore_unbounded_for_pe_data)) {
                 return;
             }
         }
@@ -2469,7 +2477,8 @@ SolverResult solve_unified(const UnifiedProgram& program,
         std::vector<std::int64_t> newly_retracted;
         for (std::int64_t addr : p2.injected_data_slots) {
             if (is_offset_written(result.written_global_slots,
-                                  AccessOffset::make_const(addr))) {
+                                  AccessOffset::make_const(addr),
+                                  cfg.ignore_unbounded_for_pe_data)) {
                 if (result.retracted_global_slots.insert(addr).second) {
                     newly_retracted.push_back(addr);
                 }

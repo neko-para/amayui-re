@@ -47,6 +47,7 @@ struct SolverConfig {
     std::size_t max_bounded_range_expand = 16384;
     std::size_t max_summary_consts = 16;
     bool enable_return_summaries = true;
+    bool ignore_unbounded_for_pe_data = false;
 };
 
 // ---------------------------------------------------------------------------
