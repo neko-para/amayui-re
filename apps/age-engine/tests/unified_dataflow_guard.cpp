@@ -2688,6 +2688,44 @@ void test_post_call_esp_ssa_and_ebp_frame_stdcall() {
     }
 }
 
+// #35: Locked GlobalData IAT/override slot ignores non-exact strided_writes (mod / any).
+void test_locked_global_slot_ignores_strided_writes() {
+    FakeOracle oracle;
+    const guest_ea fn_caller = 0x004EA540u;
+    const guest_ea iat_slot = 0x0051D254u;
+
+    for (const AccessOffset& sw_off : {AccessOffset::make_congruent(0, 4), AccessOffset::make_any()}) {
+        UnifiedProgram prog;
+        prog.lock_global_slot(static_cast<std::int64_t>(iat_slot),
+                              AbstractValue::make_fn_ptr({iat_slot}), 4, "iat");
+
+        auto& fc = prog.add_function(fn_caller);
+        fc.ret_var = prog.new_var("ret", fn_caller);
+
+        const VarId g0 = prog.new_var(
+            "g0", fn_caller,
+            AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(0)));
+        const VarId top_v = prog.new_var("top_v", fn_caller, AbstractValue::make_top());
+        const VarId g_iat = prog.new_var(
+            "g_iat", fn_caller,
+            AbstractValue::make_ptr(RegionId::global_data(),
+                                    OffsetExpr::make_const(static_cast<std::int64_t>(iat_slot))));
+        const VarId dst = prog.new_var("dst", fn_caller);
+        const VarId call_ret = prog.new_var("call_ret", fn_caller);
+
+        prog.add_store(fn_caller, 0x004EA550u, g0, sw_off, top_v, 4);
+        prog.add_load(fn_caller, 0x004EA558u, dst, g_iat, AccessOffset::make_const(0), 4);
+        prog.add_call(fn_caller, 0x004EA55Eu, dst, {}, call_ret, false, "mem");
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "#35 locked global slot converged");
+        const AbstractValue& dv = res.var_vals[dst];
+        check(!dv.is_top, "#35 locked global slot not polluted to Top by strided_writes");
+        check(dv.fn_targets == std::set<guest_ea>{iat_slot},
+              "#35 locked global slot resolves exact fn_targets == {0x0051D254}");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2741,6 +2779,7 @@ int main() {
     test_summary_recursion_and_unresolved_indirect();
     test_summary_mixed_indirect_call_and_confluence();
     test_post_call_esp_ssa_and_ebp_frame_stdcall();
+    test_locked_global_slot_ignores_strided_writes();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);

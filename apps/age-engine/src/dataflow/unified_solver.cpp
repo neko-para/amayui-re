@@ -688,9 +688,11 @@ PassOutcome run_fixpoint_pass(
                         maybe_inject_global_slot(slot_off.base_c, c.width);
                     }
                     AbstractValue loaded = AbstractValue::make_bottom();
+                    bool slot_locked = false;
                     auto fit = rs.fields.find(slot_off.base_c);
                     if (fit != rs.fields.end()) {
                         FieldSlot& slot = fit->second;
+                        slot_locked = slot.locked;
                         if (join_demand_into(slot.dem, st.dems[c.dst],
                                              cfg.max_stack_arg_bytes)) {
                             if (!slot.locked) {
@@ -706,16 +708,18 @@ PassOutcome run_fixpoint_pass(
                             join_value_into(loaded, AbstractValue::make_scalar(), cfg);
                         }
                     }
-                    // Also merge matching strided_writes entries.
-                    for (auto& sw : rs.strided_writes) {
-                        if (matches(slot_off, sw.acc_off)) {
-                            if (c.width == 4) {
-                                join_value_into(loaded, sw.val, cfg);
-                            } else {
-                                join_value_into(loaded, AbstractValue::make_scalar(), cfg);
-                            }
-                            for (VarId sv : sw.source_vars) {
-                                update_var_dem(sv, st.dems[c.dst]);
+                    // Also merge matching strided_writes entries unless the exact slot is locked.
+                    if (!slot_locked) {
+                        for (auto& sw : rs.strided_writes) {
+                            if (matches(slot_off, sw.acc_off)) {
+                                if (c.width == 4) {
+                                    join_value_into(loaded, sw.val, cfg);
+                                } else {
+                                    join_value_into(loaded, AbstractValue::make_scalar(), cfg);
+                                }
+                                for (VarId sv : sw.source_vars) {
+                                    update_var_dem(sv, st.dems[c.dst]);
+                                }
                             }
                         }
                     }
