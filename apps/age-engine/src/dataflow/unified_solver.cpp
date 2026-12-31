@@ -361,7 +361,7 @@ PassOutcome run_fixpoint_pass(
     const std::map<guest_ea, ReturnSummary>& return_summaries,
     const CallEspMap& call_esp,
     SolverState& st,
-    std::vector<AccessOffset>& written_global_slots,
+    const std::vector<AccessOffset>& written_global_slots,
     const std::set<std::int64_t>& retracted_global_slots) {
     PassOutcome outcome;
 
@@ -792,9 +792,6 @@ PassOutcome run_fixpoint_pass(
                 register_mem_access(/*is_load=*/false, r, slot_off, ci);
 
                 RegionStorage& rs = st.regions[r];
-                if (r.kind == RegionKind::GlobalData) {
-                    record_written_global(written_global_slots, slot_off);
-                }
 
                 if (slot_off.kind == AccessOffsetKind::Const) {
                     update_size_hint(rs, slot_off.base_c, c.width);
@@ -1108,6 +1105,29 @@ PassOutcome run_fixpoint_pass(
     }
 
     return outcome;
+}
+
+std::vector<AccessOffset> collect_converged_written_global_slots(
+    const UnifiedProgram& program,
+    const SolverState& st,
+    const SolverConfig& /*cfg*/) {
+    std::vector<AccessOffset> out;
+    for (const Constraint& c : program.constraints) {
+        if (c.kind != ConstraintKind::Store) continue;
+        if (c.base == kInvalidVar || c.src == kInvalidVar) continue;
+        if (c.base >= st.vals.size()) continue;
+        const AbstractValue& bval = st.vals[c.base];
+        // Strictly enforce design.md §3.2: Store(Top, ...) MUST NOT pollute
+        // written_global_slots (even if worklist transiently saw GlobalData+Any).
+        if (bval.is_top) continue;
+        for (const auto& [r, b_off] : bval.ptrs) {
+            if (r.kind != RegionKind::GlobalData) continue;
+            auto slot_off_opt = add_access_offset(b_off, c.access_offset);
+            if (!slot_off_opt.has_value()) continue;
+            record_written_global(out, *slot_off_opt);
+        }
+    }
+    return out;
 }
 
 bool st_has_fn(const std::vector<AbstractValue>& vals, VarId v) noexcept {
@@ -2413,6 +2433,11 @@ SolverResult solve_unified(const UnifiedProgram& program,
         call_esp, st, result.written_global_slots, result.retracted_global_slots);
     result.pass1_iters = p1.iters;
     bool hit_limit = p1.hit_iter_limit;
+    // Rebuild written_global_slots strictly from the converged Pass 1 state so
+    // transient worklist GlobalData+Any/mod(...) values that later widen to Top
+    // cannot pollute Pass 2 PE .data injection.
+    result.written_global_slots =
+        collect_converged_written_global_slots(program, st, cfg);
 
     // Save Pass 1 baseline snapshot for clean Pass 2 re-runs.
     const SolverState pass1_baseline = st;
@@ -2431,6 +2456,13 @@ SolverResult solve_unified(const UnifiedProgram& program,
             pass2_hit_iter_limit = true;
             hit_limit = true;
             break;
+        }
+
+        // Collect newly discovered global writes from the converged Pass 2 state.
+        const std::vector<AccessOffset> pass2_written =
+            collect_converged_written_global_slots(program, st, cfg);
+        for (const auto& off : pass2_written) {
+            record_written_global(result.written_global_slots, off);
         }
 
         // Check if any injected .data slot was hit by a newly discovered Store.

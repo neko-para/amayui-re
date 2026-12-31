@@ -2726,6 +2726,47 @@ void test_locked_global_slot_ignores_strided_writes() {
     }
 }
 
+// #36: Transient GlobalData + Any in Pass 1 worklist that converges to Top
+//      (e.g. via FnPtr arithmetic) must NOT pollute written_global_slots.
+void test_transient_store_top_does_not_pollute_written_global_slots() {
+    FakeOracle oracle;
+    oracle.rw_u32[0x00500300u] = 0x13572468u;
+    oracle.code_entries.insert(0x00401000u);
+
+    UnifiedProgram prog;
+    const VarId v_g_any = prog.new_var(
+        "g_any", 0x401000u,
+        AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_any()));
+    const VarId v_base = prog.new_var("base", 0x401000u);
+    const VarId v_val = prog.new_var("val", 0x401000u, AbstractValue::make_const(1u));
+    const VarId v_fn = prog.new_var(
+        "fn", 0x401000u, AbstractValue::make_fn_ptr({0x00401000u}));
+    const VarId v_one = prog.new_var("one", 0x401000u, AbstractValue::make_const(1u));
+    const VarId v_top_arith = prog.new_var("top_arith", 0x401000u);
+    const VarId v_g_300 = prog.new_var(
+        "g_300", 0x401000u,
+        AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(0x00500300)));
+    const VarId out_300 = prog.new_var("out_300", 0x401000u);
+
+    // FIFO worklist order:
+    // 1. v_base transiently receives GlobalData + Any.
+    // 2. Store(v_base, 0, v_val) runs while v_base is still GlobalData + Any.
+    // 3. FnPtr arithmetic produces Top and flows into v_base, widening it to Top.
+    prog.add_flow(0x401000u, 0x401001u, v_base, v_g_any);
+    prog.add_store(0x401000u, 0x401002u, v_base, AccessOffset::make_const(0), v_val, 4);
+    prog.add_arith(0x401000u, 0x401003u, v_top_arith, v_fn, v_one, ArithOp::Add);
+    prog.add_flow(0x401000u, 0x401004u, v_base, v_top_arith);
+    prog.add_load(0x401000u, 0x401005u, out_300, v_g_300, AccessOffset::make_const(0), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "#36 converged");
+    check(res.var_vals[v_base].is_top, "#36 store base converged to Top");
+    check(res.written_global_slots.empty(),
+          "#36 transient GlobalData+Any before Top does NOT pollute written_global_slots");
+    check(res.var_vals[out_300].consts.count(0x13572468u) == 1,
+          "#36 unwritten .data slot 0x00500300 still injected in Pass 2");
+}
+
 }  // namespace
 
 int main() {
@@ -2780,6 +2821,7 @@ int main() {
     test_summary_mixed_indirect_call_and_confluence();
     test_post_call_esp_ssa_and_ebp_frame_stdcall();
     test_locked_global_slot_ignores_strided_writes();
+    test_transient_store_top_does_not_pollute_written_global_slots();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);
