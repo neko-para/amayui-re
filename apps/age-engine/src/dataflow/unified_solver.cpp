@@ -296,12 +296,70 @@ struct PassOutcome {
     std::set<std::int64_t> injected_data_slots;
 };
 
+struct CallEspMap {
+    static constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> call_to_esp_off;
+    std::vector<bool> is_call_esp_off;
+};
+
+// Match post-call ESP adjustment Offset(esp_<EA>, esp_before, Any) constraints
+// emitted by unified_extract.cpp to their corresponding non-tail Call by
+// (func_ea, ea). Order-independent (survives constraint shuffling/reversal).
+CallEspMap build_call_esp_map(const UnifiedProgram& program) {
+    const std::size_t n = program.constraints.size();
+    CallEspMap out;
+    out.call_to_esp_off.assign(n, CallEspMap::kNone);
+    out.is_call_esp_off.assign(n, false);
+
+    std::map<std::pair<guest_ea, guest_ea>, std::size_t> call_by_site;
+    std::set<std::pair<guest_ea, guest_ea>> dup_sites;
+    for (std::size_t ci = 0; ci < n; ++ci) {
+        const Constraint& c = program.constraints[ci];
+        if (c.kind != ConstraintKind::Call || c.is_tail ||
+            c.func_ea == 0 || c.ea == 0) {
+            continue;
+        }
+        const auto key = std::make_pair(c.func_ea, c.ea);
+        if (!call_by_site.emplace(key, ci).second) {
+            dup_sites.insert(key);
+        }
+    }
+    std::set<std::pair<guest_ea, guest_ea>> dup_off_sites;
+    for (std::size_t oi = 0; oi < n; ++oi) {
+        const Constraint& c = program.constraints[oi];
+        if (c.kind != ConstraintKind::Offset ||
+            c.func_ea == 0 || c.ea == 0 ||
+            c.dst == kInvalidVar || c.base == kInvalidVar ||
+            c.opt_base2 != kInvalidVar ||
+            c.offset_expr.kind != OffsetKind::Any) {
+            continue;
+        }
+        if (c.dst >= program.vars.size()) continue;
+        if (program.vars[c.dst].name.rfind("esp_", 0) != 0) continue;
+        const auto key = std::make_pair(c.func_ea, c.ea);
+        if (dup_sites.count(key) != 0 || dup_off_sites.count(key) != 0) continue;
+        auto it = call_by_site.find(key);
+        if (it == call_by_site.end()) continue;
+        const std::size_t ci = it->second;
+        if (out.call_to_esp_off[ci] != CallEspMap::kNone) {
+            dup_off_sites.insert(key);
+            out.is_call_esp_off[out.call_to_esp_off[ci]] = false;
+            out.call_to_esp_off[ci] = CallEspMap::kNone;
+            continue;
+        }
+        out.call_to_esp_off[ci] = oi;
+        out.is_call_esp_off[oi] = true;
+    }
+    return out;
+}
+
 PassOutcome run_fixpoint_pass(
     const UnifiedProgram& program,
     const GlobalMemoryOracle& oracle,
     const SolverConfig& cfg,
     bool is_pass2,
     const std::map<guest_ea, ReturnSummary>& return_summaries,
+    const CallEspMap& call_esp,
     SolverState& st,
     std::vector<AccessOffset>& written_global_slots,
     const std::set<std::int64_t>& retracted_global_slots) {
@@ -351,6 +409,9 @@ PassOutcome run_fixpoint_pass(
                 caller_it->second.ret_var != kInvalidVar) {
                 add_user(caller_it->second.ret_var, ci);
             }
+        }
+        if (c.kind == ConstraintKind::Call && call_esp.call_to_esp_off[ci] != CallEspMap::kNone) {
+            add_user(program.constraints[call_esp.call_to_esp_off[ci]].base, ci);
         }
         for (const auto& ab : c.arg_map) {
             add_user(ab.src_var, ci);
@@ -559,6 +620,7 @@ PassOutcome run_fixpoint_pass(
         }
 
         case ConstraintKind::Offset: {
+            if (call_esp.is_call_esp_off[ci]) break;
             if (c.dst == kInvalidVar || c.base == kInvalidVar) break;
             if (c.opt_base2 != kInvalidVar) {
                 // Dual-register scale==1: lea dst, [r1 + r2 + disp].
@@ -853,6 +915,10 @@ PassOutcome run_fixpoint_pass(
                 if (eff_ret_var != kInvalidVar) {
                     update_var_val(eff_ret_var, AbstractValue::make_top());
                 }
+                if (call_esp.call_to_esp_off[ci] != CallEspMap::kNone) {
+                    const Constraint& oc = program.constraints[call_esp.call_to_esp_off[ci]];
+                    update_var_val(oc.dst, AbstractValue::make_scalar());
+                }
                 break;
             }
 
@@ -997,6 +1063,40 @@ PassOutcome run_fixpoint_pass(
             // Tail call: propagate FULL callee AbiSummary back into current caller function!
             if (c.is_tail && c.func_ea != 0 && !tval.fn_targets.empty()) {
                 update_func_abi(c.func_ea, call_abi);
+            }
+            // Post-call ESP SSA adjustment: use exact ret_bytes when all targets
+            // agree on Known(rb), else preserve FuncStack tracking with Any.
+            if (call_esp.call_to_esp_off[ci] != CallEspMap::kNone &&
+                !tval.fn_targets.empty()) {
+                const Constraint& oc = program.constraints[call_esp.call_to_esp_off[ci]];
+                bool all_known_same = true;
+                bool first = true;
+                u16 rb = 0;
+                for (guest_ea callee_ea : tval.fn_targets) {
+                    const AbiSummary cabi = abi_lookup(callee_ea);
+                    if (cabi.ret_bytes.kind != RetBytesKind::Known) {
+                        all_known_same = false;
+                        break;
+                    }
+                    if (first) {
+                        rb = cabi.ret_bytes.bytes;
+                        first = false;
+                    } else if (rb != cabi.ret_bytes.bytes) {
+                        all_known_same = false;
+                        break;
+                    }
+                }
+                if (all_known_same && !first) {
+                    update_var_val(
+                        oc.dst,
+                        apply_offset(st.vals[oc.base],
+                                     OffsetExpr::make_const(static_cast<std::int64_t>(rb)),
+                                     cfg));
+                } else {
+                    // Avoid FuncStack(F)+Any cross-slot explosion on pop/[esp+...]
+                    // after calls with unknown/conflicting ret_bytes.
+                    update_var_val(oc.dst, AbstractValue::make_scalar());
+                }
             }
             break;
         }
@@ -1250,6 +1350,7 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
 
     const std::size_t n_constraints = program.constraints.size();
     const std::size_t max_sconst = cfg.max_summary_consts;
+    const CallEspMap call_esp = build_call_esp_map(program);
 
     // Group constraint indices by enclosing function.
     std::map<guest_ea, std::vector<std::size_t>> func_constraints;
@@ -1547,12 +1648,19 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
         const auto& cis = fcit->second;
         const RegionId stack_region = RegionId::func_stack(fea);
 
-        // P0-4: disable all FuncStack slot passthrough if ANY Call in F is not
-        // statically proven ret_bytes == 0.
+        // P0-4 (Phase 2 unlocked):
+        // - If a Call has NO paired post-call esp SSA Offset (legacy/hand-built IR
+        //   that may reuse esp across the call), require statically proven
+        //   ret_bytes == 0, else disable FuncStack slot passthrough for F (keeps G6(e)).
+        // - If a Call HAS a paired post-call esp SSA Offset, keep FuncStack slot
+        //   passthrough enabled and track esp_after precisely (Known rb) or as Unknown.
         bool stack_spill_enabled = true;
         for (std::size_t ci : cis) {
             const Constraint& c = program.constraints[ci];
             if (c.kind != ConstraintKind::Call) continue;
+            if (call_esp.call_to_esp_off[ci] != CallEspMap::kNone) {
+                continue;
+            }
             const ResolvedCall& rc = resolved_calls[ci];
             if (rc.unresolved || rc.targets.empty()) {
                 stack_spill_enabled = false;
@@ -1619,6 +1727,7 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
                         }
                     } else if (c.kind == ConstraintKind::Offset &&
                                c.dst != kInvalidVar && c.base != kInvalidVar) {
+                        if (call_esp.is_call_esp_off[ci]) continue;
                         if (c.opt_base2 == kInvalidVar &&
                             c.offset_expr.kind == OffsetKind::Const) {
                             if (auto it = stack_off.find(c.base); it != stack_off.end()) {
@@ -1642,6 +1751,54 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
                                     soff_changed = true;
                                 }
                             }
+                        }
+                    } else if (c.kind == ConstraintKind::Call &&
+                               call_esp.call_to_esp_off[ci] != CallEspMap::kNone) {
+                        const Constraint& oc =
+                            program.constraints[call_esp.call_to_esp_off[ci]];
+                        auto bit = stack_off.find(oc.base);
+                        if (bit == stack_off.end() ||
+                            bit->second.kind == StaticOffKind::Unset) {
+                            continue;
+                        }
+                        const ResolvedCall& rc = resolved_calls[ci];
+                        bool all_known_same = !rc.unresolved && !rc.targets.empty();
+                        bool first = true;
+                        u16 rb = 0;
+                        if (all_known_same) {
+                            for (guest_ea g : rc.targets) {
+                                auto git = program.functions.find(g);
+                                if (git == program.functions.end()) {
+                                    all_known_same = false;
+                                    break;
+                                }
+                                const auto& gfm = git->second;
+                                const bool known_rb =
+                                    gfm.initial_abi.ret_bytes.kind ==
+                                    RetBytesKind::Known;
+                                const bool stub_ok =
+                                    (gfm.ret_var != kInvalidVar) ||
+                                    gfm.initial_abi.locks.ret_bytes;
+                                if (!known_rb || !stub_ok) {
+                                    all_known_same = false;
+                                    break;
+                                }
+                                if (first) {
+                                    rb = gfm.initial_abi.ret_bytes.bytes;
+                                    first = false;
+                                } else if (rb != gfm.initial_abi.ret_bytes.bytes) {
+                                    all_known_same = false;
+                                    break;
+                                }
+                            }
+                        }
+                        const StaticOff next_off =
+                            (all_known_same && !first)
+                                ? add_static_off(bit->second,
+                                                 static_cast<std::int64_t>(rb))
+                                : StaticOff::unknown();
+                        if (join_static_off_into(stack_off[oc.dst], next_off)) {
+                            soff_changed = true;
                         }
                     } else if (c.kind == ConstraintKind::Arith &&
                                c.dst != kInvalidVar) {
@@ -2011,6 +2168,13 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
         };
 
         std::unordered_map<std::int64_t, ReturnSummary> slot_summary;
+        std::unordered_set<std::int64_t> has_exact_store;
+        for (std::size_t ci : cis) {
+            if (program.constraints[ci].kind == ConstraintKind::Store &&
+                safe_store_slot[ci].has_value()) {
+                has_exact_store.insert(*safe_store_slot[ci]);
+            }
+        }
         const ReturnSummary kGeneral = ReturnSummary::make_general();
 
         bool local_changed = true;
@@ -2065,9 +2229,16 @@ std::map<guest_ea, ReturnSummary> compute_return_summaries(
                 case ConstraintKind::Load:
                     if (c.dst != kInvalidVar) {
                         if (safe_load_slot[ci].has_value()) {
-                            auto sit = slot_summary.find(*safe_load_slot[ci]);
+                            const std::int64_t rslot = *safe_load_slot[ci];
+                            auto sit = slot_summary.find(rslot);
                             if (sit != slot_summary.end()) {
                                 if (join_summary_into(local_env[c.dst], sit->second,
+                                                      max_sconst)) {
+                                    local_changed = true;
+                                }
+                            } else if (!has_exact_store.count(rslot)) {
+                                // Unwritten FuncStack slot (caller frame / post-call drift).
+                                if (join_summary_into(local_env[c.dst], kGeneral,
                                                       max_sconst)) {
                                     local_changed = true;
                                 }
@@ -2232,9 +2403,10 @@ SolverResult solve_unified(const UnifiedProgram& program,
     }
 
     // --- Pass 1: readonly PE slots + complete written_global_slots collection ---
+    const CallEspMap call_esp = build_call_esp_map(program);
     PassOutcome p1 = run_fixpoint_pass(
-        program, oracle, cfg, /*is_pass2=*/false, result.return_summaries, st,
-        result.written_global_slots, result.retracted_global_slots);
+        program, oracle, cfg, /*is_pass2=*/false, result.return_summaries,
+        call_esp, st, result.written_global_slots, result.retracted_global_slots);
     result.pass1_iters = p1.iters;
     bool hit_limit = p1.hit_iter_limit;
 
@@ -2248,8 +2420,8 @@ SolverResult solve_unified(const UnifiedProgram& program,
         ++result.pass2_rounds;
         st = pass1_baseline;
         PassOutcome p2 = run_fixpoint_pass(
-            program, oracle, cfg, /*is_pass2=*/true, result.return_summaries, st,
-            result.written_global_slots, result.retracted_global_slots);
+            program, oracle, cfg, /*is_pass2=*/true, result.return_summaries,
+            call_esp, st, result.written_global_slots, result.retracted_global_slots);
         result.pass2_iters += p2.iters;
         if (p2.hit_iter_limit) {
             pass2_hit_iter_limit = true;

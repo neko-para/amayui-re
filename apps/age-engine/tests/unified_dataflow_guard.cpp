@@ -2558,6 +2558,136 @@ void test_summary_mixed_indirect_call_and_confluence() {
     }
 }
 
+// #34: Phase 2 unlock — post-call ESP SSA VarId isolation + ebp-frame across stdcall.
+void test_post_call_esp_ssa_and_ebp_frame_stdcall() {
+    FakeOracle oracle;
+
+    // (a) ebp-frame saving ecx in [ebp-4] across push 1; call stdcall_4; reload [ebp-4].
+    {
+        // 0x0041A000: 55              push ebp
+        // 0x0041A001: 89 E5           mov ebp, esp
+        // 0x0041A003: 83 EC 04        sub esp, 4
+        // 0x0041A006: 89 4D FC        mov [ebp-4], ecx
+        // 0x0041A009: 6A 01           push 1
+        // 0x0041A00B: E8 70 00 00 00  call 0x0041A080 (stdcall_4)
+        // 0x0041A010: 8B 45 FC        mov eax, [ebp-4]
+        // 0x0041A013: 5D              pop ebp
+        // 0x0041A014: C3              ret
+        const std::vector<u8> code = {
+            0x55,
+            0x89, 0xE5,
+            0x83, 0xEC, 0x04,
+            0x89, 0x4D, 0xFC,
+            0x6A, 0x01,
+            0xE8, 0x70, 0x00, 0x00, 0x00,
+            0x8B, 0x45, 0xFC,
+            0x5D,
+            0xC3,
+        };
+        const guest_ea fea = 0x0041A000u;
+        const guest_ea fn_std4 = 0x0041A080u;
+        UnifiedProgram prog;
+        AbiSummary s4_abi;
+        s4_abi.cleanup = CleanupLat::Callee;
+        s4_abi.ret_bytes = RetBytesLat::known(4);
+        s4_abi.locks.ret_bytes = true;
+        s4_abi.reg_arg_mask = emit::RegArgMask::None;
+        s4_abi.locks.reg_arg_mask = true;
+        prog.add_function(fn_std4, s4_abi);
+        extract_function_from_bytes(prog, fea, code, fea);
+
+        // Verify post-call ESP received a distinct SSA VarId paired with the call.
+        VarId esp_before = kInvalidVar;
+        VarId esp_after = kInvalidVar;
+        for (const auto& c : prog.constraints) {
+            if (c.kind == ConstraintKind::Offset && c.ea == 0x0041A00Bu &&
+                c.offset_expr.kind == OffsetKind::Any) {
+                esp_before = c.base;
+                esp_after = c.dst;
+            }
+        }
+        check(esp_before != kInvalidVar && esp_after != kInvalidVar &&
+                  esp_before != esp_after,
+              "#34(a) post-call esp has fresh distinct SSA VarId");
+
+        const SolverResult res = solve_unified(prog, oracle);
+        const auto& s = res.return_summaries.at(fea);
+        check(s.kind == ReturnSummaryKind::Param &&
+                  s.param_src == ParamSource::make_reg(Gpr32::Ecx) &&
+                  s.param_offset == 0 && s.consts.empty(),
+              "#34(a) ebp-frame across known stdcall_4 yields Param(Ecx, 0)");
+        // esp0=0, push ebp=-4, sub esp,4=-8, push 1=-12, call stdcall_4 => esp_after=-8.
+        const AbstractValue& ea_val = res.var_vals[esp_after];
+        check(ea_val.ptrs.size() == 1 &&
+                  ea_val.ptrs.count(RegionId::func_stack(fea)) == 1 &&
+                  ea_val.ptrs.at(RegionId::func_stack(fea)) == OffsetExpr::make_const(-8),
+              "#34(a) Phase 2 balances post-call esp to FuncStack(-8)");
+    }
+
+    // (b) No ebp-frame: sub esp, 4; mov [esp], ecx; call stdcall_4; mov eax, [esp]; ret
+    //     Fresh post-call esp (-4 + 4 = 0 != -4) must NOT match saved slot at -4.
+    {
+        // 0x0041A100: 83 EC 04        sub esp, 4
+        // 0x0041A103: 89 0C 24        mov [esp], ecx
+        // 0x0041A106: E8 75 00 00 00  call 0x0041A180 (stdcall_4)
+        // 0x0041A10B: 8B 04 24        mov eax, [esp]
+        // 0x0041A10E: 83 C4 04        add esp, 4
+        // 0x0041A111: C3              ret
+        const std::vector<u8> code = {
+            0x83, 0xEC, 0x04,
+            0x89, 0x0C, 0x24,
+            0xE8, 0x75, 0x00, 0x00, 0x00,
+            0x8B, 0x04, 0x24,
+            0x83, 0xC4, 0x04,
+            0xC3,
+        };
+        const guest_ea fea = 0x0041A100u;
+        const guest_ea fn_std4 = 0x0041A180u;
+        UnifiedProgram prog;
+        AbiSummary s4_abi;
+        s4_abi.cleanup = CleanupLat::Callee;
+        s4_abi.ret_bytes = RetBytesLat::known(4);
+        s4_abi.locks.ret_bytes = true;
+        s4_abi.reg_arg_mask = emit::RegArgMask::None;
+        s4_abi.locks.reg_arg_mask = true;
+        prog.add_function(fn_std4, s4_abi);
+        extract_function_from_bytes(prog, fea, code, fea);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "#34(b) esp-frame across stdcall_4 isolates post-call esp -> General");
+    }
+
+    // (c) ebp-frame with unresolved indirect call followed by push eax (uses esp_after)
+    //     must conservatively disable FuncStack slot passthrough -> General.
+    {
+        // 0x0041A200: 55        push ebp
+        // 0x0041A201: 89 E5     mov ebp, esp
+        // 0x0041A203: 83 EC 04  sub esp, 4
+        // 0x0041A206: 89 4D FC  mov [ebp-4], ecx
+        // 0x0041A209: FF D0     call eax (unresolved)
+        // 0x0041A20B: 50        push eax (Store via unknown post-call esp)
+        // 0x0041A20C: 8B 45 FC  mov eax, [ebp-4]
+        // 0x0041A20F: C3        ret
+        const std::vector<u8> code = {
+            0x55,
+            0x89, 0xE5,
+            0x83, 0xEC, 0x04,
+            0x89, 0x4D, 0xFC,
+            0xFF, 0xD0,
+            0x50,
+            0x8B, 0x45, 0xFC,
+            0xC3,
+        };
+        const guest_ea fea = 0x0041A200u;
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, fea, code, fea);
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "#34(c) unresolved call + post-call push disables slot passthrough -> General");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2610,6 +2740,7 @@ int main() {
     test_summary_param_null_and_backward_demand();
     test_summary_recursion_and_unresolved_indirect();
     test_summary_mixed_indirect_call_and_confluence();
+    test_post_call_esp_ssa_and_ebp_frame_stdcall();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);

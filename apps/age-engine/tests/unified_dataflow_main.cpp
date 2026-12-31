@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
     std::string pe_path;
     std::string abi_dir;
     std::string out_dir;
+    std::string dump_summaries_path;
     std::size_t max_funcs = 0;
     std::size_t max_iters = 0;
 
@@ -66,6 +67,8 @@ int main(int argc, char** argv) {
             abi_dir = next_val();
         } else if (arg == "--out-dir") {
             out_dir = next_val();
+        } else if (arg == "--dump-summaries") {
+            dump_summaries_path = next_val();
         } else if (arg == "--max-funcs") {
             max_funcs = static_cast<std::size_t>(std::strtoull(next_val().c_str(), nullptr, 10));
         } else if (arg == "--max-iters") {
@@ -136,6 +139,20 @@ int main(int argc, char** argv) {
         !write_text_file(od / "abi_summary.tsv", export_abi_summary_tsv(result)) ||
         !write_text_file(od / "diagnostics.tsv", export_diagnostics_tsv(result))) {
         return 1;
+    }
+    if (!dump_summaries_path.empty()) {
+        std::string text = "func_ea\tsummary\n";
+        for (const auto& [ea, sum] : result.return_summaries) {
+            char buf[16];
+            std::snprintf(buf, sizeof(buf), "0x%08X", ea);
+            text += buf;
+            text.push_back('\t');
+            text += format_return_summary(sum);
+            text.push_back('\n');
+        }
+        if (!write_text_file(dump_summaries_path, text)) {
+            return 1;
+        }
     }
 
     const double extract_ms =

@@ -2272,11 +2272,18 @@ FunctionExtractStats extract_function_into_program(
                     const u8 call_pt_mask = st.unmodified_entry_regs;
                     const u8 call_live_mask = st.assigned_regs;
                     const u8 call_clob_mask = st.clobbered_regs;
+                    const VarId old_esp = st.regs[static_cast<u8>(Gpr32::Esp)];
                     const VarId ret_v = is_tail ? kInvalidVar
                                                 : fresh_reg(st, Gpr32::Eax, ea);
+                    VarId new_esp = kInvalidVar;
                     if (!is_tail) {
                         fresh_reg(st, Gpr32::Ecx, ea);
                         fresh_reg(st, Gpr32::Edx, ea);
+                        // Phase 2 unlock: allocate a fresh SSA VarId for post-call
+                        // ESP so stdcall/thiscall stack cleanup cannot reuse the
+                        // pre-call ESP slot offset.
+                        new_esp = fresh_reg(st, Gpr32::Esp, ea);
+                        st.esp_delta = std::nullopt;
                         constexpr u8 kCallerSavedMask =
                             static_cast<u8>(emit::RegArgMask::Eax |
                                             emit::RegArgMask::Ecx |
@@ -2298,6 +2305,10 @@ FunctionExtractStats extract_function_into_program(
                         std::move(target_kind),
                         static_cast<emit::RegArgMask>(call_live_mask),
                         call_pt_mask, call_clob_mask);
+                    if (!is_tail && new_esp != kInvalidVar && old_esp != kInvalidVar) {
+                        program.add_offset(func_ea, ea, new_esp, old_esp,
+                                           OffsetExpr::make_any());
+                    }
                     recorded_calls.push_back({call_idx, b, call_prefix});
                 }
                 last_cmp.kind = FlagCompareFact::Kind::None;
