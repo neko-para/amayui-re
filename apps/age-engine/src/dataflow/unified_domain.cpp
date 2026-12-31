@@ -1053,4 +1053,167 @@ void update_size_hint(RegionStorage& rs, std::int64_t c, u8 width) noexcept {
     }
 }
 
+// ---------------------------------------------------------------------------
+// ReturnSummary lattice operators
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const char* gpr32_short_name(Gpr32 r) noexcept {
+    switch (r) {
+    case Gpr32::Eax: return "eax";
+    case Gpr32::Ecx: return "ecx";
+    case Gpr32::Edx: return "edx";
+    case Gpr32::Ebx: return "ebx";
+    case Gpr32::Esi: return "esi";
+    case Gpr32::Edi: return "edi";
+    case Gpr32::Esp: return "esp";
+    case Gpr32::Ebp: return "ebp";
+    }
+    return "gpr";
+}
+
+std::string format_const_set_summary(const std::set<u32>& cs) {
+    std::string out = "{";
+    std::size_t i = 0;
+    for (u32 v : cs) {
+        if (i > 0) out += ",";
+        if (i >= 4) {
+            out += "...(" + std::to_string(cs.size()) + ")";
+            break;
+        }
+        out += format_hex_u32(v);
+        ++i;
+    }
+    out += "}";
+    return out;
+}
+
+}  // namespace
+
+ReturnSummary join_summary(const ReturnSummary& a, const ReturnSummary& b,
+                           std::size_t max_summary_consts) {
+    if (a.kind == ReturnSummaryKind::Unset) return b;
+    if (b.kind == ReturnSummaryKind::Unset) return a;
+    if (a.kind == ReturnSummaryKind::General || b.kind == ReturnSummaryKind::General) {
+        return ReturnSummary::make_general();
+    }
+
+    auto union_consts = [&](const std::set<u32>& c1, const std::set<u32>& c2) {
+        std::set<u32> u = c1;
+        u.insert(c2.begin(), c2.end());
+        return u;
+    };
+
+    if (a.kind == ReturnSummaryKind::ConstOnly && b.kind == ReturnSummaryKind::ConstOnly) {
+        return ReturnSummary::make_const_only(union_consts(a.consts, b.consts),
+                                              max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::ConstOnly && b.kind == ReturnSummaryKind::Param) {
+        return ReturnSummary::make_param(b.param_src, b.param_offset,
+                                         union_consts(a.consts, b.consts),
+                                         max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::Param && b.kind == ReturnSummaryKind::ConstOnly) {
+        return ReturnSummary::make_param(a.param_src, a.param_offset,
+                                         union_consts(a.consts, b.consts),
+                                         max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::ConstOnly && b.kind == ReturnSummaryKind::FreshAlloc) {
+        return ReturnSummary::make_fresh_alloc(union_consts(a.consts, b.consts),
+                                               max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::FreshAlloc && b.kind == ReturnSummaryKind::ConstOnly) {
+        return ReturnSummary::make_fresh_alloc(union_consts(a.consts, b.consts),
+                                               max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::FreshAlloc && b.kind == ReturnSummaryKind::FreshAlloc) {
+        return ReturnSummary::make_fresh_alloc(union_consts(a.consts, b.consts),
+                                               max_summary_consts);
+    }
+    if (a.kind == ReturnSummaryKind::Param && b.kind == ReturnSummaryKind::Param) {
+        if (a.param_src == b.param_src && a.param_offset == b.param_offset) {
+            return ReturnSummary::make_param(a.param_src, a.param_offset,
+                                             union_consts(a.consts, b.consts),
+                                             max_summary_consts);
+        }
+        return ReturnSummary::make_general();
+    }
+    // Param ⊔ FreshAlloc -> General.
+    return ReturnSummary::make_general();
+}
+
+bool join_summary_into(ReturnSummary& dst, const ReturnSummary& src,
+                       std::size_t max_summary_consts) {
+    if (src.kind == ReturnSummaryKind::Unset) return false;
+    if (dst.kind == ReturnSummaryKind::General) return false;
+    const ReturnSummary merged = join_summary(dst, src, max_summary_consts);
+    if (merged == dst) return false;
+    dst = merged;
+    return true;
+}
+
+ReturnSummary shift_summary(const ReturnSummary& s, std::int64_t delta,
+                            std::size_t max_summary_consts) {
+    switch (s.kind) {
+    case ReturnSummaryKind::Unset:
+        return ReturnSummary::make_unset();
+    case ReturnSummaryKind::General:
+        return ReturnSummary::make_general();
+    case ReturnSummaryKind::ConstOnly: {
+        std::set<u32> shifted;
+        for (u32 v : s.consts) {
+            shifted.insert(static_cast<u32>(
+                add_i64_wrap(static_cast<std::int64_t>(v), delta)));
+        }
+        return ReturnSummary::make_const_only(std::move(shifted), max_summary_consts);
+    }
+    case ReturnSummaryKind::Param: {
+        std::set<u32> shifted;
+        for (u32 v : s.consts) {
+            shifted.insert(static_cast<u32>(
+                add_i64_wrap(static_cast<std::int64_t>(v), delta)));
+        }
+        return ReturnSummary::make_param(s.param_src,
+                                         add_i64_wrap(s.param_offset, delta),
+                                         std::move(shifted), max_summary_consts);
+    }
+    case ReturnSummaryKind::FreshAlloc:
+        return (delta == 0) ? s : ReturnSummary::make_general();
+    }
+    return ReturnSummary::make_general();
+}
+
+std::string format_return_summary(const ReturnSummary& s) {
+    switch (s.kind) {
+    case ReturnSummaryKind::Unset:
+        return "unset";
+    case ReturnSummaryKind::General:
+        return "general";
+    case ReturnSummaryKind::ConstOnly:
+        return "const" + format_const_set_summary(s.consts);
+    case ReturnSummaryKind::FreshAlloc:
+        if (s.consts.empty()) return "fresh_alloc";
+        return "fresh_alloc" + format_const_set_summary(s.consts);
+    case ReturnSummaryKind::Param: {
+        std::string out = "param(";
+        if (s.param_src.kind == ParamSourceKind::Reg) {
+            out += gpr32_short_name(s.param_src.gpr);
+        } else {
+            out += "stack+" + format_signed_hex(s.param_src.stack_off);
+        }
+        if (s.param_offset != 0) {
+            out += (s.param_offset >= 0 ? "+" : "");
+            out += format_signed_hex(s.param_offset);
+        }
+        out += ")";
+        if (!s.consts.empty()) {
+            out += format_const_set_summary(s.consts);
+        }
+        return out;
+    }
+    }
+    return "general";
+}
+
 }  // namespace age::engine::dataflow::unified

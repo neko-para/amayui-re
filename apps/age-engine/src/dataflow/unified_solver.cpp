@@ -108,6 +108,180 @@ AbstractValue eval_arith_value(const AbstractValue& lhs,
     return AbstractValue::make_scalar();
 }
 
+// ---------------------------------------------------------------------------
+// Phase 1.5: Pre-solve static ReturnSummary inference (v1.1 §3).
+// ---------------------------------------------------------------------------
+
+enum class StaticOffKind : u8 {
+    Unset = 0,
+    Exact,
+    Unknown,
+};
+
+struct StaticOff {
+    StaticOffKind kind = StaticOffKind::Unset;
+    std::int64_t val = 0;
+
+    static constexpr StaticOff unset() noexcept { return {}; }
+    static constexpr StaticOff exact(std::int64_t v) noexcept {
+        return {StaticOffKind::Exact, v};
+    }
+    static constexpr StaticOff unknown() noexcept {
+        return {StaticOffKind::Unknown, 0};
+    }
+    friend constexpr bool operator==(const StaticOff&, const StaticOff&) = default;
+};
+
+bool join_static_off_into(StaticOff& dst, const StaticOff& src) noexcept {
+    if (src.kind == StaticOffKind::Unset) return false;
+    if (dst.kind == StaticOffKind::Unknown) return false;
+    if (src.kind == StaticOffKind::Unknown) {
+        dst = StaticOff::unknown();
+        return true;
+    }
+    if (dst.kind == StaticOffKind::Unset) {
+        dst = src;
+        return true;
+    }
+    if (dst.val != src.val) {
+        dst = StaticOff::unknown();
+        return true;
+    }
+    return false;
+}
+
+StaticOff add_static_off(const StaticOff& base, std::int64_t delta) noexcept {
+    if (base.kind == StaticOffKind::Exact) {
+        return StaticOff::exact(add_i64_wrap(base.val, delta));
+    }
+    return base;
+}
+
+bool is_pure_fn_ptr(const AbstractValue& v) noexcept {
+    return v.has_fn() && !v.is_top && !v.has_scalar && !v.has_ptr() &&
+           v.consts.empty();
+}
+
+bool is_pure_const_val(const AbstractValue& v) noexcept {
+    return v.has_const() && !v.is_top && !v.has_scalar && !v.has_ptr() &&
+           !v.has_fn();
+}
+
+bool is_exact_single_ptr(const AbstractValue& v, const RegionId& expected,
+                         std::int64_t& out_off) noexcept {
+    if (v.is_top || v.has_scalar || !v.consts.empty() || v.has_fn()) {
+        return false;
+    }
+    if (v.ptrs.size() != 1) return false;
+    const auto& [r, off] = *v.ptrs.begin();
+    if (r != expected || off.kind != OffsetKind::Const) return false;
+    out_off = off.c;
+    return true;
+}
+
+ReturnSummary eval_arith_summary(const ReturnSummary& lhs,
+                                 const ReturnSummary& rhs,
+                                 bool has_rhs,
+                                 ArithOp op,
+                                 std::size_t max_summary_consts) {
+    if (!has_rhs) {
+        // Unary Arith (e.g. Not / Neg, P2-3): never index rhs.
+        if (lhs.kind == ReturnSummaryKind::Unset) {
+            return ReturnSummary::make_unset();
+        }
+        if (lhs.kind == ReturnSummaryKind::ConstOnly) {
+            std::set<u32> out;
+            bool folded = true;
+            for (u32 a : lhs.consts) {
+                switch (op) {
+                case ArithOp::Not: out.insert(~a); break;
+                case ArithOp::Neg: out.insert(0u - a); break;
+                default: folded = false; break;
+                }
+                if (!folded) break;
+            }
+            if (folded && !out.empty()) {
+                return ReturnSummary::make_const_only(std::move(out),
+                                                      max_summary_consts);
+            }
+        }
+        return ReturnSummary::make_general();
+    }
+
+    if (lhs.kind == ReturnSummaryKind::Unset ||
+        rhs.kind == ReturnSummaryKind::Unset) {
+        return ReturnSummary::make_unset();
+    }
+    if (lhs.kind == ReturnSummaryKind::ConstOnly &&
+        rhs.kind == ReturnSummaryKind::ConstOnly &&
+        lhs.consts.size() * rhs.consts.size() <= max_summary_consts) {
+        std::set<u32> out;
+        bool folded = true;
+        for (u32 a : lhs.consts) {
+            for (u32 b : rhs.consts) {
+                switch (op) {
+                case ArithOp::Add: out.insert(a + b); break;
+                case ArithOp::Sub: out.insert(a - b); break;
+                case ArithOp::Mul: out.insert(a * b); break;
+                case ArithOp::And: out.insert(a & b); break;
+                case ArithOp::Or:  out.insert(a | b); break;
+                case ArithOp::Xor: out.insert(a ^ b); break;
+                case ArithOp::Shl: out.insert(b < 32 ? (a << b) : 0u); break;
+                case ArithOp::Shr: out.insert(b < 32 ? (a >> b) : 0u); break;
+                case ArithOp::Div:
+                    if (b == 0) {
+                        folded = false;
+                    } else {
+                        out.insert(a / b);
+                    }
+                    break;
+                case ArithOp::Not: out.insert(~a); break;
+                case ArithOp::Neg: out.insert(0u - a); break;
+                case ArithOp::Sar:
+                    out.insert(b < 32 ? static_cast<u32>(static_cast<std::int32_t>(a) >> b)
+                                      : ((a & 0x80000000u) ? 0xFFFFFFFFu : 0u));
+                    break;
+                case ArithOp::Other:
+                    folded = false;
+                    break;
+                }
+                if (!folded) break;
+            }
+            if (!folded) break;
+        }
+        if (folded && !out.empty()) {
+            return ReturnSummary::make_const_only(std::move(out),
+                                                  max_summary_consts);
+        }
+    }
+    return ReturnSummary::make_general();
+}
+
+VarId find_arg_var(const std::vector<ArgBinding>& arg_map,
+                   const ParamSource& src) noexcept {
+    for (const auto& ab : arg_map) {
+        if (src.kind == ParamSourceKind::Reg) {
+            if (ab.reg.has_value() && *ab.reg == src.gpr) {
+                return ab.src_var;
+            }
+        } else {
+            if (ab.stack_off.has_value() && *ab.stack_off == src.stack_off) {
+                return ab.src_var;
+            }
+        }
+    }
+    return kInvalidVar;
+}
+
+const ReturnSummary& lookup_summary(
+    const std::map<guest_ea, ReturnSummary>& summaries,
+    guest_ea ea) noexcept {
+    static const ReturnSummary kGeneral = ReturnSummary::make_general();
+    auto it = summaries.find(ea);
+    if (it != summaries.end()) return it->second;
+    return kGeneral;
+}
+
 struct SolverState {
     std::vector<AbstractValue> vals;
     std::vector<Demand> dems;
@@ -127,6 +301,7 @@ PassOutcome run_fixpoint_pass(
     const GlobalMemoryOracle& oracle,
     const SolverConfig& cfg,
     bool is_pass2,
+    const std::map<guest_ea, ReturnSummary>& return_summaries,
     SolverState& st,
     std::vector<AccessOffset>& written_global_slots,
     const std::set<std::int64_t>& retracted_global_slots) {
@@ -716,11 +891,67 @@ PassOutcome run_fixpoint_pass(
                             }
                         }
                     }
-                    // Directed callee -> caller return value propagation.
+                    // Directed callee -> caller return value propagation (read-only summary dispatch, §4.1).
                     if (fmeta.ret_var != kInvalidVar) {
-                        if (eff_ret_var != kInvalidVar) {
-                            update_var_val(eff_ret_var, st.vals[fmeta.ret_var]);
-                            update_var_dem(fmeta.ret_var, st.dems[eff_ret_var]);
+                        const ReturnSummary& sum = lookup_summary(return_summaries, callee_ea);
+                        auto fallback_general = [&]() {
+                            if (eff_ret_var != kInvalidVar) {
+                                update_var_val(eff_ret_var, st.vals[fmeta.ret_var]);
+                                update_var_dem(fmeta.ret_var, st.dems[eff_ret_var]);
+                            }
+                        };
+                        if (sum.kind == ReturnSummaryKind::FreshAlloc) {
+                            // Bypass fmeta.ret_var; instantiate outer HeapOrParam(site_id).
+                            any_external_or_nobody = true;
+                            if (eff_ret_var != kInvalidVar && !sum.consts.empty()) {
+                                update_var_val(
+                                    eff_ret_var,
+                                    AbstractValue::make_consts(sum.consts, cfg.max_const_vals));
+                            }
+                        } else if (sum.kind == ReturnSummaryKind::Param) {
+                            bool gate_ok = true;
+                            if (sum.param_src.kind == ParamSourceKind::Reg) {
+                                const emit::RegArgMask bit = reg_arg_bit(sum.param_src.gpr);
+                                if (callee_abi.locks.reg_arg_mask &&
+                                    (bit == emit::RegArgMask::None ||
+                                     !emit::has_reg_arg(callee_abi.reg_arg_mask, bit))) {
+                                    gate_ok = false;
+                                }
+                            }
+                            const VarId arg_v =
+                                gate_ok ? find_arg_var(c.arg_map, sum.param_src)
+                                        : kInvalidVar;
+                            if (arg_v != kInvalidVar && arg_v < st.vals.size()) {
+                                // Bypass fmeta.ret_var.
+                                if (eff_ret_var != kInvalidVar) {
+                                    if (sum.param_offset == 0) {
+                                        update_var_val(eff_ret_var, st.vals[arg_v]);
+                                        update_var_dem(arg_v, st.dems[eff_ret_var]);
+                                    } else {
+                                        update_var_val(
+                                            eff_ret_var,
+                                            apply_offset(
+                                                st.vals[arg_v],
+                                                OffsetExpr::make_const(sum.param_offset),
+                                                cfg));
+                                        // P1-5: non-zero offset only propagates UsedAsPtr.
+                                        if (st.dems[eff_ret_var].as_ptr) {
+                                            update_var_dem(arg_v, Demand::used_as_ptr());
+                                        }
+                                    }
+                                    if (!sum.consts.empty()) {
+                                        update_var_val(
+                                            eff_ret_var,
+                                            AbstractValue::make_consts(
+                                                sum.consts, cfg.max_const_vals));
+                                    }
+                                }
+                            } else {
+                                fallback_general();
+                            }
+                        } else {
+                            // General / ConstOnly / Unset: original fmeta.ret_var path.
+                            fallback_general();
                         }
                     } else {
                         // External/IAT/host-override stub (added to program.functions
@@ -1009,10 +1240,983 @@ void collect_diagnostics(const UnifiedProgram& program,
 
 }  // namespace
 
+std::map<guest_ea, ReturnSummary> compute_return_summaries(
+    const UnifiedProgram& program,
+    const SolverConfig& cfg) {
+    struct ResolvedCall {
+        bool unresolved = false;
+        std::vector<guest_ea> targets;
+    };
+
+    const std::size_t n_constraints = program.constraints.size();
+    const std::size_t max_sconst = cfg.max_summary_consts;
+
+    // Group constraint indices by enclosing function.
+    std::map<guest_ea, std::vector<std::size_t>> func_constraints;
+    for (std::size_t ci = 0; ci < n_constraints; ++ci) {
+        const guest_ea fea = program.constraints[ci].func_ea;
+        if (fea != 0) {
+            func_constraints[fea].push_back(ci);
+        }
+    }
+
+    // Collect internal functions (ret_var != kInvalidVar) in ascending func_ea order.
+    std::vector<guest_ea> internal_funcs;
+    internal_funcs.reserve(program.functions.size());
+    for (const auto& [ea, fm] : program.functions) {
+        if (fm.ret_var != kInvalidVar) {
+            internal_funcs.push_back(ea);
+        }
+    }
+
+    // Look up GlobalData initial_regions for locked IAT slot resolution (§3.1).
+    const RegionStorage* global_init = nullptr;
+    if (auto git = program.initial_regions.find(RegionId::global_data());
+        git != program.initial_regions.end()) {
+        global_init = &git->second;
+    }
+
+    // §3.1 Pre-step A: Static call target resolution (direct Flow chains + 1-step locked IAT Load).
+    std::vector<ResolvedCall> resolved_calls(n_constraints);
+
+    for (guest_ea fea : internal_funcs) {
+        const auto& fm = program.functions.at(fea);
+        auto fcit = func_constraints.find(fea);
+        if (fcit == func_constraints.end()) continue;
+        const auto& cis = fcit->second;
+
+        std::unordered_map<VarId, std::vector<VarId>> flow_defs;
+        std::unordered_map<VarId, std::vector<std::size_t>> load_defs;
+        std::unordered_set<VarId> other_defs;
+        std::unordered_set<VarId> local_vars;
+        std::unordered_map<VarId, StaticOff> global_off;
+
+        auto touch_var = [&](VarId v) {
+            if (v == kInvalidVar || v >= program.vars.size()) return;
+            if (local_vars.insert(v).second) {
+                std::int64_t goff = 0;
+                if (is_exact_single_ptr(program.vars[v].initial_val,
+                                        RegionId::global_data(), goff)) {
+                    global_off[v] = StaticOff::exact(goff);
+                }
+            }
+        };
+
+        for (std::size_t ci : cis) {
+            const Constraint& c = program.constraints[ci];
+            touch_var(c.dst);
+            touch_var(c.src);
+            touch_var(c.rhs);
+            touch_var(c.base);
+            touch_var(c.opt_base2);
+            touch_var(c.target);
+            touch_var(c.ret_val);
+            for (const auto& ab : c.arg_map) touch_var(ab.src_var);
+
+            switch (c.kind) {
+            case ConstraintKind::Flow:
+                if (c.dst != kInvalidVar && c.src != kInvalidVar) {
+                    flow_defs[c.dst].push_back(c.src);
+                }
+                break;
+            case ConstraintKind::Load:
+                if (c.dst != kInvalidVar) {
+                    load_defs[c.dst].push_back(ci);
+                }
+                break;
+            case ConstraintKind::Offset:
+            case ConstraintKind::Arith:
+                if (c.dst != kInvalidVar) {
+                    other_defs.insert(c.dst);
+                }
+                break;
+            case ConstraintKind::Call:
+                if (c.ret_val != kInvalidVar) {
+                    other_defs.insert(c.ret_val);
+                } else if (c.is_tail && fm.ret_var != kInvalidVar) {
+                    other_defs.insert(fm.ret_var);
+                }
+                break;
+            case ConstraintKind::Store:
+                break;
+            }
+        }
+
+        // Propagate GlobalData constant offsets within F.
+        bool goff_changed = true;
+        while (goff_changed) {
+            goff_changed = false;
+            for (std::size_t ci : cis) {
+                const Constraint& c = program.constraints[ci];
+                if (c.kind == ConstraintKind::Flow &&
+                    c.dst != kInvalidVar && c.src != kInvalidVar) {
+                    auto it = global_off.find(c.src);
+                    if (it != global_off.end()) {
+                        if (join_static_off_into(global_off[c.dst], it->second)) {
+                            goff_changed = true;
+                        }
+                    }
+                } else if (c.kind == ConstraintKind::Offset &&
+                           c.dst != kInvalidVar && c.base != kInvalidVar) {
+                    if (c.opt_base2 == kInvalidVar &&
+                        c.offset_expr.kind == OffsetKind::Const) {
+                        auto it = global_off.find(c.base);
+                        if (it != global_off.end()) {
+                            if (join_static_off_into(
+                                    global_off[c.dst],
+                                    add_static_off(it->second, c.offset_expr.c))) {
+                                goff_changed = true;
+                            }
+                        }
+                    } else {
+                        auto it1 = global_off.find(c.base);
+                        auto it2 = (c.opt_base2 != kInvalidVar)
+                                       ? global_off.find(c.opt_base2)
+                                       : global_off.end();
+                        if ((it1 != global_off.end() &&
+                             it1->second.kind != StaticOffKind::Unset) ||
+                            (it2 != global_off.end() &&
+                             it2->second.kind != StaticOffKind::Unset)) {
+                            if (join_static_off_into(global_off[c.dst],
+                                                     StaticOff::unknown())) {
+                                goff_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Resolve each Call constraint in F.
+        for (std::size_t ci : cis) {
+            const Constraint& c = program.constraints[ci];
+            if (c.kind != ConstraintKind::Call) continue;
+            ResolvedCall& rc = resolved_calls[ci];
+            if (c.target == kInvalidVar || c.target >= program.vars.size()) {
+                rc.unresolved = true;
+                continue;
+            }
+
+            std::set<guest_ea> targets;
+            std::unordered_set<VarId> visited;
+            std::vector<VarId> stack = {c.target};
+            bool ok = true;
+
+            while (!stack.empty() && ok) {
+                const VarId v = stack.back();
+                stack.pop_back();
+                if (!visited.insert(v).second) continue;
+
+                const AbstractValue& init = program.vars[v].initial_val;
+                bool has_any_source = false;
+
+                if (!init.is_bottom()) {
+                    has_any_source = true;
+                    if (is_pure_fn_ptr(init)) {
+                        targets.insert(init.fn_targets.begin(), init.fn_targets.end());
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (other_defs.count(v)) {
+                    ok = false;
+                    break;
+                }
+                if (auto lit = load_defs.find(v); lit != load_defs.end()) {
+                    has_any_source = true;
+                    for (std::size_t lci : lit->second) {
+                        const Constraint& lc = program.constraints[lci];
+                        if (lc.width != 4 ||
+                            lc.access_offset.kind != AccessOffsetKind::Const ||
+                            !global_init) {
+                            ok = false;
+                            break;
+                        }
+                        auto git = global_off.find(lc.base);
+                        if (git == global_off.end() ||
+                            git->second.kind != StaticOffKind::Exact) {
+                            ok = false;
+                            break;
+                        }
+                        const std::int64_t slot_ea =
+                            add_i64_wrap(git->second.val, lc.access_offset.base_c);
+                        auto sit = global_init->fields.find(slot_ea);
+                        if (sit == global_init->fields.end() ||
+                            !sit->second.locked ||
+                            !is_pure_fn_ptr(sit->second.val)) {
+                            ok = false;
+                            break;
+                        }
+                        targets.insert(sit->second.val.fn_targets.begin(),
+                                       sit->second.val.fn_targets.end());
+                    }
+                    if (!ok) break;
+                }
+                if (auto fit = flow_defs.find(v); fit != flow_defs.end()) {
+                    has_any_source = true;
+                    for (VarId src : fit->second) {
+                        stack.push_back(src);
+                    }
+                }
+                if (!has_any_source) {
+                    ok = false;
+                    break;
+                }
+            }
+
+            if (!ok || targets.empty()) {
+                rc.unresolved = true;
+                rc.targets.clear();
+            } else {
+                rc.unresolved = false;
+                rc.targets.assign(targets.begin(), targets.end());
+            }
+        }
+    }
+
+    // §3.2 Pre-step B: Static reg_arg_mask closure (P0-2).
+    std::unordered_map<guest_ea, u8> static_reg_mask;
+    for (const auto& [ea, fm] : program.functions) {
+        if (fm.ret_var != kInvalidVar) {
+            static_reg_mask[ea] = static_cast<u8>(fm.initial_abi.reg_arg_mask);
+        } else {
+            static_reg_mask[ea] =
+                fm.initial_abi.locks.reg_arg_mask
+                    ? static_cast<u8>(fm.initial_abi.reg_arg_mask)
+                    : static_cast<u8>(0x3Fu);
+        }
+    }
+
+    auto lookup_reg_mask = [&](guest_ea ea) -> u8 {
+        auto it = static_reg_mask.find(ea);
+        return (it != static_reg_mask.end()) ? it->second : static_cast<u8>(0x3Fu);
+    };
+
+    bool mask_changed = true;
+    while (mask_changed) {
+        mask_changed = false;
+        for (guest_ea fea : internal_funcs) {
+            const auto& fm = program.functions.at(fea);
+            if (fm.initial_abi.locks.reg_arg_mask) continue;
+            auto fcit = func_constraints.find(fea);
+            if (fcit == func_constraints.end()) continue;
+            u8& cur_mask = static_reg_mask[fea];
+            for (std::size_t ci : fcit->second) {
+                const Constraint& c = program.constraints[ci];
+                if (c.kind != ConstraintKind::Call) continue;
+                const ResolvedCall& rc = resolved_calls[ci];
+                u8 add = 0;
+                if (rc.unresolved) {
+                    add = c.is_tail ? static_cast<u8>(0x3Fu) : c.passthrough_reg_mask;
+                } else {
+                    u8 m = 0;
+                    for (guest_ea g : rc.targets) {
+                        m |= lookup_reg_mask(g);
+                    }
+                    add = c.is_tail ? m : static_cast<u8>(m & c.passthrough_reg_mask);
+                }
+                if ((cur_mask | add) != cur_mask) {
+                    cur_mask |= add;
+                    mask_changed = true;
+                }
+            }
+        }
+    }
+
+    auto call_consumed_regs = [&](std::size_t ci) -> u8 {
+        const ResolvedCall& rc = resolved_calls[ci];
+        if (rc.unresolved || rc.targets.empty()) return static_cast<u8>(0x3Fu);
+        u8 m = 0;
+        for (guest_ea g : rc.targets) {
+            m |= lookup_reg_mask(g);
+        }
+        return m;
+    };
+
+    // §3.3 Pre-step C: Local FuncStack(F) constant offset & safe single-slot spill.
+    // §3.4 Pre-compute impure_alloc_site(F, ci) before interprocedural fixpoint.
+    std::vector<std::optional<std::int64_t>> safe_store_slot(n_constraints);
+    std::vector<std::optional<std::int64_t>> safe_load_slot(n_constraints);
+    std::vector<bool> impure_alloc_site(n_constraints, true);
+
+    for (guest_ea fea : internal_funcs) {
+        const auto& fm = program.functions.at(fea);
+        auto fcit = func_constraints.find(fea);
+        if (fcit == func_constraints.end()) continue;
+        const auto& cis = fcit->second;
+        const RegionId stack_region = RegionId::func_stack(fea);
+
+        // P0-4: disable all FuncStack slot passthrough if ANY Call in F is not
+        // statically proven ret_bytes == 0.
+        bool stack_spill_enabled = true;
+        for (std::size_t ci : cis) {
+            const Constraint& c = program.constraints[ci];
+            if (c.kind != ConstraintKind::Call) continue;
+            const ResolvedCall& rc = resolved_calls[ci];
+            if (rc.unresolved || rc.targets.empty()) {
+                stack_spill_enabled = false;
+                break;
+            }
+            for (guest_ea g : rc.targets) {
+                auto git = program.functions.find(g);
+                if (git == program.functions.end()) {
+                    stack_spill_enabled = false;
+                    break;
+                }
+                const auto& gfm = git->second;
+                const bool ret0 = (gfm.initial_abi.ret_bytes.kind == RetBytesKind::Known &&
+                                   gfm.initial_abi.ret_bytes.bytes == 0);
+                const bool stub_ok = (gfm.ret_var != kInvalidVar) ||
+                                     gfm.initial_abi.locks.ret_bytes;
+                if (!ret0 || !stub_ok) {
+                    stack_spill_enabled = false;
+                    break;
+                }
+            }
+            if (!stack_spill_enabled) break;
+        }
+
+        std::unordered_set<std::int64_t> has_exact_load_of_slot;
+
+        if (stack_spill_enabled) {
+            std::unordered_map<VarId, StaticOff> stack_off;
+            std::unordered_set<VarId> local_vars;
+            auto touch = [&](VarId v) {
+                if (v == kInvalidVar || v >= program.vars.size()) return;
+                if (local_vars.insert(v).second) {
+                    std::int64_t soff = 0;
+                    if (is_exact_single_ptr(program.vars[v].initial_val,
+                                            stack_region, soff)) {
+                        stack_off[v] = StaticOff::exact(soff);
+                    }
+                }
+            };
+            touch(fm.ret_var);
+            for (std::size_t ci : cis) {
+                const Constraint& c = program.constraints[ci];
+                touch(c.dst);
+                touch(c.src);
+                touch(c.rhs);
+                touch(c.base);
+                touch(c.opt_base2);
+                touch(c.target);
+                touch(c.ret_val);
+                for (const auto& ab : c.arg_map) touch(ab.src_var);
+            }
+
+            bool soff_changed = true;
+            while (soff_changed) {
+                soff_changed = false;
+                for (std::size_t ci : cis) {
+                    const Constraint& c = program.constraints[ci];
+                    if (c.kind == ConstraintKind::Flow &&
+                        c.dst != kInvalidVar && c.src != kInvalidVar) {
+                        if (auto it = stack_off.find(c.src); it != stack_off.end()) {
+                            if (join_static_off_into(stack_off[c.dst], it->second)) {
+                                soff_changed = true;
+                            }
+                        }
+                    } else if (c.kind == ConstraintKind::Offset &&
+                               c.dst != kInvalidVar && c.base != kInvalidVar) {
+                        if (c.opt_base2 == kInvalidVar &&
+                            c.offset_expr.kind == OffsetKind::Const) {
+                            if (auto it = stack_off.find(c.base); it != stack_off.end()) {
+                                if (join_static_off_into(
+                                        stack_off[c.dst],
+                                        add_static_off(it->second, c.offset_expr.c))) {
+                                    soff_changed = true;
+                                }
+                            }
+                        } else {
+                            auto it1 = stack_off.find(c.base);
+                            auto it2 = (c.opt_base2 != kInvalidVar)
+                                           ? stack_off.find(c.opt_base2)
+                                           : stack_off.end();
+                            if ((it1 != stack_off.end() &&
+                                 it1->second.kind != StaticOffKind::Unset) ||
+                                (it2 != stack_off.end() &&
+                                 it2->second.kind != StaticOffKind::Unset)) {
+                                if (join_static_off_into(stack_off[c.dst],
+                                                         StaticOff::unknown())) {
+                                    soff_changed = true;
+                                }
+                            }
+                        }
+                    } else if (c.kind == ConstraintKind::Arith &&
+                               c.dst != kInvalidVar) {
+                        auto it1 = (c.src != kInvalidVar) ? stack_off.find(c.src)
+                                                          : stack_off.end();
+                        auto it2 = (c.rhs != kInvalidVar) ? stack_off.find(c.rhs)
+                                                          : stack_off.end();
+                        if ((it1 != stack_off.end() &&
+                             it1->second.kind != StaticOffKind::Unset) ||
+                            (it2 != stack_off.end() &&
+                             it2->second.kind != StaticOffKind::Unset)) {
+                            if (join_static_off_into(stack_off[c.dst],
+                                                     StaticOff::unknown())) {
+                                soff_changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            auto is_stack_derived = [&](VarId v) -> bool {
+                auto it = stack_off.find(v);
+                return it != stack_off.end() &&
+                       it->second.kind != StaticOffKind::Unset;
+            };
+
+            // Preconditions 1 & 2.
+            if (is_stack_derived(fm.ret_var)) {
+                stack_spill_enabled = false;
+            }
+            for (std::size_t ci : cis) {
+                if (!stack_spill_enabled) break;
+                const Constraint& c = program.constraints[ci];
+                if (c.kind == ConstraintKind::Store) {
+                    if (is_stack_derived(c.src)) {
+                        stack_spill_enabled = false;
+                        break;
+                    }
+                    auto bit = stack_off.find(c.base);
+                    if (bit != stack_off.end()) {
+                        if (bit->second.kind == StaticOffKind::Unknown ||
+                            (bit->second.kind == StaticOffKind::Exact &&
+                             c.access_offset.kind != AccessOffsetKind::Const)) {
+                            stack_spill_enabled = false;
+                            break;
+                        }
+                    }
+                } else if (c.kind == ConstraintKind::Call) {
+                    const u8 consumed = call_consumed_regs(ci);
+                    for (const auto& ab : c.arg_map) {
+                        if (!is_stack_derived(ab.src_var)) continue;
+                        if (ab.stack_off.has_value() ||
+                            (ab.reg.has_value() &&
+                             (consumed & static_cast<u8>(reg_arg_bit(*ab.reg))) != 0)) {
+                            stack_spill_enabled = false;
+                            break;
+                        }
+                    }
+                    if (c.ret_val != kInvalidVar && is_stack_derived(c.ret_val)) {
+                        stack_spill_enabled = false;
+                    }
+                }
+            }
+
+            // Precondition 3: per-slot overlap / non-full-width writes.
+            if (stack_spill_enabled) {
+                std::unordered_set<std::int64_t> unsafe_slots;
+                auto floor_align4 = [](std::int64_t x) noexcept -> std::int64_t {
+                    return static_cast<std::int64_t>(
+                        static_cast<std::uint64_t>(x) - emod(x, 4u));
+                };
+
+                for (std::size_t ci : cis) {
+                    const Constraint& c = program.constraints[ci];
+                    if (c.kind != ConstraintKind::Store) continue;
+                    auto bit = stack_off.find(c.base);
+                    if (bit == stack_off.end() ||
+                        bit->second.kind != StaticOffKind::Exact) {
+                        continue;
+                    }
+                    const std::int64_t w_off =
+                        add_i64_wrap(bit->second.val, c.access_offset.base_c);
+                    if (c.width != 4 || emod(w_off, 4u) != 0) {
+                        const std::int64_t start_s = floor_align4(w_off);
+                        const std::int64_t end_b =
+                            (c.width > 0)
+                                ? add_i64_wrap(w_off,
+                                               static_cast<std::int64_t>(c.width) - 1)
+                                : w_off;
+                        const std::int64_t end_s = floor_align4(end_b);
+                        for (std::int64_t s = start_s; s <= end_s;
+                             s = add_i64_wrap(s, 4)) {
+                            unsafe_slots.insert(s);
+                            if (s == end_s) break;
+                        }
+                    }
+                }
+
+                for (std::size_t ci : cis) {
+                    const Constraint& c = program.constraints[ci];
+                    if (c.kind == ConstraintKind::Store) {
+                        auto bit = stack_off.find(c.base);
+                        if (bit != stack_off.end() &&
+                            bit->second.kind == StaticOffKind::Exact &&
+                            c.access_offset.kind == AccessOffsetKind::Const &&
+                            c.width == 4) {
+                            const std::int64_t w_off =
+                                add_i64_wrap(bit->second.val, c.access_offset.base_c);
+                            if (emod(w_off, 4u) == 0 && !unsafe_slots.count(w_off)) {
+                                safe_store_slot[ci] = w_off;
+                            }
+                        }
+                    } else if (c.kind == ConstraintKind::Load) {
+                        auto bit = stack_off.find(c.base);
+                        if (bit != stack_off.end() &&
+                            bit->second.kind == StaticOffKind::Exact &&
+                            c.access_offset.kind == AccessOffsetKind::Const &&
+                            c.width == 4) {
+                            const std::int64_t r_off =
+                                add_i64_wrap(bit->second.val, c.access_offset.base_c);
+                            if (emod(r_off, 4u) == 0 && !unsafe_slots.count(r_off)) {
+                                safe_load_slot[ci] = r_off;
+                                has_exact_load_of_slot.insert(r_off);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // §3.4 Pre-compute impure_alloc_site(F, ci) for each Call in F.
+        for (std::size_t ci : cis) {
+            const Constraint& c = program.constraints[ci];
+            if (c.kind != ConstraintKind::Call) continue;
+            if (c.is_tail && c.ret_val == kInvalidVar) {
+                impure_alloc_site[ci] = false;
+                continue;
+            }
+            if (c.ret_val == kInvalidVar) {
+                impure_alloc_site[ci] = true;
+                continue;
+            }
+
+            // P0-1: allow_stack_spill_for_alloc(F, ci).
+            bool allow_spill = stack_spill_enabled;
+            if (allow_spill) {
+                for (std::size_t cj : cis) {
+                    if (cj == ci) continue;
+                    const Constraint& oc = program.constraints[cj];
+                    if (oc.kind != ConstraintKind::Call) continue;
+                    const ResolvedCall& orc = resolved_calls[cj];
+                    if (orc.unresolved || orc.targets.empty()) {
+                        allow_spill = false;
+                        break;
+                    }
+                    for (guest_ea g : orc.targets) {
+                        auto git = program.functions.find(g);
+                        if (git == program.functions.end()) {
+                            allow_spill = false;
+                            break;
+                        }
+                        const auto& gfm = git->second;
+                        const bool zero_stack =
+                            (gfm.initial_abi.stack_arg_bytes.kind ==
+                                 StackArgKind::Known &&
+                             gfm.initial_abi.stack_arg_bytes.bytes == 0);
+                        const bool stub_ok = (gfm.ret_var != kInvalidVar) ||
+                                             gfm.initial_abi.locks.stack_arg_bytes;
+                        if (!zero_stack || !stub_ok) {
+                            allow_spill = false;
+                            break;
+                        }
+                    }
+                    if (!allow_spill) break;
+                }
+            }
+
+            // Forward closure alloc_derived(F, ci).
+            std::unordered_set<VarId> derived;
+            derived.insert(c.ret_val);
+            std::unordered_set<std::int64_t> derived_slots;
+            bool d_changed = true;
+            while (d_changed) {
+                d_changed = false;
+                for (std::size_t ck : cis) {
+                    const Constraint& k = program.constraints[ck];
+                    switch (k.kind) {
+                    case ConstraintKind::Flow:
+                        if (k.dst != kInvalidVar && k.src != kInvalidVar &&
+                            derived.count(k.src)) {
+                            if (derived.insert(k.dst).second) d_changed = true;
+                        }
+                        break;
+                    case ConstraintKind::Offset:
+                        if (k.dst != kInvalidVar &&
+                            ((k.base != kInvalidVar && derived.count(k.base)) ||
+                             (k.opt_base2 != kInvalidVar &&
+                              derived.count(k.opt_base2)))) {
+                            if (derived.insert(k.dst).second) d_changed = true;
+                        }
+                        break;
+                    case ConstraintKind::Arith:
+                        if (k.dst != kInvalidVar &&
+                            ((k.src != kInvalidVar && derived.count(k.src)) ||
+                             (k.rhs != kInvalidVar && derived.count(k.rhs)))) {
+                            if (derived.insert(k.dst).second) d_changed = true;
+                        }
+                        break;
+                    case ConstraintKind::Store:
+                        if (allow_spill && safe_store_slot[ck].has_value() &&
+                            k.src != kInvalidVar && derived.count(k.src)) {
+                            if (derived_slots.insert(*safe_store_slot[ck]).second) {
+                                d_changed = true;
+                            }
+                        }
+                        break;
+                    case ConstraintKind::Load:
+                        if (allow_spill && safe_load_slot[ck].has_value() &&
+                            k.dst != kInvalidVar &&
+                            derived_slots.count(*safe_load_slot[ck])) {
+                            if (derived.insert(k.dst).second) d_changed = true;
+                        }
+                        break;
+                    case ConstraintKind::Call:
+                        break;
+                    }
+                }
+            }
+
+            // Violation checks V1–V4.
+            bool impure = false;
+            for (std::size_t ck : cis) {
+                if (impure) break;
+                const Constraint& k = program.constraints[ck];
+                if (k.kind == ConstraintKind::Store) {
+                    // V1: write to derived allocation memory.
+                    if (k.base != kInvalidVar && derived.count(k.base)) {
+                        impure = true;
+                        break;
+                    }
+                    // V2: escape through memory write (strictly gated).
+                    if (k.src != kInvalidVar && derived.count(k.src)) {
+                        const bool exempt =
+                            allow_spill && safe_store_slot[ck].has_value() &&
+                            has_exact_load_of_slot.count(*safe_store_slot[ck]) != 0;
+                        if (!exempt) {
+                            impure = true;
+                            break;
+                        }
+                    }
+                } else if (k.kind == ConstraintKind::Call) {
+                    // V4: used as call target.
+                    if (k.target != kInvalidVar && derived.count(k.target)) {
+                        impure = true;
+                        break;
+                    }
+                    // V3: passed as consumed argument to any Call.
+                    const u8 consumed = call_consumed_regs(ck);
+                    for (const auto& ab : k.arg_map) {
+                        if (ab.src_var == kInvalidVar || !derived.count(ab.src_var)) {
+                            continue;
+                        }
+                        if (ab.stack_off.has_value() ||
+                            (ab.reg.has_value() &&
+                             (consumed & static_cast<u8>(reg_arg_bit(*ab.reg))) != 0)) {
+                            impure = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            impure_alloc_site[ci] = impure;
+        }
+    }
+
+    // Build reverse static call graph callers_of[callee_ea] for internal functions.
+    std::map<guest_ea, std::vector<guest_ea>> callers_of;
+    {
+        std::map<guest_ea, std::set<guest_ea>> callers_set;
+        for (guest_ea fea : internal_funcs) {
+            auto fcit = func_constraints.find(fea);
+            if (fcit == func_constraints.end()) continue;
+            for (std::size_t ci : fcit->second) {
+                if (program.constraints[ci].kind != ConstraintKind::Call) continue;
+                const ResolvedCall& rc = resolved_calls[ci];
+                if (rc.unresolved) continue;
+                for (guest_ea g : rc.targets) {
+                    auto git = program.functions.find(g);
+                    if (git != program.functions.end() &&
+                        git->second.ret_var != kInvalidVar) {
+                        callers_set[g].insert(fea);
+                    }
+                }
+            }
+        }
+        for (auto& [callee, cs] : callers_set) {
+            callers_of[callee].assign(cs.begin(), cs.end());
+        }
+    }
+
+    // §3.5(a) Local evaluation helper.
+    std::map<guest_ea, ReturnSummary> global_summaries;
+    for (guest_ea fea : internal_funcs) {
+        global_summaries[fea] = ReturnSummary::make_unset();
+    }
+
+    auto eval_function_summary = [&](guest_ea fea) -> ReturnSummary {
+        const auto& fm = program.functions.at(fea);
+        if (program.vars[fm.ret_var].locked) {
+            return ReturnSummary::make_general();
+        }
+        auto fcit = func_constraints.find(fea);
+        if (fcit == func_constraints.end()) {
+            return ReturnSummary::make_unset();
+        }
+        const auto& cis = fcit->second;
+
+        std::unordered_map<VarId, ReturnSummary> local_env;
+        auto touch_var = [&](VarId v) {
+            if (v == kInvalidVar || v >= program.vars.size()) return;
+            if (local_env.find(v) != local_env.end()) return;
+            const VarInfo& vi = program.vars[v];
+            if (vi.locked) {
+                local_env.emplace(v, ReturnSummary::make_general());
+            } else if (is_pure_const_val(vi.initial_val)) {
+                local_env.emplace(
+                    v, ReturnSummary::make_const_only(vi.initial_val.consts,
+                                                      max_sconst));
+            } else if (!vi.initial_val.is_bottom()) {
+                local_env.emplace(v, ReturnSummary::make_general());
+            } else {
+                local_env.emplace(v, ReturnSummary::make_unset());
+            }
+        };
+
+        touch_var(fm.ret_var);
+        for (const auto& [r, v] : fm.entry_regs) {
+            touch_var(v);
+            if (!program.vars[v].locked && reg_arg_bit(r) != emit::RegArgMask::None) {
+                local_env[v] = ReturnSummary::make_param(ParamSource::make_reg(r), 0,
+                                                         {}, max_sconst);
+            }
+        }
+        for (const auto& [off, v] : fm.entry_stack_args) {
+            touch_var(v);
+            if (!program.vars[v].locked) {
+                local_env[v] = ReturnSummary::make_param(
+                    ParamSource::make_stack_arg(off), 0, {}, max_sconst);
+            }
+        }
+        for (std::size_t ci : cis) {
+            const Constraint& c = program.constraints[ci];
+            touch_var(c.dst);
+            touch_var(c.src);
+            touch_var(c.rhs);
+            touch_var(c.base);
+            touch_var(c.opt_base2);
+            touch_var(c.target);
+            touch_var(c.ret_val);
+            for (const auto& ab : c.arg_map) touch_var(ab.src_var);
+        }
+
+        auto get_local = [&](VarId v) -> const ReturnSummary& {
+            static const ReturnSummary kUnset = ReturnSummary::make_unset();
+            auto it = local_env.find(v);
+            return (it != local_env.end()) ? it->second : kUnset;
+        };
+
+        std::unordered_map<std::int64_t, ReturnSummary> slot_summary;
+        const ReturnSummary kGeneral = ReturnSummary::make_general();
+
+        bool local_changed = true;
+        while (local_changed) {
+            local_changed = false;
+            for (std::size_t ci : cis) {
+                const Constraint& c = program.constraints[ci];
+                switch (c.kind) {
+                case ConstraintKind::Flow:
+                    if (c.dst != kInvalidVar && c.src != kInvalidVar) {
+                        if (join_summary_into(local_env[c.dst], get_local(c.src),
+                                              max_sconst)) {
+                            local_changed = true;
+                        }
+                    }
+                    break;
+                case ConstraintKind::Offset:
+                    if (c.dst != kInvalidVar && c.base != kInvalidVar) {
+                        if (c.opt_base2 == kInvalidVar &&
+                            c.offset_expr.kind == OffsetKind::Const) {
+                            const ReturnSummary shifted = shift_summary(
+                                get_local(c.base), c.offset_expr.c, max_sconst);
+                            if (join_summary_into(local_env[c.dst], shifted,
+                                                  max_sconst)) {
+                                local_changed = true;
+                            }
+                        } else {
+                            if (get_local(c.base).kind != ReturnSummaryKind::Unset ||
+                                (c.opt_base2 != kInvalidVar &&
+                                 get_local(c.opt_base2).kind !=
+                                     ReturnSummaryKind::Unset)) {
+                                if (join_summary_into(local_env[c.dst], kGeneral,
+                                                      max_sconst)) {
+                                    local_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                case ConstraintKind::Arith:
+                    if (c.dst != kInvalidVar && c.src != kInvalidVar) {
+                        const bool has_rhs = (c.rhs != kInvalidVar);
+                        const ReturnSummary res = eval_arith_summary(
+                            get_local(c.src),
+                            has_rhs ? get_local(c.rhs) : kGeneral,
+                            has_rhs, c.arith_op, max_sconst);
+                        if (join_summary_into(local_env[c.dst], res, max_sconst)) {
+                            local_changed = true;
+                        }
+                    }
+                    break;
+                case ConstraintKind::Load:
+                    if (c.dst != kInvalidVar) {
+                        if (safe_load_slot[ci].has_value()) {
+                            auto sit = slot_summary.find(*safe_load_slot[ci]);
+                            if (sit != slot_summary.end()) {
+                                if (join_summary_into(local_env[c.dst], sit->second,
+                                                      max_sconst)) {
+                                    local_changed = true;
+                                }
+                            }
+                        } else {
+                            if (join_summary_into(local_env[c.dst], kGeneral,
+                                                  max_sconst)) {
+                                local_changed = true;
+                            }
+                        }
+                    }
+                    break;
+                case ConstraintKind::Store:
+                    if (safe_store_slot[ci].has_value() && c.src != kInvalidVar) {
+                        if (join_summary_into(slot_summary[*safe_store_slot[ci]],
+                                              get_local(c.src), max_sconst)) {
+                            local_changed = true;
+                        }
+                    }
+                    break;
+                case ConstraintKind::Call: {
+                    const VarId eff_dst =
+                        (c.ret_val != kInvalidVar)
+                            ? c.ret_val
+                            : (c.is_tail ? fm.ret_var : kInvalidVar);
+                    if (eff_dst == kInvalidVar) break;
+                    const ResolvedCall& rc = resolved_calls[ci];
+                    if (rc.unresolved) {
+                        if (join_summary_into(local_env[eff_dst], kGeneral,
+                                              max_sconst)) {
+                            local_changed = true;
+                        }
+                        break;
+                    }
+                    ReturnSummary raw = ReturnSummary::make_unset();
+                    for (guest_ea g : rc.targets) {
+                        auto git = program.functions.find(g);
+                        ReturnSummary callee_sum;
+                        if (git != program.functions.end() &&
+                            git->second.ret_var != kInvalidVar) {
+                            callee_sum = global_summaries.at(g);
+                        } else {
+                            // External / no-body stub treated as FreshAlloc({}).
+                            callee_sum = ReturnSummary::make_fresh_alloc({});
+                        }
+                        ReturnSummary composed;
+                        switch (callee_sum.kind) {
+                        case ReturnSummaryKind::Unset:
+                            composed = ReturnSummary::make_unset();
+                            break;
+                        case ReturnSummaryKind::General:
+                            composed = kGeneral;
+                            break;
+                        case ReturnSummaryKind::ConstOnly:
+                        case ReturnSummaryKind::FreshAlloc:
+                            composed = callee_sum;
+                            break;
+                        case ReturnSummaryKind::Param: {
+                            const VarId arg_v =
+                                find_arg_var(c.arg_map, callee_sum.param_src);
+                            if (arg_v == kInvalidVar) {
+                                composed = kGeneral;
+                            } else {
+                                const ReturnSummary& arg_sum = get_local(arg_v);
+                                if (arg_sum.kind == ReturnSummaryKind::FreshAlloc) {
+                                    composed = kGeneral;
+                                } else {
+                                    const ReturnSummary shifted = shift_summary(
+                                        arg_sum, callee_sum.param_offset,
+                                        max_sconst);
+                                    composed =
+                                        callee_sum.consts.empty()
+                                            ? shifted
+                                            : join_summary(
+                                                  shifted,
+                                                  ReturnSummary::make_const_only(
+                                                      callee_sum.consts,
+                                                      max_sconst),
+                                                  max_sconst);
+                                }
+                            }
+                            break;
+                        }
+                        }
+                        join_summary_into(raw, composed, max_sconst);
+                    }
+                    // Monotone static purity filter_ci (P0-3).
+                    if (raw.kind == ReturnSummaryKind::FreshAlloc &&
+                        impure_alloc_site[ci]) {
+                        raw = kGeneral;
+                    }
+                    if (join_summary_into(local_env[eff_dst], raw, max_sconst)) {
+                        local_changed = true;
+                    }
+                    break;
+                }
+                }
+            }
+        }
+
+        ReturnSummary res = get_local(fm.ret_var);
+        // P1-5: locked ABI compatibility check.
+        if (res.kind == ReturnSummaryKind::Param &&
+            res.param_src.kind == ParamSourceKind::Reg &&
+            fm.initial_abi.locks.reg_arg_mask &&
+            !emit::has_reg_arg(fm.initial_abi.reg_arg_mask,
+                               reg_arg_bit(res.param_src.gpr))) {
+            res = kGeneral;
+        }
+        return res;
+    };
+
+    // §3.5(b) Interprocedural FIFO worklist fixpoint (ascending func_ea order).
+    std::deque<guest_ea> q;
+    std::unordered_set<guest_ea> in_q;
+    for (guest_ea fea : internal_funcs) {
+        q.push_back(fea);
+        in_q.insert(fea);
+    }
+
+    while (!q.empty()) {
+        const guest_ea fea = q.front();
+        q.pop_front();
+        in_q.erase(fea);
+
+        const ReturnSummary new_sum = eval_function_summary(fea);
+        if (join_summary_into(global_summaries[fea], new_sum, max_sconst)) {
+            if (auto cit = callers_of.find(fea); cit != callers_of.end()) {
+                for (guest_ea caller : cit->second) {
+                    if (in_q.insert(caller).second) {
+                        q.push_back(caller);
+                    }
+                }
+            }
+        }
+    }
+
+    return global_summaries;
+}
+
 SolverResult solve_unified(const UnifiedProgram& program,
                            const GlobalMemoryOracle& oracle,
                            const SolverConfig& cfg) {
     SolverResult result;
+
+    // Phase 1.5: pre-solve static ReturnSummary inference (strictly read-only in Phase 2).
+    if (cfg.enable_return_summaries) {
+        result.return_summaries = compute_return_summaries(program, cfg);
+    }
 
     // Build initial state.
     SolverState st;
@@ -1029,7 +2233,7 @@ SolverResult solve_unified(const UnifiedProgram& program,
 
     // --- Pass 1: readonly PE slots + complete written_global_slots collection ---
     PassOutcome p1 = run_fixpoint_pass(
-        program, oracle, cfg, /*is_pass2=*/false, st,
+        program, oracle, cfg, /*is_pass2=*/false, result.return_summaries, st,
         result.written_global_slots, result.retracted_global_slots);
     result.pass1_iters = p1.iters;
     bool hit_limit = p1.hit_iter_limit;
@@ -1044,7 +2248,7 @@ SolverResult solve_unified(const UnifiedProgram& program,
         ++result.pass2_rounds;
         st = pass1_baseline;
         PassOutcome p2 = run_fixpoint_pass(
-            program, oracle, cfg, /*is_pass2=*/true, st,
+            program, oracle, cfg, /*is_pass2=*/true, result.return_summaries, st,
             result.written_global_slots, result.retracted_global_slots);
         result.pass2_iters += p2.iters;
         if (p2.hit_iter_limit) {

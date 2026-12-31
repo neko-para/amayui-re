@@ -1,5 +1,6 @@
 // Synthetic guard for Unified Constraint Dataflow (v2.1) core layer.
 // Zero asset dependency: uses synthetic FakeOracle and hand-built programs.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -1398,23 +1399,52 @@ void test_v23_ret_var_and_tailcall_heap_param() {
     const VarId ld2 = prog.new_var("ld2", caller);
     prog.add_load(caller, 0x0040B43Cu, ld2, r2, AccessOffset::make_const(4), 4);
 
-    const SolverResult res = solve_unified(prog, oracle);
-    check(res.converged, "v2.3 #31 converged");
+    // With return summaries disabled, verify the exact v2.3 fallback baseline:
+    // both g1 and g2 share inner HeapOrParam(0x0040B110)+0.
+    {
+        SolverConfig legacy_cfg;
+        legacy_cfg.enable_return_summaries = false;
+        const SolverResult res = solve_unified(prog, oracle, legacy_cfg);
+        check(res.converged, "v2.3 #31 (legacy) converged");
 
-    const RegionId expected_heap = RegionId::heap_or_param(0x0040B110u);
-    auto git = res.regions.find(RegionId::global_data());
-    check(git != res.regions.end(), "v2.3 #31 global region exists");
-    if (git != res.regions.end()) {
-        auto f1 = git->second.fields.find(g1_addr);
-        check(f1 != git->second.fields.end() && f1->second.val.ptrs.size() == 1 &&
-                  f1->second.val.ptrs.count(expected_heap) == 1 &&
-                  f1->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
-              "v2.3 #31: g1 receives exact single HeapOrParam(0x0040B110)+0 via B->C->alloc");
-        auto f2 = git->second.fields.find(g2_addr);
-        check(f2 != git->second.fields.end() && f2->second.val.ptrs.size() == 1 &&
-                  f2->second.val.ptrs.count(expected_heap) == 1 &&
-                  f2->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
-              "v2.3 #31: g2 receives exact single HeapOrParam(0x0040B110)+0 via tail-call A->C->alloc");
+        const RegionId expected_heap = RegionId::heap_or_param(0x0040B110u);
+        auto git = res.regions.find(RegionId::global_data());
+        check(git != res.regions.end(), "v2.3 #31 global region exists");
+        if (git != res.regions.end()) {
+            auto f1 = git->second.fields.find(g1_addr);
+            check(f1 != git->second.fields.end() && f1->second.val.ptrs.size() == 1 &&
+                      f1->second.val.ptrs.count(expected_heap) == 1 &&
+                      f1->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
+                  "v2.3 #31 (legacy): g1 receives exact single HeapOrParam(0x0040B110)+0 via B->C->alloc");
+            auto f2 = git->second.fields.find(g2_addr);
+            check(f2 != git->second.fields.end() && f2->second.val.ptrs.size() == 1 &&
+                      f2->second.val.ptrs.count(expected_heap) == 1 &&
+                      f2->second.val.ptrs.at(expected_heap) == OffsetExpr::make_const(0),
+                  "v2.3 #31 (legacy): g2 receives exact single HeapOrParam(0x0040B110)+0 via tail-call A->C->alloc");
+        }
+    }
+
+    // With default context-sensitive return summaries enabled, g1 and g2 each
+    // receive their own outer call-site HeapOrParam region.
+    {
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.converged, "v2.3 #31 (summaries) converged");
+        const RegionId heap_g1 = RegionId::heap_or_param(0x0040B410u);
+        const RegionId heap_g2 = RegionId::heap_or_param(0x0040B430u);
+        auto git = res.regions.find(RegionId::global_data());
+        check(git != res.regions.end(), "v2.3 #31 (summaries) global region exists");
+        if (git != res.regions.end()) {
+            auto f1 = git->second.fields.find(g1_addr);
+            check(f1 != git->second.fields.end() && f1->second.val.ptrs.size() == 1 &&
+                      f1->second.val.ptrs.count(heap_g1) == 1 &&
+                      f1->second.val.ptrs.at(heap_g1) == OffsetExpr::make_const(0),
+                  "v2.3 #31 (summaries): g1 receives isolated HeapOrParam(0x0040B410)+0");
+            auto f2 = git->second.fields.find(g2_addr);
+            check(f2 != git->second.fields.end() && f2->second.val.ptrs.size() == 1 &&
+                      f2->second.val.ptrs.count(heap_g2) == 1 &&
+                      f2->second.val.ptrs.at(heap_g2) == OffsetExpr::make_const(0),
+                  "v2.3 #31 (summaries): g2 receives isolated HeapOrParam(0x0040B430)+0");
+        }
     }
 }
 
@@ -1535,6 +1565,999 @@ void test_v23_extract_ret_var_and_tail_top() {
     }
 }
 
+// ===========================================================================
+// Context-Sensitive Heap & ReturnSummary guards (G1-G10, design v1.1 §7.2)
+// ===========================================================================
+
+// Helper: bind all 6 GPRs in a synthetic Call.arg_map (matching unified_extract.cpp).
+std::vector<ArgBinding> bind_all_6_gprs(VarId eax, VarId ecx, VarId edx,
+                                        VarId ebx, VarId esi, VarId edi) {
+    return {
+        {Gpr32::Eax, std::nullopt, eax},
+        {Gpr32::Ecx, std::nullopt, ecx},
+        {Gpr32::Edx, std::nullopt, edx},
+        {Gpr32::Ebx, std::nullopt, ebx},
+        {Gpr32::Esi, std::nullopt, esi},
+        {Gpr32::Edi, std::nullopt, edi},
+    };
+}
+
+// G1: 3-level alloc wrapper op_new -> malloc -> _heap_alloc -> call [__imp_HeapAlloc]
+//     (with locked IAT Load + NULL branch), called by 12 outer call sites and dereferenced.
+void test_summary_multi_level_alloc_with_null_and_iat() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea iat_slot = 0x00501000u;
+    const guest_ea fn_heap_alloc = 0x00410000u;
+    const guest_ea fn_malloc = 0x00410100u;
+    const guest_ea fn_op_new = 0x00410200u;
+
+    AbiSummary iat_abi;
+    iat_abi.cleanup = CleanupLat::Callee;
+    iat_abi.locks.cleanup = true;
+    iat_abi.reg_arg_mask = emit::RegArgMask::None;
+    iat_abi.locks.reg_arg_mask = true;
+    iat_abi.stack_arg_bytes = StackArgBytes::known(12);
+    iat_abi.locks.stack_arg_bytes = true;
+    iat_abi.ret_bytes = RetBytesLat::known(12);
+    iat_abi.locks.ret_bytes = true;
+
+    prog.lock_global_slot(static_cast<std::int64_t>(iat_slot),
+                          AbstractValue::make_fn_ptr({iat_slot}, iat_abi), 4, "iat");
+    prog.add_function(iat_slot, iat_abi);
+
+    // _heap_alloc: call [iat_slot]; ret
+    auto& fHeap = prog.add_function(fn_heap_alloc);
+    fHeap.ret_var = prog.new_var("heap_ret", fn_heap_alloc);
+    const VarId gbase = prog.new_var(
+        "gbase", fn_heap_alloc,
+        AbstractValue::make_ptr(RegionId::global_data(),
+                                OffsetExpr::make_const(static_cast<std::int64_t>(iat_slot))));
+    const VarId iat_t = prog.new_var("iat_t", fn_heap_alloc);
+    const VarId raw_p = prog.new_var("raw_p", fn_heap_alloc);
+    const VarId null0 = prog.new_var("null0", fn_heap_alloc, AbstractValue::make_const(0));
+    prog.add_load(fn_heap_alloc, 0x00410004u, iat_t, gbase, AccessOffset::make_const(0), 4);
+    prog.add_call(fn_heap_alloc, 0x00410008u, iat_t, {}, raw_p, /*is_tail=*/false, "mem");
+    prog.add_flow(fn_heap_alloc, 0x0041000Cu, fHeap.ret_var, raw_p);
+    prog.add_flow(fn_heap_alloc, 0x00410010u, fHeap.ret_var, null0);
+
+    // malloc: call _heap_alloc; ret
+    auto& fMalloc = prog.add_function(fn_malloc);
+    fMalloc.ret_var = prog.new_var("malloc_ret", fn_malloc);
+    const VarId t_heap = prog.new_var("t_heap", fn_malloc, AbstractValue::make_fn_ptr({fn_heap_alloc}));
+    const VarId mp = prog.new_var("mp", fn_malloc);
+    prog.add_call(fn_malloc, 0x00410104u, t_heap, {}, mp, false, "direct");
+    prog.add_flow(fn_malloc, 0x00410108u, fMalloc.ret_var, mp);
+
+    // op_new: call malloc; ret
+    auto& fNew = prog.add_function(fn_op_new);
+    fNew.ret_var = prog.new_var("new_ret", fn_op_new);
+    const VarId t_malloc = prog.new_var("t_malloc", fn_op_new, AbstractValue::make_fn_ptr({fn_malloc}));
+    const VarId np = prog.new_var("np", fn_op_new);
+    prog.add_call(fn_op_new, 0x00410204u, t_malloc, {}, np, false, "direct");
+    prog.add_flow(fn_op_new, 0x00410208u, fNew.ret_var, np);
+
+    // 12 distinct callers calling op_new and dereferencing offset 0.
+    std::vector<VarId> caller_rets;
+    std::vector<guest_ea> outer_sites;
+    for (int i = 0; i < 12; ++i) {
+        const guest_ea fea = 0x00420000u + static_cast<guest_ea>(i * 0x100);
+        const guest_ea site = fea + 0x10u;
+        outer_sites.push_back(site);
+        auto& fc = prog.add_function(fea);
+        fc.ret_var = prog.new_var("cret", fea);
+        const VarId tc = prog.new_var("tc", fea, AbstractValue::make_fn_ptr({fn_op_new}));
+        const VarId p = prog.new_var("p", fea);
+        const VarId loaded = prog.new_var("ld", fea);
+        prog.add_call(fea, site, tc, {}, p, false, "direct");
+        prog.add_load(fea, fea + 0x18u, loaded, p, AccessOffset::make_const(0), 4);
+        caller_rets.push_back(p);
+    }
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "G1 converged");
+    check(!has_diag(res, DiagnosticCode::PtrSetOverflow), "G1 zero ptrset_overflow");
+
+    const auto& s_heap = res.return_summaries.at(fn_heap_alloc);
+    const auto& s_malloc = res.return_summaries.at(fn_malloc);
+    const auto& s_new = res.return_summaries.at(fn_op_new);
+    check(s_heap.kind == ReturnSummaryKind::FreshAlloc && s_heap.consts == std::set<u32>{0},
+          "G1 _heap_alloc summary FreshAlloc({0})");
+    check(s_malloc.kind == ReturnSummaryKind::FreshAlloc && s_malloc.consts == std::set<u32>{0},
+          "G1 malloc summary FreshAlloc({0})");
+    check(s_new.kind == ReturnSummaryKind::FreshAlloc && s_new.consts == std::set<u32>{0},
+          "G1 op_new summary FreshAlloc({0})");
+
+    std::set<RegionId> seen_heaps;
+    for (int i = 0; i < 12; ++i) {
+        const AbstractValue& v = res.var_vals[caller_rets[i]];
+        const RegionId expected = RegionId::heap_or_param(outer_sites[i]);
+        check(!v.is_top && v.has_ptr() && v.ptrs.size() == 1 && v.ptrs.count(expected) == 1,
+              "G1 caller gets distinct HeapOrParam(outer_site_i)");
+        check(v.has_const() && v.consts == std::set<u32>{0},
+              "G1 caller retains ConstVal({0}) union");
+        seen_heaps.insert(expected);
+    }
+    check(seen_heaps.size() == 12, "G1 12 distinct heap regions");
+    check(res.regions.count(RegionId::heap_or_param(0x00410008u)) == 0,
+          "G1 inner alloc_site does not spawn redundant HeapOrParam");
+}
+
+// G2: call [__imp_HeapAlloc]; mov esi, eax; call _unlock; mov eax, esi; ret
+//     (_unlock is __cdecl with locked reg_arg_mask == 0).
+void test_summary_alloc_with_cdecl_unlock_call() {
+    UnifiedProgram prog;
+    const guest_ea iat_slot = 0x00501010u;
+    const guest_ea fn_unlock = 0x00411000u;
+    const guest_ea fn_alloc = 0x00411100u;
+
+    AbiSummary iat_abi;
+    iat_abi.reg_arg_mask = emit::RegArgMask::None;
+    iat_abi.locks.reg_arg_mask = true;
+    iat_abi.ret_bytes = RetBytesLat::known(12);
+    iat_abi.locks.ret_bytes = true;
+    prog.lock_global_slot(static_cast<std::int64_t>(iat_slot),
+                          AbstractValue::make_fn_ptr({iat_slot}, iat_abi), 4, "iat");
+    prog.add_function(iat_slot, iat_abi);
+
+    AbiSummary unlock_abi;
+    unlock_abi.cleanup = CleanupLat::Caller;
+    unlock_abi.locks.cleanup = true;
+    unlock_abi.reg_arg_mask = emit::RegArgMask::None;
+    unlock_abi.locks.reg_arg_mask = true;
+    unlock_abi.ret_bytes = RetBytesLat::known(0);
+    unlock_abi.locks.ret_bytes = true;
+    prog.add_function(fn_unlock, unlock_abi);
+
+    auto& fAlloc = prog.add_function(fn_alloc);
+    fAlloc.ret_var = prog.new_var("alloc_ret", fn_alloc);
+    const VarId gbase = prog.new_var(
+        "gbase", fn_alloc,
+        AbstractValue::make_ptr(RegionId::global_data(),
+                                OffsetExpr::make_const(static_cast<std::int64_t>(iat_slot))));
+    const VarId iat_t = prog.new_var("iat_t", fn_alloc);
+    const VarId raw_p = prog.new_var("raw_p", fn_alloc);
+    const VarId esi_save = prog.new_var("esi_save", fn_alloc);
+    const VarId dummy = prog.new_var("dummy", fn_alloc);
+    const VarId t_unlock = prog.new_var("t_unlock", fn_alloc, AbstractValue::make_fn_ptr({fn_unlock}));
+    const VarId unlock_ret = prog.new_var("unlock_ret", fn_alloc);
+
+    prog.add_load(fn_alloc, 0x00411104u, iat_t, gbase, AccessOffset::make_const(0), 4);
+    prog.add_call(fn_alloc, 0x00411108u, iat_t, {}, raw_p, false, "mem");
+    prog.add_flow(fn_alloc, 0x0041110Cu, esi_save, raw_p);
+    // All 6 GPRs bound, esi carries raw_p, but _unlock has locked reg_arg_mask == 0.
+    prog.add_call(fn_alloc, 0x00411110u, t_unlock,
+                  bind_all_6_gprs(dummy, dummy, dummy, dummy, esi_save, dummy),
+                  unlock_ret, false, "direct");
+    prog.add_flow(fn_alloc, 0x00411114u, fAlloc.ret_var, esi_save);
+
+    const auto sums = compute_return_summaries(prog);
+    check(sums.at(fn_alloc).kind == ReturnSummaryKind::FreshAlloc &&
+              sums.at(fn_alloc).consts.empty(),
+          "G2 alloc with locked __cdecl _unlock stays FreshAlloc({})");
+}
+
+// G3: Factory stores vtbl into newly allocated object (V1 violation -> General).
+void test_summary_factory_store_downgrades_general() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea fn_new = 0x00412000u;
+    const guest_ea fn_factory = 0x00412100u;
+    const guest_ea fn_caller = 0x00412200u;
+    const guest_ea fn_ext = 0x00700001u;
+    const u32 vtbl_ea = 0x00520000u;
+
+    auto& fNew = prog.add_function(fn_new);
+    fNew.ret_var = prog.new_var("new_ret", fn_new);
+    const VarId t_ext = prog.new_var("t_ext", fn_new, AbstractValue::make_fn_ptr({fn_ext}));
+    const VarId p_new = prog.new_var("p_new", fn_new);
+    prog.add_call(fn_new, 0x00412004u, t_ext, {}, p_new, false, "direct");
+    prog.add_flow(fn_new, 0x00412008u, fNew.ret_var, p_new);
+
+    auto& fFac = prog.add_function(fn_factory);
+    fFac.ret_var = prog.new_var("fac_ret", fn_factory);
+    const VarId t_new = prog.new_var("t_new", fn_factory, AbstractValue::make_fn_ptr({fn_new}));
+    const VarId fp = prog.new_var("fp", fn_factory);
+    const VarId v_vtbl = prog.new_var("vtbl", fn_factory, AbstractValue::make_const(vtbl_ea));
+    prog.add_call(fn_factory, 0x00412104u, t_new, {}, fp, false, "direct");
+    prog.add_store(fn_factory, 0x00412108u, fp, AccessOffset::make_const(0), v_vtbl, 4);
+    prog.add_flow(fn_factory, 0x0041210Cu, fFac.ret_var, fp);
+
+    auto& fCaller = prog.add_function(fn_caller);
+    fCaller.ret_var = prog.new_var("caller_ret", fn_caller);
+    const VarId t_fac = prog.new_var("t_fac", fn_caller, AbstractValue::make_fn_ptr({fn_factory}));
+    const VarId obj = prog.new_var("obj", fn_caller);
+    const VarId loaded_vtbl = prog.new_var("loaded_vtbl", fn_caller);
+    prog.add_call(fn_caller, 0x00412204u, t_fac, {}, obj, false, "direct");
+    prog.add_load(fn_caller, 0x00412208u, loaded_vtbl, obj, AccessOffset::make_const(0), 4);
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "G3 converged");
+    check(res.return_summaries.at(fn_new).kind == ReturnSummaryKind::FreshAlloc,
+          "G3 op_new is FreshAlloc");
+    check(res.return_summaries.at(fn_factory).kind == ReturnSummaryKind::General,
+          "G3 factory downgrades to General (V1)");
+    check(res.var_vals[loaded_vtbl].has_const() &&
+              res.var_vals[loaded_vtbl].consts.count(vtbl_ea) == 1,
+          "G3 caller observes vtbl written by factory");
+}
+
+// G4: Factory ctor/escape/uncontracted IAT downgrade (a)-(e).
+void test_summary_factory_ctor_and_escape_downgrade() {
+    FakeOracle oracle;
+    const guest_ea fn_ext = 0x00700010u;
+
+    auto make_op_new = [&](UnifiedProgram& prog, guest_ea fea) {
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("new_ret", fea);
+        const VarId t = prog.new_var("t_ext", fea, AbstractValue::make_fn_ptr({fn_ext}));
+        const VarId p = prog.new_var("p", fea);
+        prog.add_call(fea, fea + 4, t, {}, p, false, "direct");
+        prog.add_flow(fea, fea + 8, f.ret_var, p);
+    };
+
+    // (a) p = op_new(); mov ecx, p; call Foo::Foo; return p;
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_new = 0x00413000u;
+        const guest_ea fn_ctor = 0x00413100u;
+        const guest_ea fn_fac = 0x00413200u;
+        const guest_ea fn_caller = 0x00413300u;
+        const u32 marker = 0x00531234u;
+        make_op_new(prog, fn_new);
+
+        AbiSummary ctor_abi;
+        ctor_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        auto& fCtor = prog.add_function(fn_ctor, ctor_abi);
+        fCtor.ret_var = prog.new_var("ctor_ret", fn_ctor);
+        const VarId in_ecx = prog.new_var("in_ecx", fn_ctor);
+        fCtor.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId v_m = prog.new_var("m", fn_ctor, AbstractValue::make_const(marker));
+        prog.add_store(fn_ctor, 0x00413104u, in_ecx, AccessOffset::make_const(0x04), v_m, 4);
+        prog.add_flow(fn_ctor, 0x00413108u, fCtor.ret_var, in_ecx);
+
+        auto& fFac = prog.add_function(fn_fac);
+        fFac.ret_var = prog.new_var("fac_ret", fn_fac);
+        const VarId t_new = prog.new_var("t_new", fn_fac, AbstractValue::make_fn_ptr({fn_new}));
+        const VarId p = prog.new_var("p", fn_fac);
+        const VarId t_ctor = prog.new_var("t_ctor", fn_fac, AbstractValue::make_fn_ptr({fn_ctor}));
+        const VarId cr = prog.new_var("cr", fn_fac);
+        prog.add_call(fn_fac, 0x00413204u, t_new, {}, p, false, "direct");
+        prog.add_call(fn_fac, 0x00413208u, t_ctor, {{Gpr32::Ecx, std::nullopt, p}}, cr, false, "direct");
+        prog.add_flow(fn_fac, 0x0041320Cu, fFac.ret_var, p);
+
+        auto& fCaller = prog.add_function(fn_caller);
+        fCaller.ret_var = prog.new_var("caller_ret", fn_caller);
+        const VarId t_fac = prog.new_var("t_fac", fn_caller, AbstractValue::make_fn_ptr({fn_fac}));
+        const VarId obj = prog.new_var("obj", fn_caller);
+        const VarId fld = prog.new_var("fld", fn_caller);
+        prog.add_call(fn_caller, 0x00413304u, t_fac, {}, obj, false, "direct");
+        prog.add_load(fn_caller, 0x00413308u, fld, obj, AccessOffset::make_const(0x04), 4);
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.return_summaries.at(fn_fac).kind == ReturnSummaryKind::General,
+              "G4(a) factory calling ctor downgrades to General");
+        check(res.var_vals[fld].has_const() && res.var_vals[fld].consts.count(marker) == 1,
+              "G4(a) caller observes field written by Foo::Foo");
+    }
+
+    // (b) p = op_new(); mov [g_last], p; return p;
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_new = 0x00413400u;
+        const guest_ea fn_fac = 0x00413500u;
+        const guest_ea fn_caller = 0x00413600u;
+        const std::int64_t g_last = 0x00550000;
+        make_op_new(prog, fn_new);
+
+        auto& fFac = prog.add_function(fn_fac);
+        fFac.ret_var = prog.new_var("fac_ret", fn_fac);
+        const VarId t_new = prog.new_var("t_new", fn_fac, AbstractValue::make_fn_ptr({fn_new}));
+        const VarId p = prog.new_var("p", fn_fac);
+        const VarId gbase = prog.new_var(
+            "gbase", fn_fac,
+            AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(g_last)));
+        prog.add_call(fn_fac, 0x00413504u, t_new, {}, p, false, "direct");
+        prog.add_store(fn_fac, 0x00413508u, gbase, AccessOffset::make_const(0), p, 4);
+        prog.add_flow(fn_fac, 0x0041350Cu, fFac.ret_var, p);
+
+        auto& fCaller = prog.add_function(fn_caller);
+        fCaller.ret_var = prog.new_var("caller_ret", fn_caller);
+        const VarId t_fac = prog.new_var("t_fac", fn_caller, AbstractValue::make_fn_ptr({fn_fac}));
+        const VarId obj = prog.new_var("obj", fn_caller);
+        const VarId ld = prog.new_var("ld", fn_caller);
+        prog.add_call(fn_caller, 0x00413604u, t_fac, {}, obj, false, "direct");
+        prog.add_load(fn_caller, 0x00413608u, ld, obj, AccessOffset::make_const(0), 4);
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.return_summaries.at(fn_fac).kind == ReturnSummaryKind::General,
+              "G4(b) global escape downgrades to General");
+        const AbstractValue& gval =
+            res.regions.at(RegionId::global_data()).fields.at(g_last).val;
+        check(gval.has_ptr() && res.var_vals[obj].has_ptr() &&
+                  gval.ptrs == res.var_vals[obj].ptrs,
+              "G4(b) g_last and return value point to same HeapOrParam");
+    }
+
+    // (c) p = op_new(); push p; call memset; return p; (stack_off arg binding)
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_new = 0x00413700u;
+        const guest_ea fn_memset = 0x00413780u;
+        const guest_ea fn_fac = 0x00413800u;
+        make_op_new(prog, fn_new);
+        AbiSummary ms_abi;
+        ms_abi.cleanup = CleanupLat::Caller;
+        ms_abi.ret_bytes = RetBytesLat::known(0);
+        ms_abi.locks.ret_bytes = true;
+        ms_abi.stack_arg_bytes = StackArgBytes::known(12);
+        ms_abi.locks.stack_arg_bytes = true;
+        prog.add_function(fn_memset, ms_abi);
+
+        auto& fFac = prog.add_function(fn_fac);
+        fFac.ret_var = prog.new_var("fac_ret", fn_fac);
+        const VarId t_new = prog.new_var("t_new", fn_fac, AbstractValue::make_fn_ptr({fn_new}));
+        const VarId p = prog.new_var("p", fn_fac);
+        const VarId t_ms = prog.new_var("t_ms", fn_fac, AbstractValue::make_fn_ptr({fn_memset}));
+        const VarId mr = prog.new_var("mr", fn_fac);
+        prog.add_call(fn_fac, 0x00413804u, t_new, {}, p, false, "direct");
+        prog.add_call(fn_fac, 0x00413808u, t_ms, {{std::nullopt, 0, p}}, mr, false, "direct");
+        prog.add_flow(fn_fac, 0x0041380Cu, fFac.ret_var, p);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fn_fac).kind == ReturnSummaryKind::General,
+              "G4(c) stack arg escape to memset downgrades to General");
+    }
+
+    // (d) P0-1: sub esp, 4; mov [esp], p; call memset; mov eax, [esp]; ret
+    //     (no stack_off in arg_map, memset may consume stack args -> disallow spill exemption!)
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_new = 0x00413900u;
+        const guest_ea fn_memset = 0x00413980u;
+        const guest_ea fn_fac = 0x00413A00u;
+        make_op_new(prog, fn_new);
+        auto& new_abi = prog.functions.at(fn_new).initial_abi;
+        new_abi.ret_bytes = RetBytesLat::known(0);
+        new_abi.locks.ret_bytes = true;
+        new_abi.stack_arg_bytes = StackArgBytes::known(0);
+        new_abi.locks.stack_arg_bytes = true;
+        AbiSummary ms_abi;
+        ms_abi.cleanup = CleanupLat::Caller;
+        ms_abi.ret_bytes = RetBytesLat::known(0);
+        ms_abi.locks.ret_bytes = true;
+        ms_abi.reg_arg_mask = emit::RegArgMask::None;
+        ms_abi.locks.reg_arg_mask = true;
+        ms_abi.stack_arg_bytes = StackArgBytes::known(12);
+        ms_abi.locks.stack_arg_bytes = true;
+        prog.add_function(fn_memset, ms_abi);
+
+        auto& fFac = prog.add_function(fn_fac);
+        fFac.ret_var = prog.new_var("fac_ret", fn_fac);
+        const VarId esp0 = prog.new_var(
+            "esp0", fn_fac,
+            AbstractValue::make_ptr(RegionId::func_stack(fn_fac), OffsetExpr::make_const(0)));
+        const VarId esp1 = prog.new_var("esp1", fn_fac);
+        const VarId t_new = prog.new_var("t_new", fn_fac, AbstractValue::make_fn_ptr({fn_new}));
+        const VarId p = prog.new_var("p", fn_fac);
+        const VarId t_ms = prog.new_var("t_ms", fn_fac, AbstractValue::make_fn_ptr({fn_memset}));
+        const VarId mr = prog.new_var("mr", fn_fac);
+        const VarId reload = prog.new_var("reload", fn_fac);
+        prog.add_call(fn_fac, 0x00413A04u, t_new, {}, p, false, "direct");
+        prog.add_offset(fn_fac, 0x00413A08u, esp1, esp0, OffsetExpr::make_const(-4));
+        prog.add_store(fn_fac, 0x00413A0Cu, esp1, AccessOffset::make_const(0), p, 4);
+        prog.add_call(fn_fac, 0x00413A10u, t_ms, {}, mr, false, "direct");
+        prog.add_load(fn_fac, 0x00413A14u, reload, esp1, AccessOffset::make_const(0), 4);
+        prog.add_flow(fn_fac, 0x00413A18u, fFac.ret_var, reload);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fn_fac).kind == ReturnSummaryKind::General,
+              "G4(d) P0-1 stack spill across stack-arg call triggers V2 -> General");
+    }
+
+    // (e) P0-2: uncontracted IAT stub (ret_var == kInvalidVar && !locks.reg_arg_mask)
+    //     must conservatively assume 0x3F consumed regs -> V3 -> General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_new = 0x00413B00u;
+        const guest_ea iat_unknown = 0x00501020u;
+        const guest_ea fn_fac = 0x00413C00u;
+        make_op_new(prog, fn_new);
+
+        AbiSummary unk_abi;  // locks.reg_arg_mask == false!
+        prog.lock_global_slot(static_cast<std::int64_t>(iat_unknown),
+                              AbstractValue::make_fn_ptr({iat_unknown}, unk_abi), 4, "iat");
+        prog.add_function(iat_unknown, unk_abi);
+
+        auto& fFac = prog.add_function(fn_fac);
+        fFac.ret_var = prog.new_var("fac_ret", fn_fac);
+        const VarId t_new = prog.new_var("t_new", fn_fac, AbstractValue::make_fn_ptr({fn_new}));
+        const VarId p = prog.new_var("p", fn_fac);
+        const VarId gbase = prog.new_var(
+            "gbase", fn_fac,
+            AbstractValue::make_ptr(RegionId::global_data(),
+                                    OffsetExpr::make_const(static_cast<std::int64_t>(iat_unknown))));
+        const VarId iat_t = prog.new_var("iat_t", fn_fac);
+        const VarId ur = prog.new_var("ur", fn_fac);
+        prog.add_call(fn_fac, 0x00413C04u, t_new, {}, p, false, "direct");
+        prog.add_load(fn_fac, 0x00413C08u, iat_t, gbase, AccessOffset::make_const(0), 4);
+        prog.add_call(fn_fac, 0x00413C0Cu, iat_t, {{Gpr32::Ecx, std::nullopt, p}}, ur, false, "mem");
+        prog.add_flow(fn_fac, 0x00413C10u, fFac.ret_var, p);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fn_fac).kind == ReturnSummaryKind::General,
+              "G4(e) P0-2 uncontracted IAT consumes 0x3F -> V3 -> General");
+    }
+}
+
+// G5: Constructor calls op_new(), stores into [ecx+0x10], returns ecx.
+//     12 callers stay isolated with zero ptrset_overflow.
+void test_summary_ctor_alloc_member_returns_this() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea fn_ext = 0x00700020u;
+    const guest_ea fn_new = 0x00414000u;
+    const guest_ea fn_ctor = 0x00414100u;
+
+    auto& fNew = prog.add_function(fn_new);
+    fNew.ret_var = prog.new_var("new_ret", fn_new);
+    const VarId t_ext = prog.new_var("t_ext", fn_new, AbstractValue::make_fn_ptr({fn_ext}));
+    const VarId p_new = prog.new_var("p_new", fn_new);
+    prog.add_call(fn_new, 0x00414004u, t_ext, {}, p_new, false, "direct");
+    prog.add_flow(fn_new, 0x00414008u, fNew.ret_var, p_new);
+
+    AbiSummary ctor_abi;
+    ctor_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+    auto& fCtor = prog.add_function(fn_ctor, ctor_abi);
+    fCtor.ret_var = prog.new_var("ctor_ret", fn_ctor);
+    const VarId in_ecx = prog.new_var("in_ecx", fn_ctor);
+    fCtor.entry_regs[Gpr32::Ecx] = in_ecx;
+    const VarId t_new = prog.new_var("t_new", fn_ctor, AbstractValue::make_fn_ptr({fn_new}));
+    const VarId member = prog.new_var("member", fn_ctor);
+    prog.add_call(fn_ctor, 0x00414104u, t_new, {}, member, false, "direct");
+    prog.add_store(fn_ctor, 0x00414108u, in_ecx, AccessOffset::make_const(0x10), member, 4);
+    prog.add_flow(fn_ctor, 0x0041410Cu, fCtor.ret_var, in_ecx);
+
+    std::vector<VarId> caller_rets;
+    std::vector<RegionId> expected_regions;
+    for (int i = 0; i < 12; ++i) {
+        const guest_ea fea = 0x00422000u + static_cast<guest_ea>(i * 0x100);
+        const RegionId r = RegionId::heap_or_param(9000u + static_cast<std::uint64_t>(i));
+        expected_regions.push_back(r);
+        auto& fc = prog.add_function(fea);
+        fc.ret_var = prog.new_var("cret", fea);
+        const VarId obj = prog.new_var(
+            "obj", fea, AbstractValue::make_ptr(r, OffsetExpr::make_const(0)));
+        const VarId tc = prog.new_var("tc", fea, AbstractValue::make_fn_ptr({fn_ctor}));
+        const VarId rval = prog.new_var("rval", fea);
+        prog.add_call(fea, fea + 0x10u, tc, {{Gpr32::Ecx, std::nullopt, obj}}, rval, false, "direct");
+        caller_rets.push_back(rval);
+    }
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "G5 converged");
+    check(res.return_summaries.at(fn_new).kind == ReturnSummaryKind::FreshAlloc,
+          "G5 op_new is FreshAlloc");
+    const auto& cs = res.return_summaries.at(fn_ctor);
+    check(cs.kind == ReturnSummaryKind::Param &&
+              cs.param_src == ParamSource::make_reg(Gpr32::Ecx) &&
+              cs.param_offset == 0 && cs.consts.empty(),
+          "G5 ctor summary is Param(Ecx, 0, {})");
+    for (int i = 0; i < 12; ++i) {
+        const AbstractValue& v = res.var_vals[caller_rets[i]];
+        check(!v.is_top && !v.ptrset_overflow && v.ptrs.size() == 1 &&
+                  v.ptrs.count(expected_regions[i]) == 1,
+              "G5 caller return isolated without overflow");
+    }
+}
+
+// G6: Callee-saved register (real x86) & FuncStack spill positive/negative (a)-(e).
+void test_summary_callee_saved_reg_and_funcstack_spill() {
+    // (a) Real x86: push esi; mov esi, ecx; mov dword ptr [esi], 0x501000; mov eax, esi; pop esi; ret
+    {
+        const std::vector<u8> code = {
+            0x56,                               // push esi
+            0x89, 0xCE,                         // mov esi, ecx
+            0xC7, 0x06, 0x00, 0x10, 0x50, 0x00, // mov dword ptr [esi], 0x501000
+            0x89, 0xF0,                         // mov eax, esi
+            0x5E,                               // pop esi
+            0xC3,                               // ret
+        };
+        UnifiedProgram prog;
+        extract_function_from_bytes(prog, 0x00415000u, code, 0x00415000u);
+        const auto sums = compute_return_summaries(prog);
+        const auto& s = sums.at(0x00415000u);
+        check(s.kind == ReturnSummaryKind::Param &&
+                  s.param_src == ParamSource::make_reg(Gpr32::Ecx) &&
+                  s.param_offset == 0 && s.consts.empty(),
+              "G6(a) real x86 push esi; mov esi, ecx; mov [esi], ..; mov eax, esi; pop esi; ret -> Param(Ecx, 0)");
+    }
+
+    // (b) Safe FuncStack single slot spill: mov [ebp-4], ecx; mov eax, [ebp-4]; ret
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00415100u;
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId ebp = prog.new_var(
+            "ebp", fea,
+            AbstractValue::make_ptr(RegionId::func_stack(fea), OffsetExpr::make_const(0)));
+        const VarId tmp = prog.new_var("tmp", fea);
+        prog.add_store(fea, fea + 4, ebp, AccessOffset::make_const(-4), in_ecx, 4);
+        prog.add_load(fea, fea + 8, tmp, ebp, AccessOffset::make_const(-4), 4);
+        prog.add_flow(fea, fea + 12, f.ret_var, tmp);
+
+        const auto sums = compute_return_summaries(prog);
+        const auto& s = sums.at(fea);
+        check(s.kind == ReturnSummaryKind::Param &&
+                  s.param_src == ParamSource::make_reg(Gpr32::Ecx) &&
+                  s.param_offset == 0,
+              "G6(b) safe FuncStack spill -> Param(Ecx, 0)");
+    }
+
+    // (c) Slot overwritten by edx -> General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00415200u;
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        const VarId in_edx = prog.new_var("in_edx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        f.entry_regs[Gpr32::Edx] = in_edx;
+        const VarId ebp = prog.new_var(
+            "ebp", fea,
+            AbstractValue::make_ptr(RegionId::func_stack(fea), OffsetExpr::make_const(0)));
+        const VarId tmp = prog.new_var("tmp", fea);
+        prog.add_store(fea, fea + 4, ebp, AccessOffset::make_const(-4), in_ecx, 4);
+        prog.add_store(fea, fea + 8, ebp, AccessOffset::make_const(-4), in_edx, 4);
+        prog.add_load(fea, fea + 12, tmp, ebp, AccessOffset::make_const(-4), 4);
+        prog.add_flow(fea, fea + 16, f.ret_var, tmp);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "G6(c) FuncStack overwrite with edx -> General");
+    }
+
+    // (d) Stack address escapes to helper -> General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00415300u;
+        const guest_ea helper = 0x00415380u;
+        AbiSummary h_abi;
+        h_abi.reg_arg_mask = emit::RegArgMask::Eax;
+        h_abi.ret_bytes = RetBytesLat::known(0);
+        h_abi.locks.ret_bytes = true;
+        prog.add_function(helper, h_abi);
+
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId ebp = prog.new_var(
+            "ebp", fea,
+            AbstractValue::make_ptr(RegionId::func_stack(fea), OffsetExpr::make_const(0)));
+        const VarId slot_addr = prog.new_var("slot_addr", fea);
+        const VarId t_h = prog.new_var("t_h", fea, AbstractValue::make_fn_ptr({helper}));
+        const VarId hr = prog.new_var("hr", fea);
+        const VarId tmp = prog.new_var("tmp", fea);
+        prog.add_store(fea, fea + 4, ebp, AccessOffset::make_const(-4), in_ecx, 4);
+        prog.add_offset(fea, fea + 8, slot_addr, ebp, OffsetExpr::make_const(-4));
+        prog.add_call(fea, fea + 12, t_h, {{Gpr32::Eax, std::nullopt, slot_addr}}, hr, false, "direct");
+        prog.add_load(fea, fea + 16, tmp, ebp, AccessOffset::make_const(-4), 4);
+        prog.add_flow(fea, fea + 20, f.ret_var, tmp);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "G6(d) stack addr escape disables FuncStack spill -> General");
+    }
+
+    // (e) P0-4: cross-stdcall stack spill disabled -> General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00415400u;
+        const guest_ea fn_std4 = 0x00415480u;
+        AbiSummary s4_abi;
+        s4_abi.cleanup = CleanupLat::Callee;
+        s4_abi.ret_bytes = RetBytesLat::known(4);
+        s4_abi.locks.ret_bytes = true;
+        s4_abi.reg_arg_mask = emit::RegArgMask::None;
+        s4_abi.locks.reg_arg_mask = true;
+        prog.add_function(fn_std4, s4_abi);
+
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId esp0 = prog.new_var(
+            "esp0", fea,
+            AbstractValue::make_ptr(RegionId::func_stack(fea), OffsetExpr::make_const(0)));
+        const VarId esp1 = prog.new_var("esp1", fea);
+        const VarId t_s4 = prog.new_var("t_s4", fea, AbstractValue::make_fn_ptr({fn_std4}));
+        const VarId sr = prog.new_var("sr", fea);
+        const VarId tmp = prog.new_var("tmp", fea);
+        prog.add_offset(fea, fea + 4, esp1, esp0, OffsetExpr::make_const(-4));
+        prog.add_store(fea, fea + 8, esp1, AccessOffset::make_const(0), in_ecx, 4);
+        prog.add_call(fea, fea + 12, t_s4, {}, sr, false, "direct");
+        prog.add_load(fea, fea + 16, tmp, esp1, AccessOffset::make_const(0), 4);
+        prog.add_flow(fea, fea + 20, f.ret_var, tmp);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "G6(e) P0-4 cross-stdcall FuncStack spill disabled -> General");
+    }
+}
+
+// G7: this-adjust tail-call thunk: sub ecx, 0x14; jmp Base::ctor.
+void test_summary_this_adjust_tail_thunk() {
+    FakeOracle oracle;
+    UnifiedProgram prog;
+
+    const guest_ea fn_base = 0x00416000u;
+    const guest_ea fn_thunk = 0x00416100u;
+    const guest_ea fn_caller = 0x00416200u;
+    const RegionId r_der = RegionId::heap_or_param(777);
+
+    AbiSummary ecx_abi;
+    ecx_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+
+    auto& fBase = prog.add_function(fn_base, ecx_abi);
+    fBase.ret_var = prog.new_var("base_ret", fn_base);
+    const VarId base_ecx = prog.new_var("base_ecx", fn_base);
+    fBase.entry_regs[Gpr32::Ecx] = base_ecx;
+    prog.add_flow(fn_base, 0x00416004u, fBase.ret_var, base_ecx);
+
+    auto& fThunk = prog.add_function(fn_thunk, ecx_abi);
+    fThunk.ret_var = prog.new_var("thunk_ret", fn_thunk);
+    const VarId th_ecx = prog.new_var("th_ecx", fn_thunk);
+    fThunk.entry_regs[Gpr32::Ecx] = th_ecx;
+    const VarId adj = prog.new_var("adj", fn_thunk);
+    const VarId t_base = prog.new_var("t_base", fn_thunk, AbstractValue::make_fn_ptr({fn_base}));
+    prog.add_offset(fn_thunk, 0x00416104u, adj, th_ecx, OffsetExpr::make_const(-0x14));
+    prog.add_call(fn_thunk, 0x00416108u, t_base, {{Gpr32::Ecx, std::nullopt, adj}},
+                  kInvalidVar, /*is_tail=*/true, "direct");
+
+    auto& fCaller = prog.add_function(fn_caller);
+    fCaller.ret_var = prog.new_var("caller_ret", fn_caller);
+    const VarId der_sub = prog.new_var(
+        "der_sub", fn_caller,
+        AbstractValue::make_ptr(r_der, OffsetExpr::make_const(0x14)));
+    const VarId t_th = prog.new_var("t_th", fn_caller, AbstractValue::make_fn_ptr({fn_thunk}));
+    const VarId res_v = prog.new_var("res_v", fn_caller);
+    prog.add_call(fn_caller, 0x00416204u, t_th, {{Gpr32::Ecx, std::nullopt, der_sub}},
+                  res_v, false, "direct");
+
+    const SolverResult res = solve_unified(prog, oracle);
+    check(res.converged, "G7 converged");
+    const auto& ts = res.return_summaries.at(fn_thunk);
+    check(ts.kind == ReturnSummaryKind::Param &&
+              ts.param_src == ParamSource::make_reg(Gpr32::Ecx) &&
+              ts.param_offset == -0x14 && ts.consts.empty(),
+          "G7 thunk summary is Param(Ecx, -0x14, {})");
+    check(res.var_vals[res_v].ptrs.count(r_der) == 1 &&
+              res.var_vals[res_v].ptrs.at(r_der) == OffsetExpr::make_const(0),
+          "G7 caller return converges to Derived+0");
+    check(res.var_vals[base_ecx].ptrs.count(r_der) == 1 &&
+              res.var_vals[base_ecx].ptrs.at(r_der) == OffsetExpr::make_const(0),
+          "G7 Base::ctor receives Derived+0");
+}
+
+// G8: Param null union & backward Demand (off == 0 vs off != 0 vs locked ABI exclusion).
+void test_summary_param_null_and_backward_demand() {
+    FakeOracle oracle;
+    const guest_ea fn_target_code = 0x00418000u;
+    oracle.code_entries.insert(fn_target_code);
+
+    // (a) Param(Ecx, 0, {0}) consumed by Call -> propagates UsedAsFnPtr back to arg_v.
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_id = 0x00417000u;
+        const guest_ea fn_caller = 0x00417100u;
+        AbiSummary abi;
+        abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        auto& fId = prog.add_function(fn_id, abi);
+        fId.ret_var = prog.new_var("id_ret", fn_id);
+        const VarId in_ecx = prog.new_var("in_ecx", fn_id);
+        fId.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId c0 = prog.new_var("c0", fn_id, AbstractValue::make_const(0));
+        prog.add_flow(fn_id, 0x00417004u, fId.ret_var, in_ecx);
+        prog.add_flow(fn_id, 0x00417008u, fId.ret_var, c0);
+
+        auto& fCaller = prog.add_function(fn_caller);
+        fCaller.ret_var = prog.new_var("cret", fn_caller);
+        const VarId arg = prog.new_var("arg", fn_caller, AbstractValue::make_const(fn_target_code));
+        const VarId t_id = prog.new_var("t_id", fn_caller, AbstractValue::make_fn_ptr({fn_id}));
+        const VarId rval = prog.new_var("rval", fn_caller);
+        const VarId call_ret = prog.new_var("call_ret", fn_caller);
+        prog.add_call(fn_caller, 0x00417104u, t_id, {{Gpr32::Ecx, std::nullopt, arg}},
+                      rval, false, "direct");
+        prog.add_call(fn_caller, 0x00417108u, rval, {}, call_ret, false, "reg");
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.var_dems[arg].as_fn_ptr,
+              "G8(a) Param(Ecx, 0, {0}) propagates UsedAsFnPtr back to arg");
+        check(res.var_vals[arg].has_fn() &&
+                  res.var_vals[arg].fn_targets.count(fn_target_code) == 1,
+              "G8(a) arg constant promoted to FnPtr");
+    }
+
+    // (b) Param(Ecx, 0x14, {}) consumed by Call and Load -> propagates UsedAsPtr, NOT UsedAsFnPtr.
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_off = 0x00417200u;
+        const guest_ea fn_caller = 0x00417300u;
+        AbiSummary abi;
+        abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        auto& fOff = prog.add_function(fn_off, abi);
+        fOff.ret_var = prog.new_var("off_ret", fn_off);
+        const VarId in_ecx = prog.new_var("in_ecx", fn_off);
+        fOff.entry_regs[Gpr32::Ecx] = in_ecx;
+        prog.add_offset(fn_off, 0x00417204u, fOff.ret_var, in_ecx, OffsetExpr::make_const(0x14));
+
+        auto& fCaller = prog.add_function(fn_caller);
+        fCaller.ret_var = prog.new_var("cret", fn_caller);
+        const VarId arg = prog.new_var("arg", fn_caller, AbstractValue::make_const(fn_target_code));
+        const VarId t_off = prog.new_var("t_off", fn_caller, AbstractValue::make_fn_ptr({fn_off}));
+        const VarId rval = prog.new_var("rval", fn_caller);
+        const VarId call_ret = prog.new_var("call_ret", fn_caller);
+        const VarId ld = prog.new_var("ld", fn_caller);
+        prog.add_call(fn_caller, 0x00417304u, t_off, {{Gpr32::Ecx, std::nullopt, arg}},
+                      rval, false, "direct");
+        prog.add_call(fn_caller, 0x00417308u, rval, {}, call_ret, false, "reg");
+        prog.add_load(fn_caller, 0x0041730Cu, ld, rval, AccessOffset::make_const(0), 4);
+
+        const SolverResult res = solve_unified(prog, oracle);
+        check(res.var_dems[arg].as_ptr && !res.var_dems[arg].as_fn_ptr,
+              "G8(b) Param(Ecx, 0x14) propagates UsedAsPtr only, never UsedAsFnPtr");
+    }
+
+    // (c) Locked ABI excluding Ecx downgrades summary to General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fn_locked = 0x00417400u;
+        AbiSummary abi;
+        abi.reg_arg_mask = emit::RegArgMask::None;
+        abi.locks.reg_arg_mask = true;
+        auto& fL = prog.add_function(fn_locked, abi);
+        fL.ret_var = prog.new_var("l_ret", fn_locked);
+        const VarId in_ecx = prog.new_var("in_ecx", fn_locked);
+        fL.entry_regs[Gpr32::Ecx] = in_ecx;
+        prog.add_flow(fn_locked, 0x00417404u, fL.ret_var, in_ecx);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fn_locked).kind == ReturnSummaryKind::General,
+              "G8(c) locked ABI excluding Ecx downgrades to General");
+    }
+}
+
+// G9: Recursion, unresolved indirect, and dual-call purity confluence (a)-(d).
+void test_summary_recursion_and_unresolved_indirect() {
+    const guest_ea fn_ext = 0x00700030u;
+
+    // (a) alloc_retry: returns ext() | 0 | alloc_retry() -> FreshAlloc({0}).
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00418000u;
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId t_ext = prog.new_var("t_ext", fea, AbstractValue::make_fn_ptr({fn_ext}));
+        const VarId t_self = prog.new_var("t_self", fea, AbstractValue::make_fn_ptr({fea}));
+        const VarId p = prog.new_var("p", fea);
+        const VarId r = prog.new_var("r", fea);
+        const VarId c0 = prog.new_var("c0", fea, AbstractValue::make_const(0));
+        prog.add_call(fea, 0x00418004u, t_ext, {}, p, false, "direct");
+        prog.add_call(fea, 0x00418008u, t_self, {}, r, false, "direct");
+        prog.add_flow(fea, 0x0041800Cu, f.ret_var, p);
+        prog.add_flow(fea, 0x00418010u, f.ret_var, r);
+        prog.add_flow(fea, 0x00418014u, f.ret_var, c0);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::FreshAlloc &&
+                  sums.at(fea).consts == std::set<u32>{0},
+              "G9(a) recursive alloc_retry -> FreshAlloc({0})");
+    }
+
+    // (b) advance(p): returns p | advance(p + 4) -> General (terminates).
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00418100u;
+        AbiSummary abi;
+        abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        auto& f = prog.add_function(fea, abi);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId p4 = prog.new_var("p4", fea);
+        const VarId t_self = prog.new_var("t_self", fea, AbstractValue::make_fn_ptr({fea}));
+        const VarId r = prog.new_var("r", fea);
+        prog.add_offset(fea, 0x00418104u, p4, in_ecx, OffsetExpr::make_const(4));
+        prog.add_call(fea, 0x00418108u, t_self, {{Gpr32::Ecx, std::nullopt, p4}}, r, false, "direct");
+        prog.add_flow(fea, 0x0041810Cu, f.ret_var, in_ecx);
+        prog.add_flow(fea, 0x00418110u, f.ret_var, r);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "G9(b) offset-incrementing recursion -> General");
+    }
+
+    // (c) Unresolved indirect call flowing into ret_var -> General.
+    {
+        UnifiedProgram prog;
+        const guest_ea fea = 0x00418200u;
+        auto& f = prog.add_function(fea);
+        f.ret_var = prog.new_var("ret", fea);
+        const VarId in_ecx = prog.new_var("in_ecx", fea);
+        f.entry_regs[Gpr32::Ecx] = in_ecx;
+        const VarId ind_ret = prog.new_var("ind_ret", fea);
+        prog.add_call(fea, 0x00418204u, in_ecx, {}, ind_ret, false, "reg");
+        prog.add_flow(fea, 0x00418208u, f.ret_var, ind_ret);
+
+        const auto sums = compute_return_summaries(prog);
+        check(sums.at(fea).kind == ReturnSummaryKind::General,
+              "G9(c) unresolved indirect call -> General");
+    }
+
+    // (d) P0-3: dual-call purity confluence in same function:
+    //     call #1 produces pure FreshAlloc flowing to ret_var;
+    //     call #2 produces FreshAlloc that escapes to a global.
+    {
+        auto build = [&](bool reverse_order) -> std::map<guest_ea, ReturnSummary> {
+            UnifiedProgram prog;
+            const guest_ea fn_new = 0x00418300u;
+            const guest_ea fn_dual = 0x00418400u;
+            const std::int64_t g_slot = 0x00550100;
+
+            auto add_new = [&]() {
+                auto& fn = prog.add_function(fn_new);
+                fn.ret_var = prog.new_var("new_ret", fn_new);
+                const VarId te = prog.new_var("te", fn_new, AbstractValue::make_fn_ptr({fn_ext}));
+                const VarId np = prog.new_var("np", fn_new);
+                prog.add_call(fn_new, 0x00418304u, te, {}, np, false, "direct");
+                prog.add_flow(fn_new, 0x00418308u, fn.ret_var, np);
+            };
+            auto add_dual = [&]() {
+                auto& fd = prog.add_function(fn_dual);
+                fd.ret_var = prog.new_var("dual_ret", fn_dual);
+                const VarId tn1 = prog.new_var("tn1", fn_dual, AbstractValue::make_fn_ptr({fn_new}));
+                const VarId tn2 = prog.new_var("tn2", fn_dual, AbstractValue::make_fn_ptr({fn_new}));
+                const VarId p1 = prog.new_var("p1", fn_dual);
+                const VarId p2 = prog.new_var("p2", fn_dual);
+                const VarId gb = prog.new_var(
+                    "gb", fn_dual,
+                    AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(g_slot)));
+                if (reverse_order) {
+                    prog.add_call(fn_dual, 0x00418408u, tn2, {}, p2, false, "direct");
+                    prog.add_store(fn_dual, 0x0041840Cu, gb, AccessOffset::make_const(0), p2, 4);
+                    prog.add_call(fn_dual, 0x00418404u, tn1, {}, p1, false, "direct");
+                    prog.add_flow(fn_dual, 0x00418410u, fd.ret_var, p1);
+                } else {
+                    prog.add_call(fn_dual, 0x00418404u, tn1, {}, p1, false, "direct");
+                    prog.add_flow(fn_dual, 0x00418410u, fd.ret_var, p1);
+                    prog.add_call(fn_dual, 0x00418408u, tn2, {}, p2, false, "direct");
+                    prog.add_store(fn_dual, 0x0041840Cu, gb, AccessOffset::make_const(0), p2, 4);
+                }
+            };
+            if (reverse_order) {
+                add_dual();
+                add_new();
+            } else {
+                add_new();
+                add_dual();
+            }
+            return compute_return_summaries(prog);
+        };
+
+        const auto fwd = build(false);
+        const auto rev = build(true);
+        check(fwd == rev, "G9(d) forward/reverse order produce identical summaries");
+        check(fwd.at(0x00418300u).kind == ReturnSummaryKind::FreshAlloc,
+              "G9(d) fn_new stays FreshAlloc");
+        check(fwd.at(0x00418400u).kind == ReturnSummaryKind::FreshAlloc,
+              "G9(d) escaping call #2 does not poison pure call #1");
+    }
+}
+
+// G10: Mixed indirect call resolving {f_param, f_fresh, f_general} in Pass 2 + confluence.
+void test_summary_mixed_indirect_call_and_confluence() {
+    FakeOracle oracle;
+    const guest_ea fn_param = 0x00419000u;
+    const guest_ea fn_fresh = 0x00419100u;
+    const guest_ea fn_gen = 0x00419200u;
+    const guest_ea fn_caller = 0x00419300u;
+    const guest_ea fn_ext = 0x00700040u;
+    const guest_ea site_ea = 0x00419320u;
+    const std::int64_t rw_slot_param = 0x00560000;
+    const std::int64_t rw_slot_fresh = 0x00560004;
+    const std::int64_t rw_slot_gen = 0x00560008;
+    const u32 gen_const = 0x12345678u;
+
+    oracle.rw_u32[static_cast<guest_ea>(rw_slot_param)] = fn_param;
+    oracle.rw_u32[static_cast<guest_ea>(rw_slot_fresh)] = fn_fresh;
+    oracle.rw_u32[static_cast<guest_ea>(rw_slot_gen)] = fn_gen;
+    oracle.code_entries.insert(fn_param);
+    oracle.code_entries.insert(fn_fresh);
+    oracle.code_entries.insert(fn_gen);
+
+    const RegionId r_arg = RegionId::heap_or_param(555);
+
+    auto run_once = [&](bool reverse_constraints) {
+        UnifiedProgram prog;
+
+        AbiSummary p_abi;
+        p_abi.reg_arg_mask = emit::RegArgMask::Ecx;
+        auto& fP = prog.add_function(fn_param, p_abi);
+        fP.ret_var = prog.new_var("p_ret", fn_param);
+        const VarId in_ecx = prog.new_var("in_ecx", fn_param);
+        fP.entry_regs[Gpr32::Ecx] = in_ecx;
+        prog.add_flow(fn_param, 0x00419004u, fP.ret_var, in_ecx);
+
+        auto& fF = prog.add_function(fn_fresh);
+        fF.ret_var = prog.new_var("f_ret", fn_fresh);
+        const VarId t_ext = prog.new_var("t_ext", fn_fresh, AbstractValue::make_fn_ptr({fn_ext}));
+        const VarId fp = prog.new_var("fp", fn_fresh);
+        prog.add_call(fn_fresh, 0x00419104u, t_ext, {}, fp, false, "direct");
+        prog.add_flow(fn_fresh, 0x00419108u, fF.ret_var, fp);
+
+        auto& fG = prog.add_function(fn_gen);
+        fG.ret_var = prog.new_var("g_ret", fn_gen);
+        const VarId gc = prog.new_var("gc", fn_gen, AbstractValue::make_const(gen_const));
+        prog.add_flow(fn_gen, 0x00419204u, fG.ret_var, gc);
+
+        auto& fC = prog.add_function(fn_caller);
+        fC.ret_var = prog.new_var("c_ret", fn_caller);
+        const VarId arg = prog.new_var(
+            "arg", fn_caller, AbstractValue::make_ptr(r_arg, OffsetExpr::make_const(0)));
+        const VarId g1 = prog.new_var(
+            "g1", fn_caller,
+            AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(rw_slot_param)));
+        const VarId g2 = prog.new_var(
+            "g2", fn_caller,
+            AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(rw_slot_fresh)));
+        const VarId g3 = prog.new_var(
+            "g3", fn_caller,
+            AbstractValue::make_ptr(RegionId::global_data(), OffsetExpr::make_const(rw_slot_gen)));
+        const VarId tgt = prog.new_var("tgt", fn_caller);
+        const VarId rval = prog.new_var("rval", fn_caller);
+        const VarId ld = prog.new_var("ld", fn_caller);
+        prog.add_load(fn_caller, 0x00419304u, tgt, g1, AccessOffset::make_const(0), 4);
+        prog.add_load(fn_caller, 0x00419308u, tgt, g2, AccessOffset::make_const(0), 4);
+        prog.add_load(fn_caller, 0x0041930Cu, tgt, g3, AccessOffset::make_const(0), 4);
+        prog.add_call(fn_caller, site_ea, tgt, {{Gpr32::Ecx, std::nullopt, arg}},
+                      rval, false, "reg");
+        prog.add_load(fn_caller, 0x00419328u, ld, rval, AccessOffset::make_const(0), 4);
+
+        if (reverse_constraints) {
+            std::reverse(prog.constraints.begin(), prog.constraints.end());
+        }
+        return std::make_pair(rval, solve_unified(prog, oracle));
+    };
+
+    const auto [rval_f, res_f] = run_once(false);
+    const auto [rval_r, res_r] = run_once(true);
+
+    check(res_f.converged && res_r.converged, "G10 both orders converged");
+    const AbstractValue& rv = res_f.var_vals[rval_f];
+    check(rv.ptrs.count(r_arg) == 1, "G10 ret contains f_param arg region");
+    check(rv.ptrs.count(RegionId::heap_or_param(site_ea)) == 1,
+          "G10 ret contains HeapOrParam(site_ea) from f_fresh");
+    check(rv.consts.count(gen_const) == 1,
+          "G10 ret contains f_general.ret_var constant");
+    check(res_f.var_vals == res_r.var_vals, "G10 var_vals identical across constraint orders");
+    check(res_f.diagnostics.size() == res_r.diagnostics.size(),
+          "G10 diagnostics identical across constraint orders");
+    for (std::size_t i = 0; i < res_f.diagnostics.size(); ++i) {
+        check(res_f.diagnostics[i].code == res_r.diagnostics[i].code &&
+                  res_f.diagnostics[i].ea == res_r.diagnostics[i].ea &&
+                  res_f.diagnostics[i].detail == res_r.diagnostics[i].detail,
+              "G10 diagnostic entry matches across orders");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1576,6 +2599,17 @@ int main() {
     test_v23_ret_var_and_tailcall_heap_param();
     test_v23_known_caller_param_not_polluted();
     test_v23_extract_ret_var_and_tail_top();
+
+    test_summary_multi_level_alloc_with_null_and_iat();
+    test_summary_alloc_with_cdecl_unlock_call();
+    test_summary_factory_store_downgrades_general();
+    test_summary_factory_ctor_and_escape_downgrade();
+    test_summary_ctor_alloc_member_returns_this();
+    test_summary_callee_saved_reg_and_funcstack_spill();
+    test_summary_this_adjust_tail_thunk();
+    test_summary_param_null_and_backward_demand();
+    test_summary_recursion_and_unresolved_indirect();
+    test_summary_mixed_indirect_call_and_confluence();
 
     if (g_failures > 0) {
         std::fprintf(stderr, "unified_dataflow_guard: %d failure(s)\n", g_failures);

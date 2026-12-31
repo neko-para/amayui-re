@@ -45,6 +45,8 @@ struct SolverConfig {
     std::size_t max_worklist_iters = 500000;
     std::size_t max_pass2_rounds = 16;
     std::size_t max_bounded_range_expand = 16384;
+    std::size_t max_summary_consts = 16;
+    bool enable_return_summaries = true;
 };
 
 // ---------------------------------------------------------------------------
@@ -552,5 +554,93 @@ std::vector<std::int64_t> mark_partial_write_overlapping(
 
 // Record size_hint update for Const(c >= 0) access.
 void update_size_hint(RegionStorage& rs, std::int64_t c, u8 width) noexcept;
+
+// ---------------------------------------------------------------------------
+// 8. Parameterized ReturnSummary lattice (Phase 1.5, context-sensitive heap).
+//    Unset < ConstOnly(C, |C| >= 1) < {Param(src, off, C), FreshAlloc(C)} < General
+// ---------------------------------------------------------------------------
+
+inline constexpr std::size_t kMaxSummaryConsts = 16;
+
+enum class ParamSourceKind : u8 {
+    Reg = 0,
+    StackArg,
+};
+
+struct ParamSource {
+    ParamSourceKind kind = ParamSourceKind::Reg;
+    Gpr32 gpr = Gpr32::Eax;
+    std::int64_t stack_off = 0;
+
+    static constexpr ParamSource make_reg(Gpr32 r) noexcept {
+        return {ParamSourceKind::Reg, r, 0};
+    }
+    static constexpr ParamSource make_stack_arg(std::int64_t off) noexcept {
+        return {ParamSourceKind::StackArg, Gpr32::Eax, off};
+    }
+
+    friend constexpr bool operator==(const ParamSource&, const ParamSource&) = default;
+    friend constexpr auto operator<=>(const ParamSource&, const ParamSource&) = default;
+};
+
+enum class ReturnSummaryKind : u8 {
+    Unset = 0,
+    ConstOnly,
+    Param,
+    FreshAlloc,
+    General,
+};
+
+struct ReturnSummary {
+    ReturnSummaryKind kind = ReturnSummaryKind::Unset;
+    ParamSource param_src;
+    std::int64_t param_offset = 0;
+    std::set<u32> consts;
+
+    static ReturnSummary make_unset() noexcept { return {}; }
+    static ReturnSummary make_const_only(std::set<u32> c,
+                                         std::size_t max_consts = kMaxSummaryConsts) {
+        if (c.empty()) return make_unset();
+        if (c.size() > max_consts) return make_general();
+        ReturnSummary s;
+        s.kind = ReturnSummaryKind::ConstOnly;
+        s.consts = std::move(c);
+        return s;
+    }
+    static ReturnSummary make_param(ParamSource src, std::int64_t off = 0,
+                                    std::set<u32> c = {},
+                                    std::size_t max_consts = kMaxSummaryConsts) {
+        if (c.size() > max_consts) return make_general();
+        ReturnSummary s;
+        s.kind = ReturnSummaryKind::Param;
+        s.param_src = src;
+        s.param_offset = off;
+        s.consts = std::move(c);
+        return s;
+    }
+    static ReturnSummary make_fresh_alloc(std::set<u32> c = {},
+                                          std::size_t max_consts = kMaxSummaryConsts) {
+        if (c.size() > max_consts) return make_general();
+        ReturnSummary s;
+        s.kind = ReturnSummaryKind::FreshAlloc;
+        s.consts = std::move(c);
+        return s;
+    }
+    static ReturnSummary make_general() noexcept {
+        ReturnSummary s;
+        s.kind = ReturnSummaryKind::General;
+        return s;
+    }
+
+    friend bool operator==(const ReturnSummary&, const ReturnSummary&) = default;
+};
+
+ReturnSummary join_summary(const ReturnSummary& a, const ReturnSummary& b,
+                           std::size_t max_summary_consts = kMaxSummaryConsts);
+bool join_summary_into(ReturnSummary& dst, const ReturnSummary& src,
+                       std::size_t max_summary_consts = kMaxSummaryConsts);
+ReturnSummary shift_summary(const ReturnSummary& s, std::int64_t delta,
+                            std::size_t max_summary_consts = kMaxSummaryConsts);
+std::string format_return_summary(const ReturnSummary& s);
 
 }  // namespace age::engine::dataflow::unified

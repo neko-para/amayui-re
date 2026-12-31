@@ -58,6 +58,7 @@ struct SolverResult {
     std::vector<Demand> var_dems;
     std::map<RegionId, RegionStorage> regions;
     std::map<guest_ea, AbiSummary> func_abis;
+    std::map<guest_ea, ReturnSummary> return_summaries;
     std::vector<AccessOffset> written_global_slots;
     std::set<std::int64_t> retracted_global_slots;
     std::vector<CallSiteAbiResult> call_sites;
@@ -67,6 +68,11 @@ struct SolverResult {
     std::size_t pass2_rounds = 0;
     std::size_t pass2_iters = 0;
 };
+
+// Phase 1.5: pre-solve static parameterized return summary inference.
+std::map<guest_ea, ReturnSummary> compute_return_summaries(
+    const UnifiedProgram& program,
+    const SolverConfig& cfg = {});
 
 SolverResult solve_unified(const UnifiedProgram& program,
                            const GlobalMemoryOracle& oracle,

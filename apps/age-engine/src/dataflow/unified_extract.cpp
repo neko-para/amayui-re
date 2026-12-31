@@ -931,6 +931,7 @@ AbiSummary ImportContract::to_abi_summary() const noexcept {
     if (conv_l == "__stdcall" || conv_l == "stdcall") {
         abi.cleanup = CleanupLat::Callee;
         abi.locks.cleanup = true;
+        abi.locks.reg_arg_mask = true;
         if (arg_bytes <= std::numeric_limits<u16>::max()) {
             abi.ret_bytes = RetBytesLat::known(static_cast<u16>(arg_bytes));
             abi.locks.ret_bytes = true;
@@ -956,6 +957,7 @@ AbiSummary ImportContract::to_abi_summary() const noexcept {
     } else if (conv_l == "__cdecl" || conv_l == "cdecl") {
         abi.cleanup = CleanupLat::Caller;
         abi.locks.cleanup = true;
+        abi.locks.reg_arg_mask = true;
         abi.ret_bytes = RetBytesLat::known(0);
         abi.locks.ret_bytes = true;
     }
